@@ -17,7 +17,7 @@
 - **访问端**：在 `controller/` 将 HTTP DTO 转为用例参数，从认证上下文取操作者，调用已装配业务的公开 Service。`dto/request`、`dto/response` 归访问端，响应显式选择可公开字段。
 - **业务之间**：通过提供方的 `api/` 契约或事件协作。表、Mapper 和内部 Service 由所属业务维护。
 - **Service**：位于 `com.example.platform.<业务名>.service`，负责资源授权、数据加载、事务及用例编排。可依赖领域类型和 Mapper，禁止依赖 Controller、HTTP DTO 或 Web 类型。任务、消息入口复用用例。查询可返回投影。
-- **领域与持久化**：`domain/` 仅依赖领域类型和 Java 类型。`mapper/` 接口对应同名 XML，namespace 为接口全名，语句 ID 与方法同名。写入冲突由用例解释。
+- **领域与持久化**：`domain/` 仅依赖领域类型和 Java 类型。Mapper 接口位于 `mapper/`。自定义 SQL 的 XML 与接口同名，namespace 为接口全名，语句 ID 与方法同名。通用 CRUD 可只声明接口。写入冲突由用例解释。
 
 Service 默认使用具体类。授权、事务或依赖开始独立演进时再按职责拆分；同一事务内共同决定结果的步骤保持在一个用例中。目录先平铺，按实际需要增加查询、聚合、任务或外部适配包。测试包与源码对应。
 
@@ -32,4 +32,4 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 3. 分别配置受影响端的 JAR 和 YAML。已有网关或部署清单时同步更新，按访问端分流并保留完整路径。
 4. 根目录运行 `clean verify`。验证默认启动、启用业务、外部 YAML 覆盖、路由鉴权和另一端路由隔离。持久化改动运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
 
-[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)检查 Admin 及其引用模块。Controller 通过 Service 访问持久化 Mapper，Service 独立于 HTTP 入口，领域仅依赖 Java 与领域类型。仅 H5 使用的业务在 H5 补相同边界检查。
+[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)检查 Admin 及其引用模块。Controller 通过 Service 访问持久化，Controller 和 HTTP DTO 禁止依赖 Mapper、带 `@TableName` 的映射类型及 MyBatis-Plus 类型。Service 独立于 HTTP 入口，领域仅依赖 Java 与领域类型。仅 H5 使用的业务在 H5 补相同边界检查。

@@ -7,5 +7,5 @@ spring:
     username: ${AGENT_DB_USERNAME:}
     password: ${AGENT_DB_PASSWORD:}
 
-mybatis:
-  mapper-locations: classpath*:mapper/agent/*.xml
+mybatis-plus:
+  mapper-locations: classpath*:mybatis/agent/*.xml

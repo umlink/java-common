@@ -1,5 +1,11 @@
 package com.example.platform.admin;
 
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.framework.logging.ApiResultLoggingAdvice;
@@ -22,6 +28,7 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +36,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -111,6 +119,7 @@ class AgentCreationIT {
     @Autowired ObjectMapper json;
     @Autowired AgentCreationService service;
     @Autowired TransactionTemplate transaction;
+    @Autowired SqlSessionTemplate sessions;
 
     private String token(String subject, String scope, String issuer, String audience, Instant expires, RSAKey signingKey)
             throws Exception {
@@ -153,6 +162,67 @@ class AgentCreationIT {
         assertThat(traceId).matches("[0-9a-f]{32}").isNotEqualTo("0".repeat(32));
         assertThat(body.path("traceId").asString()).isEqualTo(traceId);
         return body.path("data").path("id").asString("");
+    }
+
+    @Test
+    void paginatesOnlyVisibleAgentsInStableOrder() {
+        sessions.getConfiguration().addMapper(AgentPageMapper.class);
+        var mapper = sessions.getMapper(AgentPageMapper.class);
+        transaction.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            String subject = UUID.randomUUID().toString();
+            var expectedIds = new ArrayList<String>();
+            for (int index = 0; index < 101; index++) {
+                expectedIds.add(service.create(ISSUER, subject, "row-" + index, new AgentName("Visible")));
+            }
+            expectedIds.sort(String::compareTo);
+            service.create(ISSUER, subject + "-other", "row-0", new AgentName("Other subject"));
+            service.create("https://other.example.test", subject, "row-0", new AgentName("Other issuer"));
+
+            var visible = Wrappers.lambdaQuery(AgentPageRow.class)
+                    .eq(AgentPageRow::getCreatorIssuer, ISSUER)
+                    .eq(AgentPageRow::getCreatorSubject, subject)
+                    .orderByAsc(AgentPageRow::getId);
+
+            var first = mapper.selectPage(new Page<>(1, 2), visible);
+            assertThat(first.getTotal()).isEqualTo(101);
+            assertThat(first.getRecords()).extracting(AgentPageRow::getId).containsExactlyElementsOf(expectedIds.subList(0, 2));
+
+            var next = mapper.selectPage(new Page<>(2, 2), visible);
+            assertThat(next.getTotal()).isEqualTo(101);
+            assertThat(next.getRecords()).extracting(AgentPageRow::getId).containsExactlyElementsOf(expectedIds.subList(2, 4));
+
+            var beyondLast = mapper.selectPage(new Page<>(52, 2), visible);
+            assertThat(beyondLast.getCurrent()).isEqualTo(52);
+            assertThat(beyondLast.getTotal()).isEqualTo(101);
+            assertThat(beyondLast.getRecords()).isEmpty();
+
+            var capped = mapper.selectPage(new Page<>(1, 101), visible);
+            assertThat(capped.getSize()).isEqualTo(100);
+            assertThat(capped.getRecords()).hasSize(100);
+        });
+    }
+
+    interface AgentPageMapper extends BaseMapper<AgentPageRow> {}
+
+    @TableName("agent")
+    static class AgentPageRow {
+        @TableId(type = IdType.INPUT)
+        private String id;
+        private String creatorIssuer;
+        private String creatorSubject;
+
+        public String getId() {
+            return id;
+        }
+
+        public String getCreatorIssuer() {
+            return creatorIssuer;
+        }
+
+        public String getCreatorSubject() {
+            return creatorSubject;
+        }
     }
 
     @Test

@@ -1,11 +1,14 @@
 package com.example.platform.admin;
 
+import com.baomidou.mybatisplus.annotation.TableName;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Controller;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
@@ -22,9 +25,12 @@ class ModuleBoundariesTest {
     }
 
     @Test
-    void controllersDoNotDependOnPersistenceMappers() {
-        noClasses().that().resideInAPackage("..controller..").or().areMetaAnnotatedWith(Controller.class)
-                .should().dependOnClassesThat().resideInAPackage("com.example.platform..mapper..")
+    void httpEntryPointsDoNotDependOnPersistenceTypes() {
+        noClasses().that().resideInAnyPackage("..controller..", "..dto.request..", "..dto.response..")
+                .or().areMetaAnnotatedWith(Controller.class)
+                .should().dependOnClassesThat(resideInAnyPackage(
+                        "com.example.platform..mapper..", "com.baomidou.mybatisplus..")
+                        .or(annotatedWith(TableName.class)))
                 .check(PRODUCTION);
     }
 

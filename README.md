@@ -21,6 +21,7 @@ shared/
 ## 核心能力
 
 - **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
+- **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent 时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
 - **统一接口与追踪**。业务 JSON 提供稳定错误码，保留 HTTP 状态和协议头。调用方可用响应头 `X-Trace-Id` 关联服务端结构化日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
 - **可执行的开发约束**。ArchUnit 在构建时检查 Controller、Service 和领域依赖。开发者和 AI 都可以按任务查找对应规则、代码归属和验收方式。[开发约定](AGENTS.md)
@@ -66,14 +67,16 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar pl
 
 | Profile | 启用行为及配置 |
 | --- | --- |
-| `mysql` | 数据源使用 `spring.datasource.*`；单独启用只装配数据源，不运行 Agent 迁移。 |
-| `agent` | 仅 Admin。启用 Agent API、MySQL 和业务迁移，须配置数据源与 `agent.security.*`。 |
+| `mysql` | 数据源使用 `spring.datasource.*`。单独启用提供数据库基础设施，Agent Mapper、分页及业务迁移仍由 `agent` 装配。 |
+| `agent` | 仅 Admin。启用 Agent API、MySQL、业务迁移和分页，须配置数据源与 `agent.security.*`。 |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
 
 ## 启用 Agent 业务
 
 创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动 Admin。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
+
+已有部署若覆盖了旧键 `mybatis.mapper-locations`，请迁移到 `mybatis-plus.mapper-locations` 并更新 XML 路径。Agent 默认路径为 `classpath*:mybatis/agent/*.xml`。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -104,7 +107,7 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar pl
 
 ## MySQL 集成测试
 
-默认构建覆盖领域和响应契约、模块边界、基础设施按需装配、Admin 鉴权与追踪，以及 H5 的健康状态和管理路由隔离。
+默认构建覆盖领域和响应契约、模块边界、基础设施按需装配、BaseMapper 语句生成与参数绑定、Admin 鉴权与追踪，以及 H5 的健康状态和管理路由隔离。
 
 数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，然后运行：
 
@@ -112,4 +115,4 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar pl
 .\mvnw.cmd -Pmysql-it clean verify
 ```
 
-测试会迁移并写入样本记录，使用本地临时签名密钥和公钥服务，验证 JWT、事务、并发创建和幂等。打包后的 Admin JAR 读取外部 YAML，验证前缀、创建及跨实例重放。合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。
+测试会迁移并写入样本记录，使用本地临时签名密钥和公钥服务，验证 JWT、事务、并发创建、幂等及分页的行范围、计数、顺序和上限。打包后的 Admin JAR 读取外部 YAML，验证前缀、创建及跨实例重放。合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。

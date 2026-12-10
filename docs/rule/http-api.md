@@ -25,6 +25,12 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 写接口声明成功媒体类型，在写入前完成协商。不兼容的 `Accept` 返回 406、原协商头和 `X-Trace-Id`，正文为空。Admin 创建路径先鉴权，有权限但方法不符时返回 405 和 `Allow`。
 
+## 分页接口
+
+- 新增页码分页接口默认 `page=1`、`size=20`。入口校验 `page >= 1`、`1 <= size <= 100` 且 `(page - 1) * size` 可用 `long` 表示，非法值返回 `400 / VALIDATION_FAILED`。排序字段由服务端固定或从白名单映射。
+- `ApiResponse.data` 使用本端分页 DTO，包含 `page`、`size`、`records`。公布是否返回 `total`，启用计数且超过末页时保留请求页码并返回空数组。关闭计数时省略 `total`，承诺 `hasNext` 时说明并验证判断依据。
+- 用例把持久化结果转换为业务返回值，HTTP 契约使用项目 DTO。新增分页接口覆盖默认值、非法参数（含偏移溢出）、排序及响应字段。数据库排序和 COUNT 规则见[基础设施](infrastructure.md#mybatis-plus-与分页)。
+
 ## 错误码与验证
 
 同一失败且调用方处理相同，复用[通用码](../../shared/platform-common/src/main/java/com/example/platform/common/web/ApiError.java)。业务特有码由访问端实现 [ErrorCode](../../shared/platform-common/src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布码可扩展，原值和含义保持稳定。
