@@ -1,0 +1,115 @@
+# Java Common
+
+Java Common 是一个基于 Java 21 和 Spring Boot 4 的模块化后端模板，适合同时提供管理端和用户端 API 的项目。两个应用可以独立部署，共享接口契约和基础设施。首次启动只需 JDK，数据库、缓存和搜索可随后按需启用。
+
+[快速开始](#构建与启动) · [架构](#项目架构) · [配置](#按需启用基础设施) · [示例接口](#创建-agent) · [开发指南](AGENTS.md)
+
+## 项目架构
+
+```text
+platform-admin/                管理端应用，包含管理路由、鉴权和业务装配
+platform-h5/                   用户端应用，当前提供 Web 入口和健康探针
+platform-agent/                Agent 业务，包含领域规则、用例、Mapper 和迁移
+shared/
+├── platform-common/           JSON 响应、错误码等公共契约
+├── platform-framework/        Spring MVC 异常处理、安全响应和请求追踪
+└── platform-infrastructure/   MySQL、Redis、Elasticsearch 按需装配
+```
+
+以创建 Agent 为例，管理路由和令牌校验归 Admin，写入和幂等判断归 Agent 业务模块。Agent 目前只随 Admin 打包，H5 独立发布。新增业务时，由需要它的应用声明依赖。[模块接入指南](docs/rule/modules.md#模块接入清单)
+
+## 核心能力
+
+- **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
+- **统一接口与追踪**。业务 JSON 提供稳定错误码，保留 HTTP 状态和协议头。调用方可用响应头 `X-Trace-Id` 关联服务端结构化日志。
+- **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
+- **可执行的开发约束**。ArchUnit 在构建时检查 Controller、Service 和领域依赖。开发者和 AI 都可以按任务查找对应规则、代码归属和验收方式。[开发约定](AGENTS.md)
+
+## 构建与启动
+
+准备 JDK 21，在仓库根目录用 Maven Wrapper 构建。首次构建需要下载 Maven 和依赖。
+
+```sh
+# macOS / Linux
+sh ./mvnw clean verify
+java -jar platform-admin/target/platform-admin-0.1.0-SNAPSHOT.jar
+```
+
+```powershell
+# Windows PowerShell
+.\mvnw.cmd clean verify
+java -jar platform-admin/target/platform-admin-0.1.0-SNAPSHOT.jar
+```
+
+访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 且 `status` 为 `UP` 即启动成功。要同时体验 H5，可在另一个终端为它指定端口。
+
+```powershell
+java -jar platform-h5/target/platform-h5-0.1.0-SNAPSHOT.jar --server.port=8081
+```
+
+两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent 时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
+
+<details>
+<summary>Windows 启动提示：Unable to establish loopback connection</summary>
+
+遇到此错误时，可临时将 Java 的 Unix 域套接字目录指向构建目录。
+
+```powershell
+java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar platform-admin/target/platform-admin-0.1.0-SNAPSHOT.jar
+```
+
+</details>
+
+## 按需启用基础设施
+
+将[本地 YAML 示例](config/application.example.yml)复制为各端运行目录下的 `config/application.yml`，填写对应段，在 `spring.profiles.active` 加入所需项并重启。两端配置不同时，从各自目录用 JAR 绝对路径启动；容器挂载到相同相对位置。默认列表为空，启用的组件缺少必需端点时启动失败。
+
+| Profile | 启用行为及配置 |
+| --- | --- |
+| `mysql` | 数据源使用 `spring.datasource.*`；单独启用只装配数据源，不运行 Agent 迁移。 |
+| `agent` | 仅 Admin。启用 Agent API、MySQL 和业务迁移，须配置数据源与 `agent.security.*`。 |
+| `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
+| `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
+
+## 启用 Agent 业务
+
+创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动 Admin。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `AGENT_DB_URL`、`AGENT_DB_USERNAME`、`AGENT_DB_PASSWORD` | JDBC 地址及凭据，如 `jdbc:mysql://localhost:3306/agent_platform` |
+| `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE` | 受信签发方、资源受众 |
+| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，资源服务仅验签 RS256 访问令牌 |
+
+### 接口前缀
+
+[公共根](shared/platform-framework/src/main/resources/platform-web.yml) `platform.api.prefix` 默认 `/api`，[模块段](platform-admin/src/main/resources/application-agent.yml) `platform.api.modules.agent` 默认 `agent`。若两项分别配置为 `/backend` 和 `assistants`，创建路径为 `/backend/assistants/admin/agents`。网关按访问端转发完整路径，运维端点独立。
+
+### 创建 Agent
+
+`POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 Accept，应允许 JSON。
+
+名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
+
+| HTTP | 结果 |
+| --- | --- |
+| 201 | `OK`；同一创建者同键同参重放得到相同的 `data.id` |
+| 400 | `VALIDATION_FAILED`，名称、请求体或键无效 |
+| 401 / 403 | `UNAUTHENTICATED` / `FORBIDDEN`，身份无效或权限不足 |
+| 405 | `METHOD_NOT_ALLOWED`，有权限但方法不符，返回 `Allow: POST` |
+| 406 | Accept 不兼容，空正文、带 `X-Trace-Id`，无写入 |
+| 409 | `IDEMPOTENCY_KEY_REUSED`，同键不同名称 |
+
+响应字段、错误码及媒体协商见 [HTTP 契约](docs/rule/http-api.md)。
+
+## MySQL 集成测试
+
+默认构建覆盖领域和响应契约、模块边界、基础设施按需装配、Admin 鉴权与追踪，以及 H5 的健康状态和管理路由隔离。
+
+数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，然后运行：
+
+```powershell
+.\mvnw.cmd -Pmysql-it clean verify
+```
+
+测试会迁移并写入样本记录，使用本地临时签名密钥和公钥服务，验证 JWT、事务、并发创建和幂等。打包后的 Admin JAR 读取外部 YAML，验证前缀、创建及跨实例重放。合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。

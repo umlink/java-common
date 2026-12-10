@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.agent.mapper.AgentMapper">
+    <insert id="createOrKeep">
+        INSERT INTO agent (id, creator_issuer, creator_subject, creation_key, creation_name, display_name)
+        VALUES (#{id}, #{issuer}, #{subject}, #{key}, #{name}, #{name})
+        ON DUPLICATE KEY UPDATE id = id
+    </insert>
+    <!-- A locking read sees the winning insert even if this transaction already has an older snapshot. -->
+    <select id="findCreation" resultType="com.example.platform.agent.mapper.AgentMapper$Creation">
+        SELECT id, creation_name AS originalName
+        FROM agent WHERE creator_issuer = #{issuer} AND creator_subject = #{subject} AND creation_key = #{key}
+        FOR SHARE
+    </select>
+</mapper>

@@ -1,0 +1,7 @@
+spring:
+  config:
+    import: classpath:platform-web.yml
+  flyway:
+    enabled: false
+  application:
+    name: platform-h5

@@ -1,0 +1,11 @@
+spring:
+  config:
+    import: classpath:platform-web.yml
+  profiles:
+    group:
+      agent: mysql
+  flyway:
+    enabled: false
+  application:
+    name: platform-admin
+

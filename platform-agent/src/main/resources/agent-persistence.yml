@@ -1,0 +1,11 @@
+spring:
+  flyway:
+    enabled: true
+    locations: classpath:db/migration/agent
+  datasource:
+    url: ${AGENT_DB_URL:}
+    username: ${AGENT_DB_USERNAME:}
+    password: ${AGENT_DB_PASSWORD:}
+
+mybatis:
+  mapper-locations: classpath*:mapper/agent/*.xml

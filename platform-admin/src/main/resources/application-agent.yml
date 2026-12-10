@@ -1,0 +1,21 @@
+platform:
+  api:
+    modules:
+      agent: agent
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db
+
+spring:
+  config:
+    import: classpath:agent-persistence.yml
+
+agent:
+  security:
+    issuer: ${AGENT_JWT_ISSUER:}
+    audience: ${AGENT_JWT_AUDIENCE:}
+    jwk-set-uri: ${AGENT_JWT_JWK_SET_URI:}

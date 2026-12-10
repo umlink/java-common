@@ -1,0 +1,51 @@
+# 复制到 Admin 或 H5 各自运行目录下的 config/application.yml，填写需要启用的部分。
+# Admin 示例：active: [agent, redis]。空列表启动 Web 基座，无需任何中间件。
+spring:
+  profiles:
+    active: []
+
+---
+spring:
+  config:
+    activate:
+      on-profile: mysql
+  datasource:
+    # MySQL 示例：jdbc:mysql://db.internal:3306/agent_platform
+    url: ""
+    username: ""
+    password: ""
+---
+spring:
+  config:
+    activate:
+      on-profile: agent
+agent:
+  security:
+    issuer: ""
+    audience: ""
+    jwk-set-uri: ""
+
+---
+spring:
+  config:
+    activate:
+      on-profile: redis
+  data:
+    redis:
+      host: ""
+      port: 6379
+      connect-timeout: 2s
+      timeout: 2s
+      # username:
+      # password:
+      # ssl.enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: elasticsearch
+  elasticsearch:
+    uris: []
+    # username:
+    # password:

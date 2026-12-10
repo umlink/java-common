@@ -1,0 +1,61 @@
+package com.example.platform.admin;
+
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class InfrastructureProfilesTest {
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withInitializer(new ConfigDataApplicationContextInitializer())
+            .withPropertyValues("spring.config.name=profile-test")
+            .withUserConfiguration(TestApplication.class);
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @EnableAutoConfiguration
+    static class TestApplication {}
+
+    @Test
+    void endpointsAloneDoNotActivateClients() {
+        runner.withPropertyValues("spring.datasource.url=jdbc:mysql://localhost:1/test",
+                "spring.data.redis.host=localhost", "spring.elasticsearch.uris=http://localhost:1").run(context -> {
+                    assertThat(context).hasNotFailed().doesNotHaveBean(DataSource.class)
+                            .doesNotHaveBean(StringRedisTemplate.class).doesNotHaveBean(ElasticsearchClient.class);
+                });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"redis,spring.data.redis.host", "elasticsearch,spring.elasticsearch.uris",
+            "mysql,spring.datasource.url"})
+    void enabledFeatureRequiresItsEndpoint(String profile, String key) {
+        runner.withPropertyValues("spring.profiles.active=" + profile).run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining("Configure an explicit endpoint:")
+                        .hasStackTraceContaining(key));
+    }
+
+    @Test
+    void mysqlAloneDoesNotRunBusinessMigrations() {
+        runner.withPropertyValues("spring.config.name=application", "spring.profiles.active=mysql",
+                "spring.datasource.url=jdbc:mysql://localhost:1/test").run(context ->
+                assertThat(context).hasNotFailed().hasSingleBean(DataSource.class).doesNotHaveBean(Flyway.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"redis,spring.data.redis.host=localhost", "elasticsearch,spring.elasticsearch.uris=http://localhost:9200"})
+    void eachClientCanBeEnabledIndependently(String profile, String setting) {
+        runner.withPropertyValues("spring.profiles.active=" + profile, setting).run(context -> {
+            assertThat(context).hasNotFailed().doesNotHaveBean(DataSource.class);
+            assertThat(context.getBeansOfType(StringRedisTemplate.class)).hasSize(profile.equals("redis") ? 1 : 0);
+            assertThat(context.getBeansOfType(ElasticsearchClient.class)).hasSize(profile.equals("elasticsearch") ? 1 : 0);
+        });
+    }
+}
