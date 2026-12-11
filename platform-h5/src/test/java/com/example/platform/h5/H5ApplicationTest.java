@@ -30,4 +30,10 @@ class H5ApplicationTest {
                 .flatExtracting(mapping -> mapping.getPatternValues())
                 .doesNotContain("/api/agent/admin/agents");
     }
+
+    @Test
+    void documentationRequiresOptIn(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isUnauthorized());
+    }
 }

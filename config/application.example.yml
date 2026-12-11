@@ -1,5 +1,6 @@
 # 复制到 Admin 或 H5 各自运行目录下的 config/application.yml，填写需要启用的部分。
-# Admin 示例：active: [agent, redis]。空列表启动 Web 基座，无需任何中间件。
+# Admin 示例：active: [agent, redis]。本地查看 OpenAPI 可添加 docs。
+# 空列表启动 Web 基座，无需任何中间件。
 spring:
   profiles:
     active: []

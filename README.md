@@ -2,7 +2,7 @@
 
 Java Common 是一个基于 Java 21 和 Spring Boot 4 的模块化后端模板，适合同时提供管理端和用户端 API 的项目。两个应用可以独立部署，共享接口契约和基础设施。首次启动只需 JDK，数据库、缓存和搜索可随后按需启用。
 
-[快速开始](#构建与启动) · [架构](#项目架构) · [配置](#按需启用基础设施) · [示例接口](#创建-agent) · [开发指南](AGENTS.md)
+[快速开始](#构建与启动) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
 
 ## 项目架构
 
@@ -71,6 +71,17 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar pl
 | `agent` | 仅 Admin。启用 Agent API、MySQL、业务迁移和分页，须配置数据源与 `agent.security.*`。 |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
+
+## 接口文档
+
+Admin 和 H5 默认关闭 OpenAPI 与 Swagger UI。在所需应用的本地 `config/application.yml` 中将 `docs` 加入 `spring.profiles.active`，重启后在该应用端口访问：
+
+- Swagger UI 使用 `/swagger-ui.html`。
+- OpenAPI JSON 使用 `/v3/api-docs`，YAML 使用 `/v3/api-docs.yaml`。
+
+仅启用 `docs` 无需中间件。当前 H5 暂无业务接口。Admin 使用 `active: [docs, agent]` 并完成下节的 Agent 配置后，文档才包含创建接口。只需机器可读文档时，可设置 `springdoc.swagger-ui.enabled: false`。
+
+文档端点启用后可匿名读取。仅在本机或受控环境启用；使用 UI 调试业务接口仍需该接口要求的令牌与权限。[OpenAPI 开发约定](docs/rule/http-api.md#openapi)
 
 ## 启用 Agent 业务
 

@@ -1,12 +1,20 @@
 package com.example.platform.admin.controller;
 
 import com.example.platform.admin.dto.request.CreateAgentRequest;
+import com.example.platform.admin.dto.response.ApiFailureSchema;
 import com.example.platform.admin.dto.response.CreatedAgent;
 import com.example.platform.agent.AgentModule;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -29,7 +37,10 @@ import org.springframework.web.context.request.NativeWebRequest;
 @RestController
 @Profile(AgentModule.PROFILE)
 @RequestMapping(AgentRoutes.ADMIN_AGENTS)
+@SecurityScheme(name = AgentController.BEARER_AUTH, type = SecuritySchemeType.HTTP,
+        scheme = "bearer", bearerFormat = "JWT")
 public class AgentController {
+    static final String BEARER_AUTH = "bearerAuth";
     private static final HeaderContentNegotiationStrategy ACCEPT_HEADER = new HeaderContentNegotiationStrategy();
     private final AgentCreationService service;
 
@@ -39,8 +50,35 @@ public class AgentController {
 
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<CreatedAgent> create(@RequestHeader("Idempotency-Key") String key,
-                                            @RequestBody CreateAgentRequest request, @AuthenticationPrincipal Jwt actor,
+    @Operation(summary = "创建 Agent", description = """
+            需要 `agent.write` 权限。同一签发方和主体使用相同幂等键及规范化名称重试，
+            返回相同的 Agent ID。相同键用于不同名称时返回 409。
+            """, security = @SecurityRequirement(name = BEARER_AUTH), responses = {
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201",
+                        description = "创建成功或幂等重放", useReturnTypeSchema = true),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                        description = "VALIDATION_FAILED，名称、请求体或幂等键无效",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
+                        description = "UNAUTHENTICATED，需要有效的 Bearer 令牌",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                        description = "FORBIDDEN，缺少 agent.write 权限",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "406",
+                        description = "Accept 不允许 JSON，正文为空", content = @Content),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+                        description = "IDEMPOTENCY_KEY_REUSED，同键用于不同名称",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415",
+                        description = "UNSUPPORTED_MEDIA_TYPE，请求内容类型不受支持",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class)))
+            })
+    public ApiResponse<CreatedAgent> create(
+                                            @Parameter(description = "1 至 100 个 ASCII 字母、数字或 ._:-")
+                                            @RequestHeader("Idempotency-Key") String key,
+                                            @RequestBody CreateAgentRequest request,
+                                            @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
                                             NativeWebRequest webRequest, HttpServletResponse response)
             throws HttpMediaTypeNotAcceptableException {
         requireJsonAccepted(webRequest);

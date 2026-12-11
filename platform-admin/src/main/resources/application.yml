@@ -9,3 +9,6 @@ spring:
   application:
     name: platform-admin
 
+springdoc:
+  packages-to-scan: com.example.platform.admin
+

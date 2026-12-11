@@ -5,3 +5,6 @@ spring:
     enabled: false
   application:
     name: platform-h5
+
+springdoc:
+  packages-to-scan: com.example.platform.h5
