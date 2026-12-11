@@ -28,7 +28,7 @@ class AdminApplicationTest {
         mockMvc.perform(get(path))
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Trace-Id", matchesPattern("[a-f0-9]{32}")))
-                .andExpect(jsonPath("$.success").doesNotExist())
+                .andExpect(jsonPath("$.code").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.status").value("UP"));
     }
 
@@ -39,7 +39,7 @@ class AdminApplicationTest {
                         .header("traceparent", "00-" + externalTrace + "-2222222222222222-01"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer")))
-                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.success").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
                 .andReturn();
         String traceId = result.getResponse().getHeader("X-Trace-Id");

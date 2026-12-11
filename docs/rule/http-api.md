@@ -12,18 +12,23 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 | 字段 | 契约 |
 | --- | --- |
-| `success`、`code` | `success` 是布尔值，仅当 `code == "OK"` 时为真。202 表示已接受，最终结果由任务状态表达。 |
+| `code` | 成功为 `OK`，失败返回稳定错误码。202 表示已接受，最终结果由任务状态表达。 |
 | `message` | 可公开的简短说明，排除堆栈、SQL、令牌和第三方原文。 |
 | `data` | 成功时为结果或 null，失败为 null。需逐字段反馈时另行约定可选 `errors`，每项仅公开 field、code、message。 |
 | `traceId` | 与本次响应头 `X-Trace-Id` 及日志一致。 |
 
 ```json
-{"success":true,"code":"OK","message":"成功","data":{"id":"agent-42"},"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}
+{"code":"OK","message":"成功","data":{"id":"agent-42"},"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}
 ```
 
 创建用 201，普通成功用 200，无正文可用 204。按实际失败原因返回 400、401、403、404、409、412（`If-Match`）、429 或 503；适用时保留 `Retry-After`、`WWW-Authenticate`、`Allow` 等协议头。保留 MVC 和安全层已确定的状态；未细分的框架 4xx 用 `REQUEST_REJECTED`，未知故障用 500 和 `INTERNAL_ERROR`，仅在转换边界记录一次堆栈。[HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110)
 
 有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。受保护入口先执行安全链；例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
+
+## 响应字段
+
+- 按接口用例定义响应 DTO，每个字段须有明确的调用方用途并符合其可见范围。创建、列表和详情分别选取所需字段。禁止直接返回持久化实体或整表字段映射。
+- 新增或变更响应字段时，核对实际 JSON 和 OpenAPI 的字段集合，覆盖内部字段或敏感字段的排除。同步核对[查询选列规则](infrastructure.md#mybatis-plus-与分页)。
 
 ## 分页接口
 
@@ -35,7 +40,7 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 同一失败且调用方处理相同，复用[通用码](../../shared/platform-common/src/main/java/com/example/platform/common/web/ApiError.java)。业务特有码由访问端实现 [ErrorCode](../../shared/platform-common/src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布码可扩展，原值和含义保持稳定。
 
-公布每个接口的成功、需特殊处理的错误码及重试条件。客户端先处理 HTTP 语义，再按已知 code 分支；未知码按 HTTP 类别和 success 处理，超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。现有接口见 [Agent 创建契约](../../README.md#创建-agent)。
+公布每个接口的成功、需特殊处理的错误码及重试条件。客户端先处理 HTTP 语义，再按已知 code 分支，未知码按 HTTP 状态类别处理。超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。现有接口见 [Agent 创建契约](../../README.md#创建-agent)。
 
 ## OpenAPI
 

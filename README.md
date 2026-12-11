@@ -22,7 +22,7 @@ shared/
 
 - **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
 - **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent 时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
-- **统一接口与追踪**。业务 JSON 提供稳定错误码，保留 HTTP 状态和协议头。调用方可用响应头 `X-Trace-Id` 关联服务端结构化日志。
+- **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。原先读取 `success` 的客户端应按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
 - **可执行的开发约束**。ArchUnit 检查公共模块的依赖方向，以及 Admin 和已接入业务的 Controller、Service 和领域分层。[开发约定](AGENTS.md)
 

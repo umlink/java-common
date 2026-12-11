@@ -1,6 +1,6 @@
 package com.example.platform.common.web;
 
-/** Business JSON contract. Factories keep success, code and payload consistent. */
+/** Business JSON contract. OK denotes success and failures carry a null payload. */
 public final class ApiResponse<T> {
     public static final String TRACE_HEADER = "X-Trace-Id";
     public static final String OK = "OK";
@@ -31,10 +31,6 @@ public final class ApiResponse<T> {
             throw new IllegalArgumentException("A failure requires a distinct error code");
         }
         return new ApiResponse<>(code, publicMessage, null, traceId);
-    }
-
-    public boolean isSuccess() {
-        return OK.equals(code);
     }
 
     public String getCode() {

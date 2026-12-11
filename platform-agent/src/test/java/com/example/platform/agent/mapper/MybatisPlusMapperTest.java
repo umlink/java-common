@@ -26,11 +26,15 @@ class MybatisPlusMapperTest {
         }
 
         String owner = "test-owner";
-        var filter = Wrappers.lambdaQuery(SampleRow.class).eq(SampleRow::getOwnerId, owner);
+        var filter = Wrappers.lambdaQuery(SampleRow.class)
+                .select(SampleRow::getId)
+                .eq(SampleRow::getOwnerId, owner);
         var parameters = Map.of(Constants.WRAPPER, filter);
         var boundSql = configuration.getMappedStatement(namespace + "selectList").getBoundSql(parameters);
 
-        assertTrue(boundSql.getSql().contains("owner_id = ?"));
+        String sql = boundSql.getSql().replaceAll("\\s+", " ").trim();
+        assertTrue(sql.startsWith("SELECT id FROM sample_record "), sql);
+        assertTrue(sql.contains("owner_id = ?"), sql);
         assertFalse(boundSql.getSql().contains(owner));
         var parameterNames = boundSql.getParameterMappings().stream().map(ParameterMapping::getProperty).toList();
         assertEquals(1, parameterNames.size());
@@ -44,6 +48,10 @@ class MybatisPlusMapperTest {
         @TableId(type = IdType.INPUT)
         private Long id;
         private String ownerId;
+
+        public Long getId() {
+            return id;
+        }
 
         public String getOwnerId() {
             return ownerId;

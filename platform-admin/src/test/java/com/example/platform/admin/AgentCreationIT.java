@@ -152,10 +152,11 @@ class AgentCreationIT {
         var response = result.getResponse();
         assertThat(response.getStatus()).isEqualTo(status);
         var body = json.readTree(response.getContentAsByteArray());
-        assertThat(body.path("success").isBoolean()).isTrue();
-        assertThat(body.path("success").asBoolean()).isEqualTo(status >= 200 && status < 300);
+        assertThat(body.propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
         if (status >= 400) {
             assertThat(body.path("data").isNull()).isTrue();
+        } else {
+            assertThat(body.path("data").propertyNames()).containsExactly("id");
         }
         assertThat(body.path("code").asString()).isEqualTo(code);
         assertThat(result.getRequest().getAttribute(ApiResultLoggingAdvice.RESULT_CODE_ATTRIBUTE)).isEqualTo(code);
@@ -181,6 +182,7 @@ class AgentCreationIT {
             service.create("https://other.example.test", subject, "row-0", new AgentName("Other issuer"));
 
             var visible = Wrappers.lambdaQuery(AgentPageRow.class)
+                    .select(AgentPageRow::getId)
                     .eq(AgentPageRow::getCreatorIssuer, ISSUER)
                     .eq(AgentPageRow::getCreatorSubject, subject)
                     .orderByAsc(AgentPageRow::getId);
@@ -400,8 +402,7 @@ class AgentCreationIT {
         assertThat(wrongMethod.statusCode()).isEqualTo(405);
         assertThat(wrongMethod.headers().firstValue("Allow")).contains("POST");
         var error = json.readTree(wrongMethod.body());
-        assertThat(error.path("success").isBoolean()).isTrue();
-        assertThat(error.path("success").asBoolean()).isFalse();
+        assertThat(error.propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
         assertThat(error.path("code").asString()).isEqualTo("METHOD_NOT_ALLOWED");
         assertThat(error.path("data").isNull()).isTrue();
         assertThat(error.path("traceId").asString())

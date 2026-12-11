@@ -5,7 +5,6 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,7 +15,7 @@ class ApiErrorContractTest {
         for (ApiError error : ApiError.values()) {
             assertNull(statuses.put(error.code(), error.status()), error.code());
             assertTrue(error.code().matches("[A-Z][A-Z0-9_]*"), error.code());
-            assertFalse(ApiResponse.error(error, "trace").isSuccess());
+            assertEquals(error.code(), ApiResponse.error(error, "trace").getCode());
         }
         Map<String, Integer> published = Map.ofEntries(
                 Map.entry("REQUEST_REJECTED", 400), Map.entry("VALIDATION_FAILED", 400),

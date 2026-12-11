@@ -13,6 +13,7 @@
 - [根 POM](../../pom.xml) 同版管理 Boot 4 Starter 和 `mybatis-plus-jsqlparser`。使用 MySQL 持久化的业务模块声明 Starter，使用分页的启动端声明解析器。同一应用使用一套 MyBatis-Plus 自动配置。
 - 业务 profile 通过 `@MapperScan` 注册本模块接口。自定义 XML 放在 `mybatis/<业务>/`，用 `mybatis-plus.mapper-locations` 的 `classpath*:` 路径显式加载。目录避开默认的 `mapper/` 通配扫描，使业务 SQL 随 profile 启用。
 - 普通单表 CRUD 优先用 `BaseMapper` 和 Lambda Wrapper。映射类型归业务持久化层，用 `@TableName` 显式声明对应表。确定主键策略、允许更新的字段及清空字段的语义。Service 负责资源授权与事务。幂等、锁和复杂查询等有专门语义的操作使用自定义 SQL。表结构由 Flyway 迁移管理。
+- 接口查询按用例显式选列，使用 Lambda Wrapper 的 `select` 或 SQL 投影。只读取响应组装、授权和业务判断实际需要的值。仅用于数据库过滤、连接或排序的列通常无需返回。避免先查整行再裁剪 DTO，以及为未返回且用例不使用的关联数据追加查询。改动时核对实际查询的列和关联范围。
 - 使用分页的 `SqlSessionFactory` 装配一条 Plus 拦截器链，分页放最后。Admin 在 `agent` profile 下使用 MySQL 方言，单页上限 100。单次查询的 `IPage.maxLimit()` 优先于插件设置，覆盖值须为不超过插件上限的正整数。入参校验见 [HTTP 分页契约](http-api.md#分页接口)。
 - 记录查询和 COUNT 使用相同的可见范围与业务筛选。排序字段由服务端固定或白名单映射，使用唯一字段打破并列；分页插件处理 LIMIT。复杂联表应核对 COUNT 的业务口径，自动改写不满足时显式定义计数 SQL。
 - 在目标数据库验证分页的记录、顺序、计数、空页和页大小上限。切换 Starter 时补查默认启动、按 profile 装配，以及可执行 JAR 的依赖和 XML 加载。

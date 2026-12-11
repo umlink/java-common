@@ -55,14 +55,16 @@ class AgentDocsTest {
 
         JsonNode responses = create.path("responses");
         JsonNode success = resolveSchema(spec, responses.at("/201/content/application~1json/schema"));
-        assertThat(success.at("/properties/success/type").asString()).isEqualTo("boolean");
-        assertThat(resolveSchema(spec, success.at("/properties/data")).at("/properties/id/type").asString())
-                .isEqualTo("string");
+        assertThat(success.path("properties").propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
+        JsonNode createdAgent = resolveSchema(spec, success.at("/properties/data"));
+        assertThat(createdAgent.path("properties").propertyNames()).containsExactly("id");
+        assertThat(createdAgent.at("/properties/id/type").asString()).isEqualTo("string");
         assertThat(responses.has("200")).isFalse();
         assertThat(responses.at("/406/content").isMissingNode()).isTrue();
         assertThat(responses.at("/409/description").asString()).contains("IDEMPOTENCY_KEY_REUSED");
         for (String code : List.of("400", "401", "403", "409", "415")) {
             JsonNode failure = resolveSchema(spec, responses.at("/" + code + "/content/application~1json/schema"));
+            assertThat(failure.path("properties").propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
             assertThat(failure.at("/properties/data/type").asString()).as("HTTP %s failure data type", code)
                     .isEqualTo("null");
             assertThat(failure.path("required").values()).extracting(JsonNode::asString).contains("data");
