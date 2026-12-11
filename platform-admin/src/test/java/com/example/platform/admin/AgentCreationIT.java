@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.AfterAll;
@@ -252,23 +253,49 @@ class AgentCreationIT {
     void concurrentRequestsCommitOneAgent() throws Exception {
         String key = UUID.randomUUID().toString();
         String access = writer("racing-owner");
+        var results = createConcurrently(key, access, "Concurrent", "Concurrent");
+        assertThat(assertResult(results.get(0), 201, "OK"))
+                .isEqualTo(assertResult(results.get(1), 201, "OK"));
+        assertThat(rowCount(key)).isOne();
+    }
+
+    @Test
+    void concurrentRequestsWithDifferentNamesKeepOnlyTheWinner() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String access = writer("conflicting-owner");
+        List<String> names = List.of("First name", "Second name");
+        var results = createConcurrently(key, access, names.get(0), names.get(1));
+
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(201, 409);
+        int winner = results.get(0).getResponse().getStatus() == 201 ? 0 : 1;
+        String id = assertResult(results.get(winner), 201, "OK");
+        assertThat(id).isNotBlank();
+        assertResult(results.get(1 - winner), 409, "IDEMPOTENCY_KEY_REUSED");
+
+        assertThat(rowCount(key)).isOne();
+        assertThat(sql.queryForObject("SELECT creation_name FROM agent WHERE id = ? AND creation_key = ?",
+                String.class, id, key)).isEqualTo(names.get(winner));
+    }
+
+    private List<MvcResult> createConcurrently(String key, String access, String firstName, String secondName)
+            throws Exception {
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<String> attempt = () -> {
-                ready.countDown();
-                if (!start.await(10, TimeUnit.SECONDS)) {
-                    throw new AssertionError("start barrier timed out");
-                }
-                return assertResult(create(key, "Concurrent", access), 201, "OK");
-            };
-            var first = executor.submit(attempt);
-            var second = executor.submit(attempt);
+            List<Future<MvcResult>> requests = new ArrayList<>(2);
+            for (String name : List.of(firstName, secondName)) {
+                requests.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new AssertionError("start barrier timed out");
+                    }
+                    return create(key, name, access);
+                }));
+            }
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
             start.countDown();
-            assertThat(first.get(15, TimeUnit.SECONDS)).isEqualTo(second.get(15, TimeUnit.SECONDS));
+            return List.of(requests.get(0).get(15, TimeUnit.SECONDS), requests.get(1).get(15, TimeUnit.SECONDS));
         }
-        assertThat(rowCount(key)).isOne();
     }
 
     @Test
