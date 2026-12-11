@@ -2,7 +2,7 @@
 
 Java Common 是一个基于 Java 21 和 Spring Boot 4 的模块化后端模板，适合同时提供管理端和用户端 API 的项目。两个应用可以独立部署，共享接口契约和基础设施。首次启动只需 JDK，数据库、缓存和搜索可随后按需启用。
 
-[快速开始](#构建与启动) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
+[快速开始](#构建与启动) · [Docker 部署](#docker-部署) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
 
 ## 项目架构
 
@@ -60,6 +60,22 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path platform-admin/target)" -jar pl
 ```
 
 </details>
+
+## Docker 部署
+
+在仓库根目录使用支持 BuildKit 的 Docker 和 Docker Compose 插件。镜像内使用 Maven Wrapper 编译，宿主机无需安装 JDK。
+
+| 部署方式 | 命令 | 默认宿主机端口 |
+| --- | --- | --- |
+| 仅 Admin | `docker compose up -d --build admin` | 8080 |
+| 仅 H5 | `docker compose up -d --build h5` | 8081 |
+| 两端一起 | `docker compose up -d --build` | Admin 8080、H5 8081 |
+
+两端各运行一个容器，共用[构建文件](Dockerfile)。Agent 随 Admin 发布，启用 `agent` profile 后开放业务接口；`shared/` 中的模块作为依赖打包。只需构建某端镜像时，例如 H5，可执行 `docker build --build-arg APP_MODULE=platform-h5 -t java-common-h5 .`。
+
+默认空配置即可启动。需要中间件时，将[配置示例](config/application.example.yml)复制到宿主机的 `config/admin/application.yml` 或 `config/h5/application.yml`，按需创建目录。[Compose](compose.yaml) 将对应目录只读挂载到各自的 `/app/config`。配置应允许容器用户（UID 10001）读取。连接地址填写容器可达的主机名；容器内的 `localhost` 指容器自身。
+
+用 `ADMIN_PORT`、`H5_PORT` 调整宿主机端口。按本节部署时，应用应在容器内监听 8080，供端口映射和就绪探针使用。`docker compose ps` 可查看健康状态，`docker compose down` 移除本次部署。镜像构建跳过测试，发布前按下文运行 `clean verify`。
 
 ## 按需启用基础设施
 
