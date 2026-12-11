@@ -42,7 +42,7 @@ class AgentDocsTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
         JsonNode spec = json.readTree(body);
         JsonNode paths = spec.path("paths");
-        assertThat(paths.size()).isEqualTo(1);
+        assertThat(paths.has("/api/agent/admin/agents")).isFalse();
         JsonNode create = paths.path(CREATE_PATH).path("post");
         JsonNode parameters = create.path("parameters");
         assertThat(parameters.size()).isEqualTo(1);

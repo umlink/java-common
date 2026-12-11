@@ -311,6 +311,17 @@ class AgentCreationIT {
     }
 
     @Test
+    void unsupportedRequestContentTypeIsRejectedBeforeWriting() throws Exception {
+        String key = UUID.randomUUID().toString();
+        var result = mvc.perform(post(CREATE_AGENT).contentType("text/plain").accept("application/json")
+                .header("Authorization", "Bearer " + writer("unsupported-media-owner"))
+                .header("Idempotency-Key", key).content("{\"name\":\"Agent\"}")).andReturn();
+
+        assertResult(result, 415, "UNSUPPORTED_MEDIA_TYPE");
+        assertThat(rowCount(key)).isZero();
+    }
+
+    @Test
     void malformedOrIncompleteRequestKeepsThePublicErrorContract() throws Exception {
         String access = writer("bad-input");
         var malformed = mvc.perform(post(CREATE_AGENT).contentType("application/json")

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Controller;
 
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -16,6 +17,15 @@ class ModuleBoundariesTest {
     private static final JavaClasses PRODUCTION = new ClassFileImporter()
             .withImportOption(new ImportOption.DoNotIncludeTests())
             .importPackages("com.example.platform");
+
+    @Test
+    void sharedModulesOnlyDependOnSharedCodeWithinTheProject() {
+        var sharedPackages = resideInAnyPackage("com.example.platform.common..",
+                "com.example.platform.framework..", "com.example.platform.infrastructure..");
+        classes().that(sharedPackages).should().onlyDependOnClassesThat(
+                sharedPackages.or(resideOutsideOfPackage("com.example.platform..")))
+                .check(PRODUCTION);
+    }
 
     @Test
     void domainUsesOnlyDomainAndJavaTypes() {

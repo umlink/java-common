@@ -43,4 +43,4 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 3. 接入 MySQL 时，在使用端配置 profile 组，核对 Mapper 和迁移范围，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
 4. 装配或打包变更运行根目录 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
-[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，检查 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。首次增加 H5 专属业务代码时，在 H5 覆盖相应分层；首次引入跨业务依赖时，验证调用方只访问提供方的公开契约。
+[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，验证公共模块的项目内依赖均指向公共模块。分层检查覆盖 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。首次增加 H5 专属业务代码时，在 H5 覆盖相应分层；首次引入跨业务依赖时，验证调用方只访问提供方的公开契约。
