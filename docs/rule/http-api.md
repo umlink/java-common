@@ -6,6 +6,14 @@
 
 公共请求级逻辑归 `web/filter/`，依赖 MVC 处理器的拦截归 `web/interceptor/`，异常映射归 `web/advice/`。业务表达失败原因，访问端映射 HTTP；认证失败由安全过滤链处理。
 
+## 请求方法
+
+项目自定义业务接口只声明 `GET` 或 `POST`。同一资源有多个 POST 操作时，用路径区分用途，例如 `/agents/search` 和 `/agents/update`。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
+
+- 简单只读查询用 GET，标识或少量短参数放在路径或查询串中，GET 不使用请求体。
+- 查询条件较多、包含长列表或嵌套筛选，或编码后 URL 可能超过链路限制时，用 POST 并通过 JSON 请求体传参。此类接口仍按查询权限授权，保持业务数据只读。
+- 创建、更新、删除及其他改变业务状态的操作统一用 POST。按操作语义设置权限、状态码及适用的幂等约束。
+
 ## 业务 JSON
 
 Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、第三方回调及[文件与事件流](streaming-files.md)遵循各自协议。
