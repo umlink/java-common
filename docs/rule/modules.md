@@ -10,12 +10,12 @@
 | `shared/platform-framework` | 两端复用的 Spring 技术行为，如 Web 异常映射、认证响应和追踪。 |
 | `shared/platform-infrastructure` | 中间件依赖、按 profile 装配及端点校验。 |
 
-提取公共代码前，明确实际调用方、规则所有者和兼容范围。单一业务拥有的类型留在业务模块；向其他业务提供的契约放在提供方的 `api/`。
+提取公共代码前，明确实际调用方、规则所有者和兼容范围。Admin 和 H5 使用同一业务时，均依赖该业务 JAR。业务模型和表仍归该模块；`shared/` 中的模块不得依赖启动端或具体业务。
 
 ## 代码归属与依赖
 
 - **访问端**：在 `controller/` 将 HTTP DTO 转为用例参数，从认证上下文取操作者，调用已装配业务的公开 Service。`dto/request`、`dto/response` 归访问端，响应显式选择可公开字段。
-- **业务之间**：通过提供方的 `api/` 契约或事件协作。表、Mapper 和内部 Service 由所属业务维护。
+- **业务之间**：出现跨业务调用时，使用提供方的 `api/` 契约或公开事件。业务模块不得调用另一业务的内部 Service、Mapper 或直接读写其表。
 - **Service**：位于 `com.example.platform.<业务名>.service`，负责资源授权、数据加载、事务及用例编排。可依赖领域类型和 Mapper，禁止依赖 Controller、HTTP DTO 或 Web 类型。任务、消息入口复用用例。查询可返回投影。
 - **领域与持久化**：`domain/` 仅依赖领域类型和 Java 类型。Mapper 接口位于 `mapper/`。自定义 SQL 的 XML 与接口同名，namespace 为接口全名，语句 ID 与方法同名。通用 CRUD 可只声明接口。写入冲突由用例解释。
 
@@ -27,9 +27,9 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 
 ### 模块接入清单
 
-1. 业务 JAR 注册到根 POM，由用到它的启动模块声明依赖。检查启动类扫描范围、业务 Bean 的 profile 和 Mapper 注册；需 MySQL 时在该端配置 profile 组。
-2. 在启动端业务 profile 中分配模块路径段，Controller 和鉴权复用同一路由。见 [HTTP 契约](http-api.md#路由与拦截)。
-3. 分别配置受影响端的 JAR 和 YAML。已有网关或部署清单时同步更新，按访问端分流并保留完整路径。
-4. 根目录运行 `clean verify`。验证默认启动、启用业务、外部 YAML 覆盖、路由鉴权和另一端路由隔离。持久化改动运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
+1. 新增业务 JAR 时注册到根 POM，由使用它的启动端声明依赖并检查 Bean 扫描范围。可选业务验证默认关闭和启用两种情况。
+2. 提供 HTTP 接口时，在启动端分配业务路径段，Controller 与鉴权复用路由。验证本端权限及另一端路由隔离。见 [HTTP 契约](http-api.md#路由与拦截)。
+3. 接入 MySQL 时，在使用端配置 profile 组，核对 Mapper 和迁移范围，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
+4. 装配或打包变更运行根目录 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
-[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)检查 Admin 及其引用模块。Controller 通过 Service 访问持久化，Controller 和 HTTP DTO 禁止依赖 Mapper、带 `@TableName` 的映射类型及 MyBatis-Plus 类型。Service 独立于 HTTP 入口，领域仅依赖 Java 与领域类型。仅 H5 使用的业务在 H5 补相同边界检查。
+[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，检查 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。首次增加 H5 专属业务代码时，在 H5 覆盖相应分层；首次引入跨业务依赖时，验证调用方只访问提供方的公开契约。

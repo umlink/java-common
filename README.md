@@ -24,7 +24,7 @@ shared/
 - **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent 时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
 - **统一接口与追踪**。业务 JSON 提供稳定错误码，保留 HTTP 状态和协议头。调用方可用响应头 `X-Trace-Id` 关联服务端结构化日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
-- **可执行的开发约束**。ArchUnit 在构建时检查 Controller、Service 和领域依赖。开发者和 AI 都可以按任务查找对应规则、代码归属和验收方式。[开发约定](AGENTS.md)
+- **可执行的开发约束**。ArchUnit 检查 Admin 及其依赖模块的 Controller、Service 和领域分层。开发者和 AI 可按改动查找代码归属及验收方式。[开发约定](AGENTS.md)
 
 ## 构建与启动
 

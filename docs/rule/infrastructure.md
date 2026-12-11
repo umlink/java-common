@@ -6,6 +6,7 @@
 - 启动模块选择业务 profile；业务模块维护 SQL、Mapper XML 和业务参数。例如 [Admin 配置](../../platform-admin/src/main/resources/application-agent.yml)导入 [Agent 持久化配置](../../platform-agent/src/main/resources/agent-persistence.yml)。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
 - 同进程共享连接由部署配置统一绑定。多个业务模块共用数据源时，启动模块按启用组合汇总 `spring.flyway.locations` 和 `mybatis-plus.mapper-locations`，共用迁移历史表时统一分配版本号。已发布迁移保留版本和校验和。
 - 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
+- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../platform-admin/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## MyBatis-Plus 与分页
 
