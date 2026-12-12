@@ -56,6 +56,7 @@ export function LoginPage({ onLogin, busy, error }: LoginPageProps) {
                     <InputGroupInput
                       id="login-username"
                       name="username"
+                      placeholder="请输入用户名"
                       autoComplete="username"
                       enterKeyHint="next"
                       autoCapitalize="none"
@@ -76,6 +77,7 @@ export function LoginPage({ onLogin, busy, error }: LoginPageProps) {
                       id="login-password"
                       name="password"
                       type={showPassword ? "text" : "password"}
+                      placeholder="请输入密码"
                       autoComplete="current-password"
                       autoCapitalize="none"
                       spellCheck={false}
