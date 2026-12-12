@@ -441,6 +441,9 @@ class AgentCreationIT {
             String replayId = assertResult(create(key, "Packaged Admin", access), 201, "OK");
             assertThat(body.path("data").path("id").asString()).isEqualTo(replayId);
             assertThat(rowCount(key)).isOne();
+            if (Boolean.getBoolean("agent.baseline")) {
+                AgentCreationBaseline.measure(client, post, json, sql);
+            }
         }
     }
 
