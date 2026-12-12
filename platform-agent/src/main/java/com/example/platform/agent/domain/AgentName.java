@@ -2,7 +2,7 @@ package com.example.platform.agent.domain;
 
 /** Canonical display name used for creation and idempotent request comparison. */
 public record AgentName(String value) {
-    private static final int MAX_CODE_POINTS = 120;
+    public static final int MAX_CODE_POINTS = 120;
 
     public AgentName {
         if (value == null) {

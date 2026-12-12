@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -26,9 +27,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -71,16 +75,36 @@ class AgentDocsTest {
         assertThat(create.path("description").asString()).contains("agent.write");
         assertThat(spec.at("/components/securitySchemes/bearerAuth/scheme").asString()).isEqualTo("bearer");
 
-        JsonNode responses = create.path("responses");
+        JsonNode request = resolveSchema(spec, create.at("/requestBody/content/application~1json/schema"));
+        assertThat(request.path("required").values()).extracting(JsonNode::asString).contains("name");
+        JsonNode name = request.at("/properties/name");
+        assertThat(name.path("type").asString()).isEqualTo("string");
+        assertThat(name.path("description").asString()).contains("去除首尾空白后", "1 至 120 个 Unicode 码点");
+        assertThat(name.has("maxLength")).as("The limit applies after trimming").isFalse();
+
+        assertResponses(spec, create.path("responses"));
+    }
+
+    private static void assertResponses(JsonNode spec, JsonNode responses) {
+        for (String status : responses.propertyNames()) {
+            JsonNode trace = responses.path(status).at("/headers/X-Trace-Id");
+            assertThat(trace.path("required").asBoolean()).as("HTTP %s trace header", status).isTrue();
+            assertThat(trace.at("/schema/type").asString()).isEqualTo("string");
+        }
+        JsonNode challenge = responses.at("/401/headers/WWW-Authenticate");
+        assertThat(challenge.path("required").asBoolean()).isTrue();
+        assertThat(challenge.at("/schema/type").asString()).isEqualTo("string");
         JsonNode success = resolveSchema(spec, responses.at("/201/content/application~1json/schema"));
         assertThat(success.path("properties").propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
         JsonNode createdAgent = resolveSchema(spec, success.at("/properties/data"));
         assertThat(createdAgent.path("properties").propertyNames()).containsExactly("id");
         assertThat(createdAgent.at("/properties/id/type").asString()).isEqualTo("string");
         assertThat(responses.has("200")).isFalse();
+        assertThat(responses.has("406")).isTrue();
         assertThat(responses.at("/406/content").isMissingNode()).isTrue();
         assertThat(responses.at("/409/description").asString()).contains("IDEMPOTENCY_KEY_REUSED");
-        for (String code : List.of("400", "401", "403", "409", "415")) {
+        assertThat(responses.at("/500/description").asString()).contains("INTERNAL_ERROR");
+        for (String code : List.of("400", "401", "403", "409", "415", "500")) {
             JsonNode failure = resolveSchema(spec, responses.at("/" + code + "/content/application~1json/schema"));
             assertThat(failure.path("properties").propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
             assertThat(failure.at("/properties/data/type").asString()).as("HTTP %s failure data type", code)
@@ -95,10 +119,25 @@ class AgentDocsTest {
                 .header("alg", "RS256").subject("reader").claim("scope", "agent.read").build());
         mvc.perform(post(CREATE_PATH))
                 .andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate", startsWith("Bearer")))
                 .andExpect(jsonPath("$.data").value(nullValue()));
         mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer read-only"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.data").value(nullValue()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"name\":null}"})
+    void rejectsMissingNameBeforeCallingService(String body, @Autowired MockMvc mvc) throws Exception {
+        when(decoder.decode("write")).thenReturn(Jwt.withTokenValue("write")
+                .header("alg", "RS256").issuer("https://issuer.example.test").subject("owner")
+                .claim("scope", "agent.write").build());
+        mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer write")
+                        .header("Idempotency-Key", "missing-name").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.data").value(nullValue()));
+        verifyNoInteractions(service);
     }
 
     @ParameterizedTest
@@ -129,6 +168,7 @@ class AgentDocsTest {
         assertThat(output.getAll()).doesNotContain("private-token", "private-payload", "private-key",
                 "private-password", "private-api-secret", "INSERT INTO agent");
         if (statusCode == 500) {
+            jsonPath("$.data").value(nullValue()).match(result);
             assertThat(result.getResponse().getContentAsString()).doesNotContain(
                     "SQLException", "INSERT INTO agent", "private-password", "private-api-secret", "stack_trace", "AgentDocsTest");
             assertThat(output.getAll().lines().filter(line -> line.contains(traceId) && line.contains("SQLException")))
