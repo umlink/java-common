@@ -1,7 +1,8 @@
 import { useRef } from "react";
 import type { ChatInputs } from "@/hooks/useChatInputs";
 import type { ChatApi } from "@/api/chat";
-import { acceptedFiles, effortName } from "@/state/chatInputs";
+import { acceptedFiles, documentNotice, effortName } from "@/state/chatInputs";
+import { ContextUsage } from "./ContextUsage";
 import { Attachment } from "./Attachment";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
@@ -12,6 +13,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 interface Props {
   inputs: ChatInputs;
   api: ChatApi;
+  sessionId: string | null;
   draft: string;
   onDraft: (value: string) => void;
   onSend: () => void;
@@ -82,11 +84,12 @@ function ComposerActions({ inputs, locked, upload }: {
   );
 }
 
-export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, sending, active, retrySend, disabled }: Props) {
+export function ChatComposer({ api, sessionId, inputs, draft, onDraft, onSend, onStop, sending, active, retrySend, disabled }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const { model, files, uploading } = inputs;
   const locked = sending || active || disabled || retrySend || uploading;
   const accept = acceptedFiles(model);
+  const notice = documentNotice(model, files);
   const canSend = !sending && !active && !disabled && (retrySend ||
     (inputs.ready && inputs.sendOptions && Boolean(draft.trim() || files.length)));
 
@@ -115,6 +118,9 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
         <InputGroupButton variant="outline" size="sm" onClick={inputs.dismissFailed}>移除未上传项</InputGroupButton>
       </div>}
       {inputs.error && <div role="alert" className="mb-2 text-sm">{inputs.error}</div>}
+      {!inputs.error && !retrySend && notice && (
+        <div role="status" className="mb-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{notice}</div>
+      )}
       <input type="file" hidden multiple ref={picker} accept={accept} disabled={!accept || locked || !!inputs.failed}
         onChange={e => {
           void inputs.upload(Array.from(e.target.files ?? []));
@@ -145,6 +151,9 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
               options={["", ...model.reasoningEfforts].map(value => ({ value, label: effortName(value) }))}
               onSelect={effort => inputs.select(model.modelId, effort)} />}
           </div>
+          {sessionId && model && !inputs.imageMode && (
+            <ContextUsage key={model.modelVersion} api={api} sessionId={sessionId} model={model} active={active} />
+          )}
           {active
             ? <InputGroupButton type="button" variant="default" size="icon-sm"
                 aria-label="停止" className="size-11" onClick={onStop}>

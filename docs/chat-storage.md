@@ -51,6 +51,8 @@ location / { return 404; }
 
 在反向代理、错误日志与链路采集端一并屏蔽签名参数。保持实例、代理与存储时钟同步。H5 如启用了 CSP，`img-src` 需要允许文件域名。
 
+本机开发若使用 `https://localhost:9443` 和自签证书，可在 `web/h5/.env` 写入 `H5_DEV_FILES_CERT=/本机路径/localhost.crt`，只提供公开证书。Vite 只为本机开发转发 `/chat-files/chat/uploads/` 与 `/chat-files/chat/generated/` 下的签名 GET，使用该证书验证上游，去除 Cookie 和 Authorization。生产构建仍使用独立 HTTPS 文件域名。预览失败可点击占位图重载，原件下载单独申请地址。
+
 ## 3. 启用应用
 
 按[示例](../config/application.example.yml)在本地 `config/application.yml` 中开启 `chat.catalog.storage`。保留已有 MySQL、Redis、认证、模型和准入设置。向 Compose 提供三项环境变量，扩展文件只将这三项存储参数传给应用。

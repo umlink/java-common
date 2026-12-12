@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.chat.mapper.CompactionMapper">
+    <select id="summary" resultType="com.example.platform.chat.domain.ChatCompaction$Summary">
+        SELECT version, covered_question_seq, body, provider FROM chat_session_summary WHERE session_id=#{session}
+    </select>
+    <select id="receipt" resultType="com.example.platform.chat.domain.ChatCompaction$Receipt">
+        SELECT id AS job_id, request_hash FROM chat_compaction_job
+        WHERE session_id=#{session} AND automatic=#{automatic} AND request_key=#{key}
+    </select>
+    <select id="status" resultType="com.example.platform.chat.domain.ChatCompaction$Status">
+        SELECT j.id AS job_id,
+               IF(j.finished_at IS NULL AND j.deadline_at &lt;= UTC_TIMESTAMP(3),'FAILED',j.status) AS status,
+               IF(j.finished_at IS NULL AND j.deadline_at &lt;= UTC_TIMESTAMP(3),'MODEL_TIMEOUT',j.reason) AS reason,
+               j.saved_units, j.automatic
+        FROM chat_compaction_job j JOIN chat_session s ON s.id=j.session_id
+        WHERE j.session_id=#{session} AND s.owner_id=#{owner} AND s.deleted_at IS NULL
+        <choose>
+            <when test="id != null">AND j.id=#{id}</when>
+            <otherwise>AND j.status IN ('PENDING','RUNNING') AND j.deadline_at > UTC_TIMESTAMP(3)</otherwise>
+        </choose>
+        LIMIT 1
+    </select>
+    <update id="expire">
+        UPDATE chat_compaction_job SET status='FAILED', reason='MODEL_TIMEOUT', finished_at=UTC_TIMESTAMP(3)
+        WHERE session_id=#{session} AND status IN ('PENDING','RUNNING') AND deadline_at &lt;= UTC_TIMESTAMP(3)
+    </update>
+    <select id="attempted" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM chat_compaction_job WHERE session_id=#{request.session}
+            AND base_version=#{baseVersion} AND target_seq=#{targetSeq})
+    </select>
+    <insert id="insert">
+        INSERT INTO chat_compaction_job(id, session_id, automatic, request_key, request_hash, model_id,
+                model_version, provider, base_version, target_seq, created_at, deadline_at, status, reason, finished_at)
+        VALUES(#{job.id}, #{job.request.session}, #{job.request.automatic}, #{job.request.key}, #{job.request.hash},
+            #{job.model.modelId}, #{job.model.modelVersion}, #{job.model.provider}, #{job.baseVersion}, #{job.targetSeq},
+            UTC_TIMESTAMP(3), TIMESTAMPADD(MICROSECOND, #{job.timeoutMillis} * 1000, UTC_TIMESTAMP(3)),
+            IF(#{skip} IS NULL,'PENDING','SKIPPED'), #{skip}, IF(#{skip} IS NULL,NULL,UTC_TIMESTAMP(3)))
+    </insert>
+    <update id="claim">
+        UPDATE chat_compaction_job SET status='RUNNING'
+        WHERE id=#{id} AND status='PENDING' AND deadline_at > UTC_TIMESTAMP(3)
+    </update>
+    <select id="valid" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM chat_compaction_job j JOIN chat_session s ON s.id=j.session_id
+            WHERE j.id=#{id} AND j.status='RUNNING' AND j.deadline_at > UTC_TIMESTAMP(3)
+            AND s.owner_id=#{owner} AND s.deleted_at IS NULL)
+    </select>
+    <update id="finish">
+        UPDATE chat_compaction_job SET status=#{status}, reason=#{reason}, saved_units=#{saved},
+            prompt_tokens=#{usage.promptTokens}, completion_tokens=#{usage.completionTokens},
+            total_tokens=#{usage.totalTokens}, finished_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND status IN ('PENDING','RUNNING') AND deadline_at > UTC_TIMESTAMP(3)
+        <if test="status == 'COMPLETED'">AND status='RUNNING'</if>
+    </update>
+    <insert id="createSummary">
+        INSERT INTO chat_session_summary(session_id, version, covered_question_seq, body, provider, updated_at)
+        VALUES(#{job.request.session}, 1, #{job.targetSeq}, #{text}, #{job.model.provider}, UTC_TIMESTAMP(3))
+    </insert>
+    <update id="advanceSummary">
+        UPDATE chat_session_summary SET body=#{text}, provider=#{job.model.provider}, updated_at=UTC_TIMESTAMP(3),
+               version=version+1, covered_question_seq=#{job.targetSeq}
+        WHERE session_id=#{job.request.session} AND version=#{job.baseVersion} AND covered_question_seq &lt; #{job.targetSeq}
+    </update>
+</mapper>

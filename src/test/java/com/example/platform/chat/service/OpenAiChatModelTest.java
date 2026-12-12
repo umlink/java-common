@@ -1,0 +1,176 @@
+package com.example.platform.chat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatInputs.Stored;
+import com.example.platform.chat.domain.ChatState.Usage;
+import com.example.platform.chat.mapper.ChatInputMapper;
+import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+class OpenAiChatModelTest {
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final DeepSeekFiles uploads = new DeepSeekFiles(json, metrics);
+    private final ChatFiles files = mock(ChatFiles.class);
+    private final ChatSettings settings = mock(ChatSettings.class);
+    private final OpenAiChatModel model = new OpenAiChatModel(settings, json, files, uploads, metrics);
+    private HttpServer http;
+    private ChatModels.Resolved selected;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.start();
+        when(settings.modelUrl()).thenReturn("http://127.0.0.1:" + http.getAddress().getPort() + "/v1/chat/completions");
+        when(settings.model()).thenReturn("test-model");
+        when(settings.apiKey()).thenReturn("test-only");
+        when(settings.modelTextFiles()).thenReturn(true);
+        when(settings.modelDeepseekFiles()).thenReturn(true);
+        when(settings.contextTokens()).thenReturn(16_384);
+        when(settings.maxOutputTokens()).thenReturn(2_048);
+        when(settings.systemPrompt()).thenReturn("");
+        when(settings.generationTimeout()).thenReturn(Duration.ofSeconds(120));
+        when(settings.modelIdle()).thenReturn(Duration.ofSeconds(30));
+        var catalog = new ChatCatalog(null, null, false, mock(ChatCatalog.Storage.class));
+        selected = new ChatModels(mock(ChatInputMapper.class), catalog, settings).resolve(null, null, null);
+    }
+
+    @AfterEach
+    void tearDown() {
+        model.shutdown();
+        uploads.shutdown();
+        http.stop(0);
+        metrics.close();
+    }
+
+    @Test
+    void onlyOfficialDeepSeekSummariesDisableThinking() {
+        var catalog = new ChatCatalog(null, null, false, null);
+        when(settings.model()).thenReturn("deepseek-flash");
+        var compatible = new ChatModels(mock(ChatInputMapper.class), catalog, settings).currentText("default");
+        assertThat(OpenAiChatModel.requestBody(compatible, List.of(), 256, true)).doesNotContainKey("thinking");
+
+        when(settings.modelUrl()).thenReturn("https://api.deepseek.com/chat/completions");
+        for (String name : List.of("deepseek-flash", "deepseek-v4-pro")) {
+            when(settings.model()).thenReturn(name);
+            var official = new ChatModels(mock(ChatInputMapper.class), catalog, settings).currentText("default");
+            assertThat(OpenAiChatModel.requestBody(official, List.of(), 256, true))
+                    .containsEntry("thinking", Map.of("type", "disabled")).containsEntry("max_tokens", 256)
+                    .doesNotContainKey("reasoning_effort");
+            assertThat(OpenAiChatModel.requestBody(official, List.of(), null, false))
+                    .doesNotContainKeys("thinking", "max_tokens");
+        }
+    }
+
+    @Test
+    void cumulativeUsageIsCountedOnceAndPrivateValuesAreNotMetricTags() throws Exception {
+        http.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.getResponseHeaders().add("x-request-id", "private-request-id");
+                byte[] body = """
+                        data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"total_tokens":2}}
+
+                        data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}
+
+                        data: [DONE]
+
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        var input = new ChatContextService.Context(List.of(), "private-question", List.of(), "", Long.MAX_VALUE);
+        try (var call = model.open("private-run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
+                () -> {}, () -> {})) {
+            assertThat(call.next(Duration.ofSeconds(5))).isEqualTo(new ChatModel.Delta("ok"));
+            assertThat(call.next(Duration.ofSeconds(5))).isInstanceOfSatisfying(ChatModel.End.class,
+                    end -> assertThat(end.usage()).isEqualTo(new Usage(5, 3, 8)));
+        }
+        org.awaitility.Awaitility.await().untilAsserted(() ->
+                assertThat(metrics.get("chat.model.tokens").tag("kind", "total").counter().count()).isEqualTo(8));
+        assertThat(metrics.get("chat.model.duration").tags("model", "default", "outcome", "COMPLETED")
+                .timer().count()).isOne();
+        assertThat(metrics.get("chat.model.tokens").tag("kind", "input").counter().count()).isEqualTo(5);
+        assertThat(metrics.get("chat.model.tokens").tag("kind", "output").counter().count()).isEqualTo(3);
+        assertThat(metrics.getMeters()).allSatisfy(m -> assertThat(m.getId().toString()).doesNotContain("private-", "test-only"));
+    }
+
+    @Test
+    void errorFramesKeepReportedUsageWithoutInferringMissingCounts() throws Exception {
+        http.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                byte[] body = """
+                        data: {"error":{"code":"bad"},"usage":{"prompt_tokens":5,"completion_tokens":-1}}
+
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        var input = new ChatContextService.Context(List.of(), "question", List.of(), "", Long.MAX_VALUE);
+        try (var call = model.open("run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
+                () -> {}, () -> {})) {
+            assertThat(call.next(Duration.ofSeconds(5))).isInstanceOfSatisfying(ChatModel.End.class,
+                    end -> assertThat(end.usage()).isEqualTo(new Usage(5, null, null)));
+        }
+        org.awaitility.Awaitility.await().untilAsserted(() ->
+                assertThat(metrics.get("chat.model.duration").tags("model", "default", "outcome", "FAILED")
+                        .timer().count()).isOne());
+    }
+
+    @Test
+    void noUploadDuringAnswerReserveAndCancellationReleasesKnownFile() throws Exception {
+        var deleted = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        http.createContext("/v1/files", exchange -> {
+            try (exchange) {
+                if (exchange.getRequestMethod().equals("DELETE") && exchange.getRequestURI().getPath().endsWith("/file-test")) {
+                    exchange.sendResponseHeaders(204, -1);
+                    deleted.countDown();
+                    return;
+                }
+                attempts.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                byte[] bytes = "{\"id\":\"file-test\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        var pdf = new Stored("id", "owner", "session", "key", "one.pdf", "application/pdf", 1, "READY", null);
+        when(files.read(pdf)).thenReturn(new byte[] {1});
+        var input = new ChatContextService.Context(List.of(), "question", List.of(pdf), "", Long.MAX_VALUE);
+        assertThatThrownBy(() -> model.open("r", input, selected, System.nanoTime() + Duration.ofSeconds(15).toNanos(),
+                () -> {}, () -> {})).isInstanceOf(ChatFailure.class).hasMessage("DOCUMENT_TIMEOUT");
+        assertThat(attempts.get()).isZero();
+        var calls = new AtomicInteger();
+        assertThatThrownBy(() -> model.open("r", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
+                () -> { if (calls.incrementAndGet() == 2) throw new java.util.concurrent.CancellationException(); },
+                () -> {})).isInstanceOf(java.util.concurrent.CancellationException.class);
+        assertThat(deleted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(attempts.get()).isOne();
+        assertThat(metrics.get("chat.document.upload").tag("purpose", "text_recognition").timer().count()).isOne();
+    }
+}

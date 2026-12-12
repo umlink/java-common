@@ -22,6 +22,7 @@ import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.mapper.ChatMapper;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -46,6 +47,18 @@ class ChatRunTransactionsTest {
         when(mapper.lockRun("r")).thenReturn(run(ChatRunStatus.PENDING, 0, NOW));
         assertThat(tx.claim("r", "a")).isNull();
         verify(mapper, never()).claim(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void onlyUnclaimedExpiredRunsCanReleaseCapacityBeforeWorkerExit() {
+        when(mapper.lockSession("s", null)).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
+        for (var status : List.of(ChatRunStatus.PENDING, ChatRunStatus.RUNNING)) {
+            var run = run(status, 0, NOW);
+            when(mapper.run("r")).thenReturn(run);
+            when(mapper.lockRun("r")).thenReturn(run);
+            var result = tx.reap("r");
+            assertThat(result.queuedOwner()).isEqualTo(status == ChatRunStatus.PENDING ? "owner" : null);
+        }
     }
 
     @Test
@@ -77,12 +90,12 @@ class ChatRunTransactionsTest {
         assertThatThrownBy(() -> tx.accept("owner", "s", "new", "key", "different", "changed", null, null, null))
                 .isInstanceOfSatisfying(ChatFailure.class, f -> assertThat(f.error()).isEqualTo(ChatError.KEY_CONFLICT));
         verify(mapper, never()).insertRun(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyInt());
+                anyString(), anyString(), anyInt(), any());
     }
 
     private void imageRun(ChatRunStatus status, LocalDateTime deadline) {
         var run = new Run("r", "s", "u", "a1", "key", "hash", status, "a", deadline, deadline, deadline,
-                0, ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE);
+                0, ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE, null);
         when(mapper.run("r")).thenReturn(run);
         when(mapper.lockRun("r")).thenReturn(run);
         when(mapper.lockSession("s", null)).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
@@ -112,6 +125,6 @@ class ChatRunTransactionsTest {
 
     private static Run run(ChatRunStatus status, long seq, LocalDateTime deadline) {
         return new Run("r", "s", "u", "a1", "key", "hash", status, "a", deadline, deadline, deadline,
-                seq, ChatDeliveryMode.STREAM, null, ChatOutputType.TEXT);
+                seq, ChatDeliveryMode.STREAM, null, ChatOutputType.TEXT, null);
     }
 }

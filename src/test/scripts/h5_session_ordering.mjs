@@ -72,5 +72,53 @@ export async function checkSessionOrdering(page) {
   assert.deepEqual(await list.locator("li").allTextContents(),
     ["排序会话 A", "排序会话 B", "排序会话 C", "排序会话 D"]);
   assert.ok(headReads > readsBefore);
+  await page.route("**/sessions/B/rename", route => {
+    const { title } = route.request().postDataJSON();
+    assert.equal(title, "新的会话名称");
+    return route.fulfill({ json: { code: "OK", data: { ...sessions[1], title } } });
+  });
+  await page.route("**/sessions/B/delete", route => route.fulfill({ json: { code: "OK", data: null } }));
+  await list.getByRole("button", { name: "管理会话 排序会话 B" }).click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
+  await page.getByRole("textbox", { name: "会话名称" }).fill("新的会话名称");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await list.getByRole("button", { name: "管理会话 新的会话名称" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  await page.getByRole("button", { name: "确认删除" }).click();
+  await list.getByText("新的会话名称", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await row("A").getAttribute("aria-current"), "true");
+  console.log("Browser: rename and delete preserve the other selected session.");
+  // A remote burst may replace an entire page after all older pages were loaded.
+  const incoming = ["E", "F", "G"].map((id, i) => ({
+    id, title: "排序会话 " + id, createdAt: date(4), updatedAt: date(i - 4),
+  }));
+  await page.route(url => url.pathname === "/api/chat/h5/sessions", route => {
+    const more = new URL(route.request().url()).searchParams.get("beforeId") === "F";
+    const rows = more ? [incoming[2], { ...sessions[0], updatedAt: new Date(now + 1).toISOString() }] : incoming.slice(0, 2);
+    return route.fulfill({ json: { code: "OK", data: { sessions: rows,
+      nextBeforeId: rows[1].id, nextBeforeUpdatedAt: rows[1].updatedAt } } });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await row("E").waitFor();
+  const load = list.getByRole("button", { name: "加载更多会话" });
+  assert.equal(await load.count(), 1, "A fresh first page must reopen pagination when history has a gap");
+  await load.click();
+  await row("G").waitFor();
+  assert.equal(await row("A").getAttribute("aria-current"), "true");
+  assert.equal(await row("D").count(), 1);
+  console.log("Browser: a new remote page restores the cursor without losing older loaded sessions.");
+  await page.route("**/sessions/A/messages?*", route => route.fulfill({ status: 404, json: { code: "NOT_FOUND" } }));
+  await page.route(url => url.pathname === "/api/chat/h5/sessions", route => route.fulfill({
+    json: { code: "OK", data: { sessions: sessions.slice(2), nextBeforeId: null, nextBeforeUpdatedAt: null } },
+  }));
+  await page.getByRole("textbox", { name: "消息" }).fill("跨端删除前的本地草稿");
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await page.getByText("会话已删除或不可用").waitFor();
+  await row("A").waitFor({ state: "hidden" });
+  await page.getByText("跨端删除前的本地草稿").waitFor();
+  assert.equal(await page.getByText("A 的新正文", { exact: true }).count(), 0);
+  await row("C").click();
+  await page.getByText("C 的正文").waitFor();
+  console.log("Browser: remote deletion drops cached reply but preserves local draft.");
   await page.setViewportSize({ width: 390, height: 844 });
 }

@@ -27,6 +27,34 @@ async function roundAction(button) {
   assert.ok(width >= 44 && (/infinity/i.test(radius) || parseFloat(radius) >= width / 2), radius);
 }
 
+async function checkCompaction(page) {
+  await page.unrouteAll({ behavior: "wait" });
+  await page.goto(primary + "/chat/");
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  const old = "已确认编号 42。" + "历史记录".repeat(100);
+  async function ask(text, count) {
+    await input.fill(text);
+    await send.click();
+    await page.getByText("总价不是100元", { exact: true }).nth(count - 1).waitFor();
+  }
+  await ask(old, 1);
+  await ask("保留最新原文", 2);
+  await page.getByRole("button", { name: "上下文用量" }).click();
+  await page.getByText("自动压缩已关闭").waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  const receipt = page.waitForResponse("**/sessions/*/compact");
+  await page.getByRole("button", { name: "压缩上下文", exact: true }).click();
+  assert.equal((await receipt).status(), 202);
+  await page.getByText("已纳入早期摘要").waitFor();
+  await page.keyboard.press("Escape");
+  await page.goto(secondary + "/chat/");
+  await page.getByText(old, { exact: true }).waitFor();
+  await ask("继续核对编号", 3);
+  console.log("Browser: confirmed manual compaction, original history and next reply on a second JAR.");
+}
+
 async function checkGeneratedImage(page, primary, secondary) {
   await page.unrouteAll({ behavior: "wait" });
   await page.goto(primary + "/chat/");
@@ -132,6 +160,15 @@ async function checkUnconfirmedSendAfterRestore(page) {
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const unconfirmed = page.getByText("操作结果未确认，请使用原请求重试", { exact: true });
   await unconfirmed.waitFor();
+  let leaveWarning;
+  page.once("dialog", dialog => {
+    leaveWarning = dialog.message();
+    return dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  assert.match(leaveWarning, /原请求/);
+  assert.equal(attempts.length, 1);
+  assert.ok(await unconfirmed.isVisible());
 
   const activeRun = { runId: "restored-send", assistantMessageId: "restored-reply", status: "RUNNING" };
   await page.route("**/sessions/*/messages?*", async route => {
@@ -207,11 +244,13 @@ try {
   const newChat = toolbar.getByRole("button", { name: "新建会话", exact: true });
   assert.deepEqual(await toolbar.getByRole("button").evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label"))),
     ["会话", "新建会话"]);
-  assert.equal(await toolbar.evaluate(node => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
+  assert.match(await toolbar.evaluate(node => getComputedStyle(node).backdropFilter), /blur\([1-9]/);
   await roundAction(menu);
   await roundAction(newChat);
-  const title = await toolbar.getByRole("heading", { level: 1 }).boundingBox();
-  assert.ok(title && title.width <= 1 && title.height <= 1, "The top-bar title is screen-reader only");
+  const title = await toolbar.getByRole("heading", { level: 1, name: "新会话" }).boundingBox();
+  const bar = await toolbar.boundingBox();
+  assert.ok(title && title.height > 1 && Math.abs(title.x + title.width / 2 - bar.x - bar.width / 2) < 1);
+  assert.ok((await menu.boundingBox()).y >= 8);
   await page.setViewportSize({ width: 1024, height: 844 });
   const sidebar = page.getByRole("complementary", { name: "会话历史" });
   await sidebar.waitFor();
@@ -250,7 +289,7 @@ try {
     await modelPicker.click();
     await page.getByRole("option", { name: "controlled-fake", exact: true }).click();
     assert.equal(await reasoning.count(), 0);
-    await page.getByText("当前模型不支持该附件，请移除或切换模型").waitFor();
+    await page.getByText("当前模型不支持该文件格式，请移除附件或切换模型").waitFor();
     await page.getByRole("button", { name: "移除附件" }).click();
   }
   const footerStyle = await page.locator('[data-slot="chat-footer"]').evaluate(node => {
@@ -320,7 +359,10 @@ try {
   await checkHistoryWindow(page);
   await checkSessionOrdering(page);
   await checkChatInputs(page);
-  if (process.env.CHAT_TEST_INPUTS === "1") await checkGeneratedImage(page, primary, secondary);
+  if (process.env.CHAT_TEST_INPUTS === "1") {
+    await checkCompaction(page);
+    await checkGeneratedImage(page, primary, secondary);
+  }
   await menu.click();
   await drawer.waitFor();
   await drawer.getByRole("button", { name: "退出登录", exact: true }).click();

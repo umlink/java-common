@@ -1,6 +1,6 @@
 import { CHAT_BASE, PAGE_SIZE } from "../constants/chat.ts";
 import type { RetryOptions, SendOptions, SessionCursor } from "../types/chat.ts";
-import { access, choices, fileInfo, accepted, history, session, sessionPage, snapshot } from "./decode.ts";
+import { access, choices, compactAccepted, compactionStatus, contextUsage, fileInfo, accepted, history, session, sessionPage, snapshot } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 import { jsonResponse, requestSignal } from "./http.ts";
 
@@ -56,6 +56,18 @@ export function createChatApi(token: Token) {
       }
       return read("/sessions?" + params, sessionPage, signal);
     },
+    context: (id: string, modelId: string, signal: AbortSignal) =>
+      read(sessionPath(id) + "/context?" + new URLSearchParams({ modelId }), contextUsage, signal),
+    compact: (id: string, model: Pick<SendOptions, "modelId" | "modelVersion">, clientRequestId: string,
+      allowProviderChange: boolean, signal: AbortSignal) =>
+      post(sessionPath(id) + "/compact", { modelId: model.modelId, modelVersion: model.modelVersion,
+        clientRequestId, allowProviderChange }, compactAccepted, signal),
+    compactionStatus: (id: string, jobId: string, signal: AbortSignal) =>
+      read(sessionPath(id) + "/context?" + new URLSearchParams({ jobId }), compactionStatus, signal),
+    renameSession: (id: string, title: string, signal: AbortSignal) =>
+      post(sessionPath(id) + "/rename", { title }, session, signal),
+    deleteSession: (id: string, signal: AbortSignal) =>
+      post(sessionPath(id) + "/delete", null, () => undefined, signal),
     start: (text: string, clientRequestId: string, signal?: AbortSignal, options?: SendOptions) =>
       post("/sessions/start", { text, clientRequestId, ...options }, session, signal),
     history(id: string, cursor: number | null, signal?: AbortSignal) {
@@ -67,6 +79,8 @@ export function createChatApi(token: Token) {
       post(sessionPath(id) + "/runs", { text, clientRequestId, ...options }, accepted, signal),
     state: (id: string, signal?: AbortSignal) => read(runPath(id), snapshot, signal),
     cancel: (id: string, signal?: AbortSignal) => post(runPath(id) + "/cancel", null, snapshot, signal),
+    continueReply: (id: string, clientRequestId: string, signal?: AbortSignal, allowProviderChange?: boolean) =>
+      post(runPath(id) + "/continue", { clientRequestId, allowProviderChange }, accepted, signal),
     regenerate: (id: string, clientRequestId: string, signal?: AbortSignal, options?: RetryOptions) =>
       post(runPath(id) + "/regenerate", { clientRequestId, ...options }, accepted, signal),
     events(id: string, seq: number, signal: AbortSignal) {

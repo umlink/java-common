@@ -1,7 +1,7 @@
 package com.example.platform.chat.service;
 
-import com.example.platform.chat.config.ChatCatalog.Target;
 import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatCatalog.Target;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
@@ -32,7 +32,9 @@ public class ChatModels {
         this.settings = settings;
         fallback = new Target(settings.modelUrl(), settings.apiKey(), settings.model(), catalog.defaultProvider(),
                 List.of(), settings.modelImageBudget() > 0, settings.modelTextFiles(), settings.modelDeepseekFiles(), false,
-                settings.modelImageBudget(), ChatOutputType.TEXT);
+                settings.modelImageBudget(), null, null, ChatOutputType.TEXT);
+        fallback.limits(settings);
+        catalog.targets().values().forEach(target -> target.limits(settings));
     }
 
     public record Choice(String modelId, String displayName, String provider, String modelVersion,
@@ -87,24 +89,45 @@ public class ChatModels {
         String version = ChatIdentity.digest(model.id(), target.url(), target.model(), target.provider(),
                 String.join(",", efforts), Boolean.toString(images), Boolean.toString(files),
                 Boolean.toString(target.completionTokens()), Integer.toString(target.imageBudget()));
+        var limits = target.limits(settings);
         if (model.outputType() == ChatOutputType.IMAGE) {
             version = ChatIdentity.digest("image-v1", version, "n=1");
+        } else if (limits.maxOutputTokens() != null || limits.contextTokens() != target.defaultContextTokens()) {
+            // Preserve existing model versions for automatic settings, including resumable replies.
+            version = ChatIdentity.digest("limits-v1", version, Integer.toString(limits.contextTokens()),
+                    Objects.toString(limits.maxOutputTokens(), "auto"));
         }
         if (documents) version = ChatIdentity.digest("deepseek-files-v1", version);
-        var budget = images || files ? ChatContextService.inputBudget(settings, images ? target.imageBudget() : 0) : null;
+        var budget = !images && !files ? null
+                : ChatContextService.inputBudget(settings.systemPrompt(), limits, images ? target.imageBudget() : 0);
         return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts,
                 model.outputType().code(), budget, Formats.enabled(images, files, documents));
     }
 
-    public record Resolved(Selection selection, Target target, Choice choice) {}
+    public record Resolved(Selection selection, Target target, Choice choice) {
+        ChatContextService.InputBudget inputBudget(ChatSettings settings) {
+            return choice.inputBudget() != null ? choice.inputBudget()
+                    : ChatContextService.inputBudget(settings.systemPrompt(), target.limits(settings), 0);
+        }
+    }
+
+    Resolved currentText(String id) {
+        var selected = resolve(id, null, null, false);
+        if (selected.selection().outputType() != ChatOutputType.TEXT) throw new ChatFailure(ChatError.INVALID_INPUT);
+        return selected;
+    }
 
     public Resolved resolve(String id, String version, String effort) {
+        return resolve(id, version, effort, true);
+    }
+
+    private Resolved resolve(String id, String version, String effort, boolean checkVersion) {
         boolean legacy = id == null || "default".equals(id);
         Target target = legacy ? fallback : catalog.targets().get(id);
         Model row = legacy ? legacy() : mapper.model(id);
         if (!available(row, target)) throw new ChatFailure(ChatError.MODEL_CHANGED);
         Choice choice = choice(row, target);
-        if ((!legacy || version != null) && !choice.modelVersion().equals(version)
+        if (checkVersion && (!legacy || version != null) && !choice.modelVersion().equals(version)
                 || effort != null && !choice.reasoningEfforts().contains(effort)) {
             throw new ChatFailure(ChatError.MODEL_CHANGED);
         }
@@ -129,10 +152,15 @@ public class ChatModels {
         String recipient = result.target().provider();
         boolean changed = retry != null && !Objects.equals(recipient,
                 old == null ? fallback.provider() : old.provider());
-        if ((changed || mapper.otherProvider(session, recipient, fallback.provider()))
-                && (!catalog.allowProviderSwitch() || !options.allowProviderChange())) {
-            throw new ChatFailure(catalog.allowProviderSwitch() ? ChatError.CONFIRM_PROVIDER : ChatError.PROVIDER_BLOCKED);
+        if (changed || mapper.otherProvider(session, recipient, fallback.provider())) {
+            checkProviderChange(options.allowProviderChange());
         }
         return result;
+    }
+
+    void checkProviderChange(boolean confirmed) {
+        if (!catalog.allowProviderSwitch() || !confirmed) {
+            throw new ChatFailure(catalog.allowProviderSwitch() ? ChatError.CONFIRM_PROVIDER : ChatError.PROVIDER_BLOCKED);
+        }
     }
 }

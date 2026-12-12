@@ -24,6 +24,7 @@ class ChatInputsTest {
         when(settings.model()).thenReturn("flash");
         when(settings.systemPrompt()).thenReturn("");
         when(settings.contextTokens()).thenReturn(16384);
+        when(settings.maxOutputTokens()).thenReturn(2048);
         var mapper = mock(ChatInputMapper.class);
         var catalog = new ChatCatalog(null, null, false, mock(ChatCatalog.Storage.class));
         var original = new ChatModels(mapper, catalog, settings).list(false).getFirst();
@@ -87,32 +88,67 @@ class ChatInputsTest {
 
     @Test
     void advertisedBudgetMatchesTheServerForMixedAttachmentsAndUtf8Prompts() {
-        var settings = mock(ChatSettings.class);
-        when(settings.contextTokens()).thenReturn(16384);
-        when(settings.maxOutputTokens()).thenReturn(2048);
-        when(settings.systemPrompt()).thenReturn("系统说明");
         var image = new Stored("a", "owner", null, "key", "a.png", "image/png", 12, "READY", null);
         var text = new Stored("b", "owner", null, "key", "b.txt", "text/plain", 32, "READY", null);
-        var budget = ChatContextService.inputBudget(settings, 4096);
+        var budget = ChatContextService.inputBudget("系统说明", new ChatCatalog.Limits(16384, 2048), 4096);
         int free = budget.available() - budget.imageCost() - text.byteSize() - budget.textFileOverhead();
         var files = List.of(image, text);
-        assertThat(ChatContextService.remaining(settings, "", files, 4096)).isEqualTo(free - budget.defaultPromptBytes());
-        assertThat(ChatContextService.remaining(settings, "猫", files, 4096)).isEqualTo(free - 3);
-        assertThat(ChatContextService.remaining(settings, "a".repeat(free), files, 4096)).isZero();
-        assertThatThrownBy(() -> ChatContextService.remaining(settings, "a".repeat(free + 1), files, 4096))
+        assertThat(ChatContextService.remaining(budget, "", files, "")).isEqualTo(free - budget.defaultPromptBytes());
+        assertThat(ChatContextService.remaining(budget, "猫", files, "")).isEqualTo(free - 3);
+        assertThat(ChatContextService.remaining(budget, "a".repeat(free), files, "")).isZero();
+        assertThatThrownBy(() -> ChatContextService.remaining(budget, "a".repeat(free + 1), files, ""))
                 .isInstanceOf(ChatFailure.class).hasMessage("CONTEXT_LIMIT");
     }
 
     @Test
-    void reservesBudgetForTheWholeCurrentTurnBeforeAcceptance() {
+    void modelLimitsUseTargetThenDeploymentThenProviderDefaults() {
         var settings = mock(ChatSettings.class);
-        when(settings.contextTokens()).thenReturn(16384);
+        when(settings.contextTokens()).thenReturn(null);
+        when(settings.maxOutputTokens()).thenReturn(null);
+        var flash = new ChatCatalog.Target("https://api.deepseek.com/chat/completions", "", "deepseek-flash",
+                "default", null, false, false, false, false, 0, null, null, ChatOutputType.TEXT);
+        var small = new ChatCatalog.Target("https://example.org/chat/completions", "", "small",
+                "other", null, false, false, false, true, 0, 4096, 512, ChatOutputType.TEXT);
+        assertThat(flash.limits(settings).contextTokens()).isEqualTo(1_048_576);
+        assertThat(flash.limits(settings).maxOutputTokens()).isNull();
+        assertThat(ChatContextService.inputBudget("", flash.limits(settings), 0).available())
+                .isEqualTo(1_048_576 - 131_072 - 24);
+        when(settings.contextTokens()).thenReturn(32_768);
         when(settings.maxOutputTokens()).thenReturn(4096);
+        assertThat(flash.limits(settings)).isEqualTo(new ChatCatalog.Limits(32_768, 4096));
+        assertThat(small.limits(settings)).isEqualTo(new ChatCatalog.Limits(4096, 512));
+        assertThatThrownBy(() -> new ChatCatalog.Limits(512, 512)).isInstanceOf(IllegalArgumentException.class);
+        var budget = ChatContextService.inputBudget("", small.limits(settings), 0);
+        assertThatThrownBy(() -> ChatContextService.remaining(budget, "问题", List.of(), "前".repeat(1200)))
+                .isInstanceOf(ChatFailure.class).hasMessage("CONTEXT_LIMIT");
+    }
+
+    @Test
+    void staleModelSelectionIsRejectedWhenOnlyTheEffectiveLimitsChange() {
+        var settings = mock(ChatSettings.class);
+        when(settings.modelUrl()).thenReturn("https://example.org/chat/completions");
+        when(settings.model()).thenReturn("test");
         when(settings.systemPrompt()).thenReturn("");
+        when(settings.contextTokens()).thenReturn(32_768);
+        when(settings.maxOutputTokens()).thenReturn(null);
+        var models = new ChatModels(mock(ChatInputMapper.class), new ChatCatalog(null, null, false, null), settings);
+        var automatic = models.list(false).getFirst();
+        when(settings.maxOutputTokens()).thenReturn(4096);
+        var explicit = models.list(false).getFirst();
+        assertThatThrownBy(() -> models.resolve("default", automatic.modelVersion(), null))
+                .isInstanceOf(ChatFailure.class).hasMessage("MODEL_CHANGED");
+        when(settings.contextTokens()).thenReturn(16_384);
+        assertThatThrownBy(() -> models.resolve("default", explicit.modelVersion(), null))
+                .isInstanceOf(ChatFailure.class).hasMessage("MODEL_CHANGED");
+    }
+
+    @Test
+    void reservesBudgetForTheWholeCurrentTurnBeforeAcceptance() {
+        var budget = ChatContextService.inputBudget("", new ChatCatalog.Limits(16384, 4096), 4096);
         var image = new Stored("id", "owner", null, "key", "a.png", "image/png", 65536, "READY", null);
         var text = new Stored("id", "owner", null, "key", "b.txt", "text/plain", 65536, "READY", null);
-        assertThat(ChatContextService.remaining(settings, "", List.of(image), 4096)).isPositive();
-        assertThatThrownBy(() -> ChatContextService.remaining(settings, "", List.of(text), 4096))
+        assertThat(ChatContextService.remaining(budget, "", List.of(image), "")).isPositive();
+        assertThatThrownBy(() -> ChatContextService.remaining(budget, "", List.of(text), ""))
                 .isInstanceOf(ChatFailure.class).hasMessage("CONTEXT_LIMIT");
     }
 }

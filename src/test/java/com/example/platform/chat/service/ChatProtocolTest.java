@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Usage;
 import java.io.BufferedReader;
 import java.io.StringReader;
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,7 @@ class ChatProtocolTest {
     void eofAloneIsNotSuccessAndTruncationIsNotACompletedReply() {
         assertThat(OpenAiChatModel.result("stop", null, null).status()).isEqualTo(ChatRunStatus.COMPLETED);
         assertThat(OpenAiChatModel.result(null, null, null).error()).isEqualTo(ChatError.STREAM_BROKEN);
-        assertThat(OpenAiChatModel.result("length", 12, "p1").status()).isEqualTo(ChatRunStatus.INTERRUPTED);
+        assertThat(OpenAiChatModel.result("length", new Usage(null, null, 12), "p1").status()).isEqualTo(ChatRunStatus.INTERRUPTED);
         assertThat(OpenAiChatModel.result("max_tokens", null, null).error()).isEqualTo(ChatError.OUTPUT_LIMIT);
         assertThat(OpenAiChatModel.result("content_filter", null, null).error()).isEqualTo(ChatError.MODEL_REFUSED);
         assertThat(OpenAiChatModel.result("unrecognized", null, null).error()).isEqualTo(ChatError.UNKNOWN_FINISH);

@@ -36,7 +36,7 @@ public class ChatRedis {
             redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
             if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
             local ttl = tonumber(ARGV[3])
-            if ARGV[4] == 'generation' then
+            if ARGV[4] == 'generation' or ARGV[4] == 'compaction' then
               redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
               if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return 0 end
               redis.call('ZADD', KEYS[2], now + 60000, ARGV[1])
@@ -71,6 +71,14 @@ public class ChatRedis {
         reserve(owner, id, settings.perOwnerRuns(), ttl, "generation");
     }
 
+    void reserveCompaction(String owner, String id, long ttl) {
+        reserve(owner, id, 2, ttl, "compaction");
+    }
+
+    void releaseCompaction(String owner, String id, boolean unused) {
+        release(owner, id, "compaction", unused);
+    }
+
     public void reserveSubscription(String owner, String id, long ttl) {
         reserve(owner, id, settings.perOwnerStreams(), ttl, "subscription");
     }
@@ -78,10 +86,10 @@ public class ChatRedis {
     private void reserve(String owner, String id, int max, long ttl, String type) {
         try {
             // The deployment gate is not in the account hash slot; the worker rechecks before the call.
-            if ("generation".equals(type) && !mayStart()) {
+            if (("generation".equals(type) || "compaction".equals(type)) && !mayStart()) {
                 throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
             }
-            var result = redis.execute(RESERVE, List.of(slots(owner, type), rate(owner)), id,
+            var result = redis.execute(RESERVE, List.of(slots(owner, type), rate(owner, type)), id,
                     Integer.toString(max), Long.toString(ttl), type, Integer.toString(settings.requestsPerMinute()));
             if (result == null || result < 0) {
                 throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
@@ -109,7 +117,7 @@ public class ChatRedis {
 
     private void release(String owner, String id, String type, boolean releaseFrequency) {
         try {
-            redis.execute(RELEASE, List.of(slots(owner, type), rate(owner)), id, Boolean.toString(releaseFrequency));
+            redis.execute(RELEASE, List.of(slots(owner, type), rate(owner, type)), id, Boolean.toString(releaseFrequency));
         } catch (DataAccessException ignored) {
             // The reservation expires even if Redis is unavailable during cleanup.
         }
@@ -173,8 +181,8 @@ public class ChatRedis {
         return settings.redisNamespace() + ":chat:v13:account:{" + owner + "}:" + type;
     }
 
-    private String rate(String owner) {
-        return slots(owner, "rate");
+    private String rate(String owner, String type) {
+        return slots(owner, "compaction".equals(type) ? "compaction-rate" : "rate");
     }
 
     public record Event(String id, String type, String text) {}

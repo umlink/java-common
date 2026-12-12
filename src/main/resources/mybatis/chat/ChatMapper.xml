@@ -5,7 +5,7 @@
     <sql id="runColumns">
         id, session_id, user_message_id, assistant_message_id, client_request_id, request_hash,
         status, owner_instance_id, pending_deadline_at, lease_until, deadline_at,
-        snapshot_seq, delivery_mode, error_code, output_type
+        snapshot_seq, delivery_mode, error_code, output_type, continued_from
     </sql>
     <select id="databaseNow" resultType="java.time.LocalDateTime">SELECT UTC_TIMESTAMP(3)</select>
     <insert id="insertSession">
@@ -13,15 +13,20 @@
         VALUES(#{id}, #{owner}, #{title}, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
     </insert>
     <select id="session" resultType="com.example.platform.chat.domain.ChatState$Session">
-        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id} AND owner_id=#{owner}
+        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id} AND owner_id=#{owner} AND deleted_at IS NULL
     </select>
     <select id="lockSession" resultType="com.example.platform.chat.domain.ChatState$Session">
-        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id}
+        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id} AND deleted_at IS NULL
         <if test="owner != null">AND owner_id=#{owner}</if>
         FOR UPDATE
     </select>
+    <select id="isDeleted" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM chat_session WHERE id=#{id} AND owner_id=#{owner} AND deleted_at IS NOT NULL)
+    </select>
+    <update id="renameSession">UPDATE chat_session SET title=#{title} WHERE id=#{id}</update>
+    <update id="hideSession">UPDATE chat_session SET deleted_at=UTC_TIMESTAMP(3) WHERE id=#{id}</update>
     <select id="listSessions" resultType="com.example.platform.chat.domain.ChatState$SessionItem">
-        SELECT id, title, created_at, updated_at FROM chat_session WHERE owner_id=#{owner}
+        SELECT id, title, created_at, updated_at FROM chat_session WHERE owner_id=#{owner} AND deleted_at IS NULL
         <if test="before != null">
             AND (updated_at &lt; #{before} OR (updated_at = #{before} AND id &lt; #{id}))
         </if>
@@ -29,14 +34,15 @@
     </select>
     <select id="history" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT m.id, m.message_seq, m.`role`, m.body, m.created_at, r.id AS run_id, r.status, r.snapshot_seq,
-               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort, r.output_type
+               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort, r.output_type, r.error_code
         FROM chat_message m LEFT JOIN chat_run r ON r.assistant_message_id=m.id
-        WHERE m.session_id=#{session} AND m.message_seq &lt; #{before}
+        LEFT JOIN chat_run continuation ON continuation.continued_from=r.id
+        WHERE continuation.id IS NULL AND m.session_id=#{session} AND m.message_seq &lt; #{before}
         ORDER BY m.message_seq DESC LIMIT #{limit}
     </select>
     <select id="message" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT id, message_seq, `role`, body, created_at, NULL AS run_id, NULL AS status, NULL AS snapshot_seq,
-               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort, NULL AS output_type
+               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort, NULL AS output_type, NULL AS error_code
         FROM chat_message WHERE id=#{id}
     </select>
     <select id="activeRun" resultType="com.example.platform.chat.domain.ChatState$ActiveRun">
@@ -52,14 +58,20 @@
     <select id="lockRun" resultType="com.example.platform.chat.domain.ChatState$Run">
         SELECT <include refid="runColumns"/> FROM chat_run WHERE id=#{id} FOR UPDATE
     </select>
+    <select id="streamState" resultType="com.example.platform.chat.domain.ChatState$StreamState">
+        SELECT r.id AS run_id, r.status, r.delivery_mode, r.error_code
+        FROM chat_run r JOIN chat_session s ON s.id=r.session_id
+        WHERE r.id=#{id} AND s.owner_id=#{owner} AND s.deleted_at IS NULL
+    </select>
     <select id="view" resultType="com.example.platform.chat.domain.ChatState$View">
         SELECT r.id AS run_id, r.assistant_message_id, r.status, r.delivery_mode, m.body AS `text`,
                r.snapshot_seq, r.error_code, r.model_id, r.model_name, r.provider, r.effort, r.output_type,
-               f.id AS file_id, f.file_name, f.mime_type, f.byte_size
+               f.id AS file_id, f.file_name, f.mime_type, f.byte_size,
+               r.prompt_tokens, r.completion_tokens, r.token_usage AS total_tokens
         FROM chat_run r JOIN chat_session s ON s.id=r.session_id JOIN chat_message m ON m.id=r.assistant_message_id
         LEFT JOIN chat_attachment f ON r.output_type='image' AND f.id=m.attachment_ids
             AND f.session_id=r.session_id AND f.owner_id=s.owner_id AND f.state='READY'
-        WHERE r.id=#{id} <if test="owner != null">AND s.owner_id=#{owner}</if>
+        WHERE r.id=#{id} AND s.deleted_at IS NULL <if test="owner != null">AND s.owner_id=#{owner}</if>
     </select>
     <insert id="insertMessage">
         INSERT INTO chat_message(id, session_id, message_seq, `role`, body, created_at)
@@ -67,9 +79,9 @@
     </insert>
     <insert id="insertRun">
         INSERT INTO chat_run(id, session_id, user_message_id, assistant_message_id, client_request_id,
-                             request_hash, status, pending_deadline_at, snapshot_seq, delivery_mode, created_at)
+                             request_hash, status, pending_deadline_at, snapshot_seq, delivery_mode, created_at, continued_from)
         VALUES(#{id}, #{session}, #{user}, #{assistant}, #{key}, #{hash}, 'PENDING',
-               TIMESTAMPADD(SECOND, #{queueSeconds}, UTC_TIMESTAMP(3)), 0, 'STREAM', UTC_TIMESTAMP(3))
+               TIMESTAMPADD(SECOND, #{queueSeconds}, UTC_TIMESTAMP(3)), 0, 'STREAM', UTC_TIMESTAMP(3), #{continuedFrom})
     </insert>
     <update id="occupy">
         UPDATE chat_session SET active_run_id=#{run}, next_message_seq=#{nextSeq}, updated_at=UTC_TIMESTAMP(3)
@@ -90,7 +102,8 @@
     <update id="saveBody">UPDATE chat_message SET body=#{text} WHERE id=#{id}</update>
     <update id="finish">
         UPDATE chat_run SET status=#{status}, error_code=#{error}, snapshot_seq=#{seq}, finished_at=UTC_TIMESTAMP(3),
-                            token_usage=#{usage}, provider_request_id=#{providerId} WHERE id=#{id}
+                            token_usage=#{usage.totalTokens}, prompt_tokens=#{usage.promptTokens},
+                            completion_tokens=#{usage.completionTokens}, provider_request_id=#{providerId} WHERE id=#{id}
     </update>
     <update id="release">
         UPDATE chat_session SET active_run_id=NULL, updated_at=UTC_TIMESTAMP(3)
@@ -104,11 +117,26 @@
         SELECT id FROM chat_run WHERE status='RUNNING' AND lease_until &lt;= UTC_TIMESTAMP(3)
         ORDER BY lease_until, id LIMIT #{limit}
     </select>
-    <select id="completedTurns" resultType="com.example.platform.chat.domain.ChatState$Turn">
-        SELECT q.body AS question, a.body AS answer, q.attachment_ids IS NOT NULL AS with_files
+    <select id="lastUsage" resultType="com.example.platform.chat.domain.ChatState$Usage">
+        SELECT r.prompt_tokens, r.completion_tokens, r.token_usage AS total_tokens
+        FROM chat_message m JOIN chat_run r ON r.assistant_message_id=m.id
+        WHERE m.session_id=#{session} AND r.output_type='text' AND r.finished_at IS NOT NULL
+        ORDER BY m.message_seq DESC LIMIT 1
+    </select>
+    <sql id="priorText">
         FROM chat_message q JOIN chat_run r ON r.user_message_id=q.id AND r.status='COMPLETED' AND r.output_type='text'
         JOIN chat_message a ON a.id=r.assistant_message_id
-        WHERE q.session_id=#{session} AND q.message_seq &lt; #{before}
+        WHERE q.session_id=#{session} AND q.message_seq > #{after} AND q.message_seq &lt; #{before}
+    </sql>
+    <select id="completedTurns" resultType="com.example.platform.chat.domain.ChatState$Turn">
+        SELECT q.message_seq AS question_seq, q.body AS question, a.body AS answer, q.attachment_ids IS NOT NULL AS with_files
+        <include refid="priorText"/>
         ORDER BY q.message_seq DESC LIMIT #{limit}
+    </select>
+    <select id="turnSizes" resultType="com.example.platform.chat.domain.ChatState$TurnSize">
+        SELECT q.message_seq AS question_seq, OCTET_LENGTH(q.body)+OCTET_LENGTH(a.body) AS text_bytes,
+               q.attachment_ids IS NOT NULL AS with_files
+        <include refid="priorText"/>
+        ORDER BY q.message_seq <if test="!oldestFirst">DESC</if> LIMIT #{limit}
     </select>
 </mapper>

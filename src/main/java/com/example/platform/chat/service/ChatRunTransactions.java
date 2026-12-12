@@ -5,8 +5,8 @@ import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
-import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs;
+import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Accepted;
@@ -15,6 +15,8 @@ import com.example.platform.chat.domain.ChatState.Lease;
 import com.example.platform.chat.domain.ChatState.Run;
 import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.domain.ChatState.StreamState;
+import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.domain.ChatState.View;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.mapper.ChatMapper;
@@ -54,12 +56,12 @@ public class ChatRunTransactions {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true, timeout = 3)
-    public Accepted existing(String owner, String session, String key, String hash, boolean starting) {
-        if (mapper.session(session, owner) == null) {
-            if (starting) return null;
+    public Accepted existing(String owner, String sessionId, String key, String hash, boolean starting) {
+        if (mapper.session(sessionId, owner) == null) {
+            if (starting && !mapper.isDeleted(sessionId, owner)) return null;
             throw new ChatFailure(ChatError.NOT_FOUND);
         }
-        Run run = mapper.request(session, key, false);
+        Run run = mapper.request(sessionId, key, false);
         return run == null ? null : replay(run, hash);
     }
 
@@ -82,7 +84,7 @@ public class ChatRunTransactions {
     public Accepted reconcile(String owner, String sessionId, String key, String hash, boolean starting) {
         // Wait for the original writer before interpreting an absent request as uncommitted.
         if (mapper.lockSession(sessionId, owner) == null) {
-            if (starting) return null;
+            if (starting && !mapper.isDeleted(sessionId, owner)) return null;
             throw new ChatFailure(ChatError.NOT_FOUND);
         }
         Run run = mapper.request(sessionId, key, true);
@@ -110,28 +112,41 @@ public class ChatRunTransactions {
         }
         long seq = session.nextMessageSeq();
         String userId;
+        String prefix = "";
+        String question = text;
+        var ids = options.attachmentIds();
         if (retryId == null) {
             userId = ChatIdentity.id();
             mapper.insertMessage(userId, sessionId, seq++, "user", text);
         } else {
             var target = mapper.lockRun(retryId);
-            if (target == null || !sessionId.equals(target.sessionId()) || !target.status().retryable()
-                    || mapper.message(target.assistantMessageId()).messageSeq() != seq - 1) {
+            if (target == null || !sessionId.equals(target.sessionId()) || !target.status().retryable()) {
                 throw new ChatFailure(ChatError.RETRY_NOT_ALLOWED);
             }
+            var reply = mapper.message(target.assistantMessageId());
+            if (reply.messageSeq() != seq - 1) throw new ChatFailure(ChatError.RETRY_NOT_ALLOWED);
+            if (options.continuation()) {
+                if (target.status() != ChatRunStatus.INTERRUPTED || target.outputType() != ChatOutputType.TEXT
+                        || !ChatError.OUTPUT_LIMIT.code().equals(target.errorCode()) || reply.body().isBlank()) {
+                    throw new ChatFailure(ChatError.RETRY_NOT_ALLOWED);
+                }
+                prefix = reply.body();
+            }
             userId = target.userMessageId();
+            var original = mapper.message(userId);
+            question = original.body();
+            ids = ChatInputs.ids(original.attachmentIds());
         }
         var resolved = models.select(sessionId, options, retryId);
-        var ids = retryId == null ? options.attachmentIds() : ChatInputs.ids(mapper.message(userId).attachmentIds());
-        if (!ids.isEmpty()) {
+        if (options.outputType() == ChatOutputType.TEXT) {
             var attachments = files.resolve(owner, sessionId, ids, resolved.choice(), retryId == null);
-            String question = retryId == null ? text : mapper.message(userId).body();
-            ChatContextService.remaining(settings, question, attachments, resolved.target().imageBudget());
-            if (retryId == null) inputs.setFiles(userId, String.join(",", ids));
+            ChatContextService.remaining(resolved.inputBudget(settings), question, attachments, prefix);
+            if (retryId == null && !ids.isEmpty()) inputs.setFiles(userId, String.join(",", ids));
         }
         String assistant = ChatIdentity.id();
-        mapper.insertMessage(assistant, sessionId, seq, "assistant", "");
-        mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS);
+        mapper.insertMessage(assistant, sessionId, seq, "assistant", prefix);
+        mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS,
+                options.continuation() ? retryId : null);
         inputs.selectModel(id, resolved.selection());
         if (mapper.occupy(sessionId, id, seq + 1) != 1) {
             throw new IncorrectUpdateSemanticsDataAccessException("Locked chat session could not be occupied");
@@ -193,7 +208,7 @@ public class ChatRunTransactions {
 
     @Transactional(timeout = 3)
     public Finalized finish(String id, String instance, ChatRunStatus status, ChatError error,
-                            Snapshot snapshot, Integer usage, String providerId, String imageId) {
+                            Snapshot snapshot, Usage usage, String providerId, String imageId) {
         return terminal(id, null, instance, status, error, snapshot, usage, providerId, imageId);
     }
 
@@ -213,7 +228,7 @@ public class ChatRunTransactions {
     }
 
     private Finalized terminal(String id, String owner, String instance, ChatRunStatus status, ChatError error,
-                                Snapshot finalSnapshot, Integer usage, String providerId, String imageId) {
+                                Snapshot finalSnapshot, Usage usage, String providerId, String imageId) {
         Run observed = mapper.run(id);
         var session = observed == null ? null : mapper.lockSession(observed.sessionId(), owner);
         if (session == null) {
@@ -221,7 +236,7 @@ public class ChatRunTransactions {
         }
         Run run = mapper.lockRun(id);
         if (run.status().terminal()) {
-            return new Finalized(id, run.status(), run.deliveryMode(), run.errorCode(), false);
+            return new Finalized(id, run.status(), run.deliveryMode(), run.errorCode(), false, null);
         }
         if (!id.equals(session.activeRunId())) {
             return null;
@@ -252,7 +267,8 @@ public class ChatRunTransactions {
         String code = error == null ? null : error.code();
         mapper.finish(id, status.code(), code, seq, usage, providerId);
         mapper.release(run.sessionId(), id);
-        return new Finalized(id, status, run.deliveryMode(), code, true);
+        String queuedOwner = run.status() == ChatRunStatus.PENDING ? session.ownerId() : null;
+        return new Finalized(id, status, run.deliveryMode(), code, true, queuedOwner);
     }
 
     private static boolean mayFinish(Run run, String instance, String owner, ChatError error, LocalDateTime now) {
@@ -270,6 +286,12 @@ public class ChatRunTransactions {
             return ChatError.QUEUE_TIMEOUT;
         }
         return run.deadlineAt().isAfter(now) ? ChatError.LEASE_EXPIRED : ChatError.MODEL_TIMEOUT;
+    }
+
+    public StreamState streamState(String id, String owner) {
+        var state = mapper.streamState(id, owner);
+        if (state == null) throw new ChatFailure(ChatError.NOT_FOUND);
+        return state;
     }
 
     public View view(String id, String owner) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { HttpError } from "../api/http";
 import type { ChatApi } from "../api/chat";
 import type { ChatMessage, History, Session, SessionCursor } from "../types/chat";
 
@@ -17,7 +18,7 @@ export function useSessionList(api: ChatApi) {
   const [loading, setLoading] = useState(true);
   const scope = useRef<AbortController | null>(null);
   const paging = useRef(false);
-  const paged = useRef(false);
+  const pagedFrom = useRef<Session | undefined>(undefined);
   const revision = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -28,8 +29,18 @@ export function useSessionList(api: ChatApi) {
     try {
       const result = await api.sessions(null, ctl.signal);
       if (!isCurrent()) return;
-      setSessions(list => merge(result.sessions, list).sort(byRecent));
-      if (!paged.current) setCursor(result.next);
+      // The refreshed page is authoritative inside its time range, including remote deletions.
+      const boundary = result.sessions.at(-1);
+      setSessions(list => result.next && boundary
+        ? merge(result.sessions, list.filter(item => byRecent(item, boundary) > 0))
+        : result.sessions);
+      // Reuse the older cursor only while the refreshed page overlaps the loaded range.
+      if (pagedFrom.current && result.next && boundary && byRecent(boundary, pagedFrom.current) >= 0) {
+        pagedFrom.current = result.sessions[0];
+      } else {
+        pagedFrom.current = undefined;
+        setCursor(result.next);
+      }
       setError(null);
     } catch {
       if (isCurrent()) setError("暂时无法加载会话");
@@ -49,10 +60,11 @@ export function useSessionList(api: ChatApi) {
     const ctl = scope.current;
     if (!cursor || !ctl || paging.current) return;
     paging.current = true;
+    const request = revision.current;
     try {
       const result = await api.sessions(cursor, ctl.signal);
-      if (!ctl.signal.aborted) {
-        paged.current = true;
+      if (!ctl.signal.aborted && request === revision.current) {
+        pagedFrom.current = sessions[0];
         setSessions(list => merge(list, result.sessions).sort(byRecent));
         setCursor(result.next);
       }
@@ -62,14 +74,35 @@ export function useSessionList(api: ChatApi) {
   };
 
   const addSession = (value: Session) => {
+    // Supersede any list snapshot taken before the first message was accepted.
+    revision.current++;
+    if (loading) void refresh();
     setSessions(list => merge([value], list).sort(byRecent));
     setError(null);
   };
-  return { sessions, cursor, error, loading, more, addSession, refresh };
+  async function changeSession(id: string, title: string | null) {
+    const ctl = scope.current;
+    if (!ctl || ctl.signal.aborted) return;
+    try {
+      const updated = title === null ? await api.deleteSession(id, ctl.signal)
+        : await api.renameSession(id, title, ctl.signal);
+      if (ctl.signal.aborted) return;
+      revision.current++;
+      setSessions(list => updated ? list.map(item => item.id === id ? { ...item, title: updated.title } : item)
+        : list.filter(item => item.id !== id));
+      setError(null);
+    } catch (cause) {
+      if (cause instanceof HttpError && cause.code === "SESSION_BUSY") throw new Error("请先停止当前会话的生成任务", { cause });
+      throw new Error("会话操作未确认，请刷新后核对", { cause });
+    }
+  }
+
+  return { sessions, cursor, error, loading, more, addSession, refresh, changeSession };
 }
 
 export function useChatHistory(api: ChatApi, sessionId: string | null) {
   const [history, setHistory] = useState<History | null>(null);
+  const [removed, setRemoved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [paging, setPaging] = useState(false);
   const scope = useRef<AbortController | null>(null);
@@ -83,18 +116,25 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
     try {
       const value = await api.history(sessionId, null, ctl.signal);
       if (!current()) return;
+      setRemoved(false);
       setHistory(previous => {
         const tail = previous?.messages.at(-1);
         const head = value.messages[0];
         // Another device may have appended more than one page while this tab was away.
         // Replace a disconnected window so its fresh cursor can load the missing history.
-        if (!previous || !tail || (head && head.messageSeq > tail.messageSeq + 1)) return value;
+        if (!previous || !tail || !head || head.messageSeq > tail.messageSeq + 1) return value;
+        // A continuation replaces the truncated reply in the latest page.
+        const older = previous.messages.filter(message => message.messageSeq < head.messageSeq);
         return { ...value, nextBeforeMessageSeq: previous.nextBeforeMessageSeq,
-          messages: merge(value.messages, previous.messages).sort(bySeq) };
+          messages: [...older, ...value.messages] };
       });
       setError(null);
-    } catch {
-      if (current()) setError("暂时无法加载对话");
+    } catch (cause) {
+      if (!current()) return;
+      if (cause instanceof HttpError && cause.status === 404 && cause.code === "NOT_FOUND") {
+        setHistory(null);
+        setRemoved(true);
+      } else setError("暂时无法加载对话");
     }
   }, [api, sessionId]);
 
@@ -127,7 +167,7 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
     }
   }
 
-  return { history, error, paging, more, refresh };
+  return { history, removed, error, paging, more, refresh };
 }
 
 const bySeq = (a: ChatMessage, b: ChatMessage) => a.messageSeq - b.messageSeq;

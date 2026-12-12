@@ -1,12 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkFiles, optionsFor } from "../src/state/chatInputs.ts";
+import { acceptedFiles, checkFiles, documentNotice, hasPagedDocument, optionsFor } from "../src/state/chatInputs.ts";
 import { history, access } from "../src/api/decode.ts";
 import { createChatApi } from "../src/api/chat.ts";
 
 const model = { modelId: "vision", modelVersion: "v1", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["high"] };
 const image = { id: "img", fileName: "截图.PNG", mimeType: "image/png", byteSize: 1234 };
 const txt = { id: "txt", fileName: "a.md", mimeType: "text/markdown", byteSize: 9 };
+
+test("the picker names the document recipient and identifies paged documents for resubmission", () => {
+  const catalog = { ...model, provider: "DeepSeek", fileTypes: {
+    images: ["gif", "webp"], text: ["md"], documents: ["pdf", "docx", "xlsx", "epub"],
+  } };
+  const pdf = { ...txt, fileName: "计划.PDF" };
+  const excel = { ...txt, fileName: "汇总.xlsx" };
+  assert.equal(acceptedFiles(catalog), ".gif,.webp,.md,.pdf,.docx,.xlsx,.epub");
+  assert.equal(checkFiles(catalog, [pdf, excel]), null);
+  assert.ok(checkFiles(model, [pdf]));
+  assert.equal(documentNotice(catalog, [pdf, excel]), "发送时将向 DeepSeek 上传文档原件");
+  assert.equal(hasPagedDocument([pdf, excel]), true);
+  assert.equal(hasPagedDocument([excel]), false);
+  assert.equal(documentNotice(catalog, [excel]), "发送时将向 DeepSeek 上传文档原件");
+  assert.equal(documentNotice(catalog, [txt]), null);
+});
+
+test("terminal history retains business error codes and accepts older responses", () => {
+  const item = { id: "a", role: "assistant", messageSeq: 2, createdAt: "now", body: "",
+    runId: "run", status: "INTERRUPTED", snapshotSeq: 0 };
+  const decode = message => history({ messages: [message], activeRun: null, nextBeforeMessageSeq: null }).messages[0];
+  assert.equal(decode({ ...item, errorCode: "DOCUMENT_TIMEOUT" }).errorCode, "DOCUMENT_TIMEOUT");
+  assert.equal(decode(item).errorCode, null);
+  assert.throws(() => decode({ ...item, errorCode: 123 }));
+});
 
 test("model capabilities, count and file limits disable incompatible drafts", () => {
   assert.equal(checkFiles(model, [image, txt]), null);
@@ -67,17 +92,29 @@ test("legacy models stay text-only and image requests omit files and chat effort
   assert.deepEqual(requests[1], { clientRequestId: "retry", outputType: "image" });
 });
 
-test("file admission uses the catalog budget before upload and counts the UTF-8 draft before sending", async t => {
+test("H5 ignores older catalog estimates and still validates attachment constraints", async t => {
   const inputBudget = { available: 14312, imageCost: 4096, textFileOverhead: 64, defaultPromptBytes: 36 };
   t.mock.method(globalThis, "fetch", async () => Response.json({ code: "OK",
     data: [{ ...model, displayName: "视觉", provider: "fixture", inputBudget }] }));
   const [current] = await createChatApi(async () => "fixture").models();
-  assert.match(checkFiles(current, [{ ...txt, byteSize: 16384 }]), /精简文件/);
-  assert.match(checkFiles(current, Array(4).fill(image)), /减少图片/);
-  const files = [image, { ...txt, byteSize: 14312 - 4096 - 64 - 3 }];
-  assert.equal(checkFiles(current, files), null);
-  assert.equal(checkFiles(current, files, "猫"), null);
-  assert.match(checkFiles(current, files, "猫a"), /缩短问题/);
-  assert.match(checkFiles(current, files, ""), /减少附件/);
-  assert.equal(checkFiles(model, files, "猫a"), null);
+  assert.equal(checkFiles(current, [{ ...txt, byteSize: 16384 }]), null);
+  assert.equal(checkFiles(current, Array(4).fill(image)), null);
+  assert.equal(checkFiles(current, [image, { ...txt, byteSize: 65536 }]), null);
+  assert.match(checkFiles(current, [{ ...txt, byteSize: 65537 }]), /64 KiB/);
+  assert.match(checkFiles(current, Array(5).fill(image)), /最多 4 个/);
+  assert.match(checkFiles(current, [{ ...image, fileName: "x.exe" }]), /不支持/);
+});
+
+test("only local development maps signed file links to the pinned proxy without altering the signature", t => {
+  const path = "/chat-files/chat/uploads/abc.preview.png?X-Amz-Signature=a%2Fb&response-cache-control=no-store";
+  const url = "https://localhost:9443" + path;
+  const link = { url, expiresAt: "2026-12-12T00:00:00Z" };
+  assert.equal(access(link).url, url);
+  globalThis.__LOCAL_FILES__ = true;
+  t.after(() => { delete globalThis.__LOCAL_FILES__; });
+  assert.equal(access(link).url, path);
+  for (const other of ["https://files.example.com" + path, "https://localhost:9443/other"]) {
+    assert.equal(access({ ...link, url: other }).url, other);
+  }
+  assert.throws(() => access({ ...link, url: "http://localhost:9443" + path }));
 });

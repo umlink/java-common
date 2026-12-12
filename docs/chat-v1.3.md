@@ -68,9 +68,12 @@ V1.3 / 最终架构冻结版 / 2026-12-12
 | **模块** | **职责与边界** |
 | --- | --- |
 | ChatSessionService | 会话归属、列表与历史分页，返回当前活跃任务。 |
-| ChatRunService | 受理、认领、续租、快照、取消和终态事务。集中维护状态转换规则。 |
-| ChatGenerationService | 调用模型、合批、维护当前正文与序号，协调降级和上游中止。 |
-| ChatStreamService | SseEmitter 生命周期、增量回放、心跳、背压和断连清理。 |
+| ChatRunService | 受理、原键核对、额度预留、投递与取消。 |
+| ChatRunTransactions | 认领、续租、快照、取消和终态事务。集中维护状态转换规则。 |
+| [ChatGenerationService](../src/main/java/com/example/platform/chat/service/ChatGenerationService.java) | 管理执行器、租约与回收。根据任务类型调用对应能力，协调停止与终态提交。 |
+| [ChatTextOutput](../src/main/java/com/example/platform/chat/service/ChatTextOutput.java) | 文字流合批、序号、正文与续写前缀、字节上限、周期快照和 Redis 写失败后降级。 |
+| [ChatImageGeneration](../src/main/java/com/example/platform/chat/service/ChatImageGeneration.java) | 生成图片、暂存文件并传回结果。图片与消息的绑定在共用终态事务完成。 |
+| [ChatStream](../src/main/java/com/example/platform/h5/stream/ChatStream.java) | SseEmitter 生命周期、增量回放、心跳、背压和断连清理。 |
 | ChatContextService | 按完整轮次构建模型输入，计算预算，过滤未完成回复。 |
 
 ### 执行资源隔离
@@ -123,6 +126,7 @@ Bearer 认证。创建会话返回 201，任务受理返回 202，查询和幂�
 | GET /runs/{id}/events | 流式返回 200，已降级返回 204。Last-Event-ID 传已应用的十进制序号，首次可省略。 |
 | POST /runs/{id}/cancel | 成功返回实际终态。结果不明时先查任务，可重复取消。 |
 | POST /runs/{id}/regenerate | 提交新 clientRequestId。仅能重试最新一轮最后一次失败、中断或取消的尝试。复用原用户消息。 |
+| POST /runs/{id}/continue | 手动续写最新的输出截断回复。新任务复用原问题，仅本次续写将截断前缀和续写指令放入上下文。见 [API 契约](../README.md#文本对话-api)。 |
 
 ### 重新打开会话（示例省略消息列表）
 
@@ -330,7 +334,7 @@ SSE 最迟在凭证到期或连接达到时限时关闭。需要立即撤权时�
 | 用户与请求 | 网关限请求体和频率。应用限制输入字节数、输出 Token、历史页大小、订阅和生成并发。跨实例用户额度优先复用已有能力，缺少时可用 Redis 原子计数或带期限的预留。 |
 | 实例与集群 | 本地有界执行器限制模型调用。最大同时在线实例数须包含滚动发布的额外副本。各实例槽位之和不超过可用预算，预留故障余量。 |
 | 严格费用上限 | 优先使用已有网关或供应商的硬限额。需严格预留时，按唯一标识申请和幂等释放，期限覆盖排队、生成和清理。无法确认硬额度时暂停新生成。 |
-| 取消与释放 | 事务回滚、重复命中、投递拒绝时释放多余预留。提交不明先核对任务。已发起的请求在本地真正退出前仍占槽，随后释放。 |
+| 取消与释放 | 事务回滚、重复命中、投递拒绝时释放多余预留。提交不明先核对任务。排队超时或排队期间取消，事务确认任务未被认领后按任务 ID 释放并发名额，保留频率计数。已认领的任务等执行退出再释放。执行进程丢失时由 Redis 预留到期释放，期限为排队上限加生成时限再加 15 秒。 |
 
 **费用边界。** 本地幂等只约束已持久化的任务。取消时尽力关闭上游，供应商仍可能计费。硬费用上限需由具备执行能力的网关或供应商落实，告警只能提示超额风险。
 

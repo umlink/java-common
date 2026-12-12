@@ -5,6 +5,7 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatFileType;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;
@@ -12,6 +13,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +37,10 @@ public class DeepSeekFiles {
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private final ObjectMapper json;
 
-    public DeepSeekFiles(ObjectMapper json) {
+    private final MeterRegistry metrics;
+
+    public DeepSeekFiles(ObjectMapper json, MeterRegistry metrics) {
+        this.metrics = metrics;
         this.json = json;
     }
 
@@ -45,13 +50,15 @@ public class DeepSeekFiles {
     /** IDs belong to one generation attempt. Expiry covers a lost upload response or a process exit. */
     final class Batch implements AutoCloseable {
         private final Target target;
+        private final String modelId;
         private final long deadline;
         private final Runnable beforeSend;
         private final Runnable checkActive;
         private final List<String> ids = new ArrayList<>();
 
-        Batch(Target target, long deadline, Runnable beforeSend, Runnable checkActive) {
-            this.target = target;
+        Batch(ChatModels.Resolved resolved, long deadline, Runnable beforeSend, Runnable checkActive) {
+            this.target = resolved.target();
+            this.modelId = resolved.selection().modelId();
             this.deadline = deadline;
             this.beforeSend = beforeSend;
             this.checkActive = checkActive;
@@ -65,12 +72,14 @@ public class DeepSeekFiles {
             };
             beforeSend.run();
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) throw new ChatFailure(ChatError.MODEL_TIMEOUT);
+            if (remaining <= 0) throw new ChatFailure(ChatError.DOCUMENT_TIMEOUT);
             String boundary = UUID.randomUUID().toString();
             var request = request("").timeout(Duration.ofNanos(remaining))
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(multipart(boundary, purpose, type, data)).build();
             var task = new FutureTask<>(() -> send(request));
+            long started = System.nanoTime();
+            String outcome = "failed";
             Thread.ofVirtual().name("chat-document-upload").start(task);
             try {
                 while ((remaining = deadline - System.nanoTime()) > 0) {
@@ -79,17 +88,21 @@ public class DeepSeekFiles {
                         String id = task.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(ChatSettings.BATCH_MILLIS)),
                                 TimeUnit.NANOSECONDS);
                         ids.add(id);
+                        outcome = "ok";
                         return id;
                     } catch (TimeoutException waiting) {
                         // Parsing can outlast a lease renewal. Recheck cancellation and the round deadline.
                     }
                 }
-                throw new ChatFailure(ChatError.MODEL_TIMEOUT);
+                throw new ChatFailure(ChatError.DOCUMENT_TIMEOUT);
             } catch (ExecutionException ex) {
+                if (ex.getCause() instanceof HttpTimeoutException) throw new ChatFailure(ChatError.DOCUMENT_TIMEOUT);
                 if (ex.getCause() instanceof ChatFailure failure) throw failure;
                 throw new ChatFailure(ChatError.MODEL_ERROR);
             } finally {
                 task.cancel(true);
+                metrics.timer("chat.document.upload", "model", modelId, "purpose", purpose, "outcome", outcome)
+                        .record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
             }
         }
 
@@ -102,11 +115,15 @@ public class DeepSeekFiles {
         public void close() {
             for (String id : ids) {
                 var delete = request("/" + id).timeout(Duration.ofSeconds(5)).DELETE().build();
-                http.sendAsync(delete, HttpResponse.BodyHandlers.discarding()).whenComplete((response, failure) -> {
-                    if (failure != null || response.statusCode() >= 300 && response.statusCode() != 404) {
-                        LOG.warn("chat_document_delete_deferred_to_expiry");
-                    }
-                });
+                try {
+                    http.sendAsync(delete, HttpResponse.BodyHandlers.discarding()).whenComplete((response, failure) -> {
+                        if (failure != null || response.statusCode() >= 300 && response.statusCode() != 404) {
+                            LOG.warn("chat_document_delete_deferred_to_expiry");
+                        }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException shutdown) {
+                    LOG.warn("chat_document_delete_deferred_to_expiry");
+                }
             }
         }
     }
@@ -128,7 +145,7 @@ public class DeepSeekFiles {
             switch (response.statusCode()) {
                 case 200, 201 -> { }
                 case 400, 413, 422 -> throw new ChatFailure(ChatError.UNSUPPORTED_FILE);
-                case 408, 504 -> throw new ChatFailure(ChatError.MODEL_TIMEOUT);
+                case 408, 504 -> throw new ChatFailure(ChatError.DOCUMENT_TIMEOUT);
                 case 429 -> throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
                 default -> throw new ChatFailure(ChatError.MODEL_ERROR);
             }

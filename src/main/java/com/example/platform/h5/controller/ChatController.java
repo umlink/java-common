@@ -1,11 +1,12 @@
 package com.example.platform.h5.controller;
 
 import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatCompaction.Status;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
-import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs;
+import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.ActiveRun;
@@ -13,7 +14,10 @@ import com.example.platform.chat.domain.ChatState.History;
 import com.example.platform.chat.domain.ChatState.Message;
 import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.SessionPage;
+import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.service.ChatCompactionService;
+import com.example.platform.chat.service.ChatContextUsage;
 import com.example.platform.chat.service.ChatFiles;
 import com.example.platform.chat.service.ChatModels;
 import com.example.platform.chat.service.ChatReadBudget;
@@ -26,6 +30,7 @@ import com.example.platform.h5.stream.ChatStream;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
@@ -43,6 +48,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -53,6 +59,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class ChatController {
     private static final String JSON = MediaType.APPLICATION_JSON_VALUE;
     private final ChatSessionService sessions;
+    private final ChatContextUsage contextUsage;
+    private final ChatCompactionService compaction;
+    private final String root;
     private final ChatRunService runs;
     private final ChatStream stream;
     private final ChatReadBudget reads;
@@ -61,7 +70,11 @@ public class ChatController {
     private final ChatFiles files;
 
     public ChatController(ChatSessionService sessions, ChatRunService runs, ChatStream stream, ChatReadBudget reads,
-                          ChatModels models, ChatFiles files) {
+                          ChatModels models, ChatFiles files, ChatContextUsage contextUsage,
+                          ChatCompactionService compaction, @Value(ChatRoutes.ROOT) String root) {
+        this.compaction = compaction;
+        this.root = root;
+        this.contextUsage = contextUsage;
         this.models = models;
         this.files = files;
         this.sessions = sessions;
@@ -84,11 +97,50 @@ public class ChatController {
         return result(HttpStatus.OK, reads.read(() -> sessions.list(owner(actor), beforeUpdatedAt, beforeId, size)), response);
     }
 
+    @PostMapping(value = "/sessions/{id}/rename", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<SessionItem>> rename(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            @RequestBody CreateSession request, HttpServletResponse response) {
+        return result(HttpStatus.OK, sessions.rename(owner(actor), id, request.title()), response);
+    }
+
+    @PostMapping(value = "/sessions/{id}/delete", produces = JSON)
+    public ResponseEntity<ApiResponse<Void>> delete(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            HttpServletResponse response) {
+        sessions.hide(owner(actor), id);
+        return result(HttpStatus.OK, null, response);
+    }
+
     @GetMapping(value = "/sessions/{id}/messages", produces = JSON)
     public ResponseEntity<ApiResponse<HistoryResult>> history(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestParam(required = false) Long beforeMessageSeq, @RequestParam(defaultValue = "20") int size,
             HttpServletResponse response) {
         return result(HttpStatus.OK, new HistoryResult(reads.read(() -> sessions.history(owner(actor), id, beforeMessageSeq, size))), response);
+    }
+
+    @GetMapping(value = "/sessions/{id}/context", params = "!jobId", produces = JSON)
+    public ResponseEntity<ApiResponse<ChatContextUsage.Details>> context(@AuthenticationPrincipal Jwt actor,
+            @PathVariable String id, @RequestParam(defaultValue = "default") String modelId,
+            HttpServletResponse response) {
+        return result(HttpStatus.OK, reads.read(() -> contextUsage.inspect(owner(actor), id, modelId)), response);
+    }
+
+    @GetMapping(value = "/sessions/{id}/context", params = "jobId", produces = JSON)
+    public ResponseEntity<ApiResponse<Status>> compactionStatus(@AuthenticationPrincipal Jwt actor,
+            @PathVariable String id, @RequestParam(required = false) String jobId, HttpServletResponse response) {
+        return result(HttpStatus.OK, reads.read(() -> compaction.status(owner(actor), id, jobId)), response);
+    }
+
+    public record Compact(String clientRequestId, String modelId, String modelVersion, Boolean allowProviderChange) {}
+    public record CompactionAccepted(String jobId, String statusUrl) {}
+
+    @PostMapping(value = "/sessions/{id}/compact", produces = JSON, consumes = JSON)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ResponseEntity<ApiResponse<CompactionAccepted>> compact(@AuthenticationPrincipal Jwt actor,
+            @PathVariable String id, @RequestBody Compact request, HttpServletResponse response) {
+        String job = compaction.compact(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(),
+                request.modelId(), request.modelVersion(), Boolean.TRUE.equals(request.allowProviderChange()));
+        String url = root + "/sessions/" + id + "/context?jobId=" + job;
+        return result(HttpStatus.ACCEPTED, new CompactionAccepted(job, url), response);
     }
 
     @GetMapping(value = "/models", produces = JSON)
@@ -161,6 +213,14 @@ public class ChatController {
                         Boolean.TRUE.equals(request.allowProviderChange()), ChatOutputType.requested(request.outputType()))), response);
     }
 
+    @PostMapping(value = "/runs/{id}/continue", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<RunAccepted>> continueReply(@AuthenticationPrincipal Jwt actor,
+            @PathVariable String id, @RequestBody ContinueReply request, HttpServletResponse response) {
+        var options = new Options(null, null, null, List.of(), Boolean.TRUE.equals(request.allowProviderChange()),
+                ChatOutputType.TEXT, true);
+        return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), options), response);
+    }
+
     @ExceptionHandler(ChatFailure.class)
     ResponseEntity<ApiResponse<Void>> error(ChatFailure failure, HttpServletResponse response) {
         ChatError reason = failure.error();
@@ -211,6 +271,8 @@ public class ChatController {
         }
     }
 
+    public record ContinueReply(String clientRequestId, Boolean allowProviderChange) {}
+
     public record Regenerate(String clientRequestId, String modelId, String modelVersion,
                              String reasoningEffort, Boolean allowProviderChange, String outputType,
                              List<String> attachmentIds) {}
@@ -220,11 +282,11 @@ public class ChatController {
     public record RunResult(String runId, String assistantMessageId, String status, String deliveryMode,
                             String text, long snapshotSeq, String errorCode, String modelId, String modelName,
                             String provider, String reasoningEffort, String outputType,
-                            List<ChatInputs.FileInfo> attachments) {
+                            List<ChatInputs.FileInfo> attachments, Usage usage) {
         RunResult(View view) {
             this(view.runId(), view.assistantMessageId(), view.status().code(), view.deliveryMode().code(),
                     view.text(), view.snapshotSeq(), view.errorCode(), view.modelId(), view.modelName(),
-                    view.provider(), view.effort(), view.outputType().code(), view.attachments());
+                    view.provider(), view.effort(), view.outputType().code(), view.attachments(), view.usage());
         }
     }
 
@@ -236,11 +298,11 @@ public class ChatController {
     }
 
     public record MessageResult(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
-                                String runId, String status, Long snapshotSeq, String modelId, String modelName,
+                                String runId, String status, Long snapshotSeq, String errorCode, String modelId, String modelName,
                                 String provider, String reasoningEffort, String outputType, List<ChatInputs.FileInfo> attachments) {
         MessageResult(Message message, History history) {
             this(message.id(), message.messageSeq(), message.role(), message.body(), message.createdAt(),
-                    message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq(),
+                    message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq(), message.errorCode(),
                     message.modelId(), message.modelName(), message.provider(), message.effort(),
                     message.outputType() == null ? null : message.outputType().code(),
                     ChatInputs.ids(message.attachmentIds()).stream().map(id -> history.files().getOrDefault(id,

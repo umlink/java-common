@@ -25,6 +25,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
+import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -32,6 +33,7 @@ import org.springframework.stereotype.Service;
 @Service
 @Profile("chat")
 public class ChatFiles {
+    private static final Logger LOG = LoggerFactory.getLogger(ChatFiles.class);
     private static final int MIB = 1024 * 1024;
     static final int IMAGE_LIMIT = 5 * MIB;
     private static final int DOCUMENT_LIMIT = 5 * MIB;
@@ -205,14 +207,23 @@ public class ChatFiles {
     }
 
     void cleanup() {
+        List<Stored> expired;
         try {
-            for (Stored file : mapper.expired()) {
+            expired = mapper.expired();
+        } catch (RuntimeException ex) {
+            // An uncaught failure would permanently suppress the scheduled cleanup.
+            LOG.warn("chat_file_cleanup_deferred error={}", ex.getClass().getSimpleName());
+            return;
+        }
+        for (Stored file : expired) {
+            try {
                 if (mapper.markDeleting(file.id()) != 1) continue;
                 objects.delete(file);
                 mapper.removed(file.id());
+            } catch (RuntimeException ex) {
+                // A failed object is retried after its deletion lease. Keep processing the rest of the batch.
+                LOG.warn("chat_file_cleanup_deferred error={}", ex.getClass().getSimpleName());
             }
-        } catch (RuntimeException ex) {
-            LoggerFactory.getLogger(ChatFiles.class).warn("chat_file_cleanup_deferred error={}", ex.getClass().getSimpleName());
         }
     }
 

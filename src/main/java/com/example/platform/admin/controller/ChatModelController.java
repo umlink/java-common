@@ -10,13 +10,14 @@ import com.example.platform.common.web.ApiResponse;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -45,7 +46,9 @@ public class ChatModelController {
     public record Registration(String displayName, boolean supportsMultimodal, boolean textFiles,
                                List<String> reasoningEfforts, boolean enabled, String outputType) {}
 
-    @PutMapping("/{id}")
+    // Existing deployment scripts still register models via PUT.
+    @RequestMapping(path = "/{id}", method = {RequestMethod.POST, RequestMethod.PUT},
+            consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<Void> save(@PathVariable String id, @RequestBody Registration body, HttpServletResponse response) {
         models.register(id, body.displayName(), body.supportsMultimodal(), body.textFiles(),
                 body.reasoningEfforts(), body.enabled(), ChatOutputType.requested(body.outputType()));

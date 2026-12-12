@@ -15,14 +15,20 @@
 
 | 请求 | 前端使用方式 |
 | --- | --- |
-| `GET /sessions` | 返回 `sessions`、`nextBeforeUpdatedAt`、`nextBeforeId`。后两项成对传回 `beforeUpdatedAt`、`beforeId`，用原值，不重新格式化或自行推算。 |
+| `GET /sessions` | 返回 `sessions`、`nextBeforeUpdatedAt`、`nextBeforeId`。后两项成对传回 `beforeUpdatedAt`、`beforeId`，用原值，不重新格式化或自行推算。刷新首页与已加载区间重叠时保留原分页进度。若另一端新增会话占满首页且两段不相连，从新首页的游标继续加载，保留选中项与较早记录。 |
 | `POST /sessions/start` | 点「新建会话」先打开本地草稿。发送首条消息时提交 `text` 和 `clientRequestId`，收到 `202` 或同键重放的 `200` 后才切换到服务端会话。结果未确认时保留草稿，用原文和原键重试。详见 [README 对话接口](../README.md#文本对话-api)。 |
+| `POST /sessions/{id}/rename`、`POST /sessions/{id}/delete` | 侧栏菜单可改名或确认删除。仅逻辑删除，保留原文及已绑定的附件。活动任务结束后才可删除。 |
+| `GET /sessions/{id}/context` | 已保存会话在文字模式打开工具栏用量面板时读取。展示当前模型下的历史估算，区分全部纳入、容量裁剪、最近一轮过长和达到扫描上限。上次用量未上报的字段显示「—」。 |
 | `GET /sessions/{id}/messages` | `size`、`beforeMessageSeq`；结果含 `messages`、`nextBeforeMessageSeq`、`activeRun`。向上翻页使用服务端游标；旧历史页不得覆盖当前任务进度。 |
+| `POST /sessions/{id}/compact`、`GET /sessions/{id}/context?jobId=…` | [上下文压缩](chat-context-compaction-plan.md#5-h5-与-http-契约)启用后，在详情面板确认发送内容和接收方。仅在面板打开、任务执行中查询状态，结束后重新读取一次覆盖统计。 |
 | `POST /sessions/{id}/runs` | `text` 和 `clientRequestId`；`202` 首次受理、`200` 幂等命中。使用返回的 `runId`、`status`、`userMessageId`、`assistantMessageId`。 |
 | `GET /runs/{id}` | 取得同一版本的 `text`、`snapshotSeq`、`deliveryMode`、`status` 和 `errorCode`。作为快照恢复与终态校正依据。 |
 | `GET /runs/{id}/events` | Fetch 发送 Bearer 和 `Accept: text/event-stream`；续读用已应用的十进制 `Last-Event-ID`。 |
 | `POST /runs/{id}/cancel` | 停止生成，按返回的实际状态处理；请求结果不明先查任务。取消不承诺清除已保存的正文。 |
 | `POST /runs/{id}/regenerate` | 仅用户主动对有资格的最新一轮终态点击时发送新 `clientRequestId`。复用服务端返回的原用户消息 ID，不复制原问题。 |
+| `POST /runs/{id}/continue` | 最新文字回复达到输出上限且已有正文时，在正文下提供「继续生成」。新键发起，未确认用原键重试。先取新任务快照，随后仅追加新片段。 |
+
+发送中或操作结果未确认时，新建、切换会话和退出登录前先确认离开，浏览器支持时也提示刷新风险。放弃离开后保留原参数和请求键，确认离开不取消已受理任务。请求正文和凭据不写入持久缓存。刷新后读取历史中的 `errorCode` 恢复失败原因，旧响应缺少此字段时按状态兜底。
 
 `409 SESSION_BUSY` 复查当前会话任务，不新建任务；`KEY_CONFLICT` 不静默变更键；`RETRY_NOT_ALLOWED` 刷新当前状态。`429` 尊重 `Retry-After`，不自动补发模型请求；`401` 只有现有凭证流程支持时刷新一次；`404` 不暗示是否属于其他账号。默认不把接口失败做成局部重试按钮。
 
@@ -48,3 +54,9 @@
 | 3. H5 与单 JAR 联调 | 两个 Spring Boot 实例经实际入口接同一 MySQL、Redis 和可控假模型，核查打包、代理与真机交互。 | 手动换实例、切前后台和回退恢复；真实 iOS Safari、Android Chrome 验软键盘和触屏；验证静态入口、API 真正的 404、首段不被代理缓冲。 |
 
 用户端 JWT 由内置 H5 登录会话签发，刷新与退出遵循认证接口。管理端建号继续使用原有外部 JWT 验证和独立 `user.write` scope。未定义交互按需求确认，不根据组件演示扩写。完整上线仍需满足 [V1.3 发布条件](chat-v1.3.md#发布条件)。
+
+## 长会话滚动采样
+
+在 [H5 浏览器冒烟](../src/test/scripts/h5_stream_display.mjs)中设置 `CHAT_TEST_SCROLL=1`，固定 80 条 Markdown 消息，每条含 5 行列表和行内代码，其中 16 条带文本附件记录。每页 20 条，在 390 和 1024 像素宽、844 像素高的 Chromium 视口中逐页加载。每次插入历史后比较原首条消息的纵坐标。从顶部连续 180 帧按比例设置滚动位置，每 10 帧采样一次挂载 Markdown 的行数。
+
+2026-12-12 本机无头 Chromium 单次采样，两档视口共 6 次前插，偏移均为 0 px。两档各 180 个帧间隔，p95 为 16.7 ms，最大 16.8 ms，超过 25 ms 的间隔和 Long Tasks 均为 0，采样挂载峰值均为 47 行，结束距底部 0 px。此处保留 80 个定位容器，统计内容子树挂载数。帧间隔只作观察，未测真机触摸惯性、图片解码及软键盘。

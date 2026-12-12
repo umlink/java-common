@@ -1,3 +1,4 @@
+import { SessionActions } from "./SessionActions";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Session } from "@/types/chat";
@@ -9,11 +10,12 @@ interface Props {
   loading: boolean;
   hasMore: boolean;
   create: () => void;
+  change: (id: string, title: string | null) => Promise<void>;
   select: (id: string) => void;
   more: () => void;
 }
 
-export function SessionList({ items, selected, loading, hasMore, create, select, more }: Props) {
+export function SessionList({ items, selected, loading, hasMore, create, select, more, change }: Props) {
   return (
     <nav aria-label="会话列表" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <Button className="min-h-11 justify-start" variant="outline"
@@ -27,13 +29,14 @@ export function SessionList({ items, selected, loading, hasMore, create, select,
             {group.label && <h3 className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">{group.label}</h3>}
             <ul className="space-y-1">
               {group.items.map(item => (
-                <li key={item.id}>
+                <li key={item.id} className="flex items-center gap-0.5">
                   <Button variant={item.id === selected ? "secondary" : "ghost"}
                     aria-current={item.id === selected}
-                    className="min-h-11 w-full justify-start"
+                    className="min-h-11 min-w-0 flex-1 justify-start"
                     onClick={() => select(item.id)}>
                     <span className="truncate">{item.title || "新会话"}</span>
                   </Button>
+                  <SessionActions item={item} change={change} />
                 </li>
               ))}
             </ul>

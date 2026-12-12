@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Profile;
 
 @Configuration(proxyBeanMethods = false)
 @Profile(ChatSettings.PROFILE)
-@EnableConfigurationProperties({ChatSettings.class, ChatCatalog.class})
+@EnableConfigurationProperties({ChatSettings.class, ChatCatalog.class, CompactionSettings.class})
 @MapperScan(basePackageClasses = ChatMapper.class)
 public class ChatConfiguration {
     @Bean

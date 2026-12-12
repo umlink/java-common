@@ -1,0 +1,103 @@
+package com.example.platform.chat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.config.CompactionSettings;
+import com.example.platform.chat.domain.ChatCompaction.Summary;
+import com.example.platform.chat.domain.ChatInputs.Selection;
+import com.example.platform.chat.domain.ChatOutputType;
+import com.example.platform.chat.domain.ChatState.Input;
+import com.example.platform.chat.domain.ChatState.Message;
+import com.example.platform.chat.domain.ChatState.Run;
+import com.example.platform.chat.domain.ChatState.Turn;
+import com.example.platform.chat.mapper.ChatMapper;
+import com.example.platform.chat.mapper.CompactionMapper;
+import java.util.List;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+
+class ChatContextServiceTest {
+    private final ChatMapper mapper = mock(ChatMapper.class);
+    private final ChatSettings settings = mock(ChatSettings.class);
+    private final ChatModels.Resolved selected = mock(ChatModels.Resolved.class);
+    private final CompactionSettings config = mock(CompactionSettings.class);
+    private final CompactionMapper summaries = mock(CompactionMapper.class);
+    private final Run run = mock(Run.class);
+
+    private List<Input> build(int budget, int maxTurns) {
+        var current = mock(Message.class);
+        when(current.messageSeq()).thenReturn(51L);
+        when(current.body()).thenReturn("now");
+        when(run.sessionId()).thenReturn("s");
+        when(run.userMessageId()).thenReturn("q");
+        when(mapper.message("q")).thenReturn(current);
+        when(settings.maxHistoryScan()).thenReturn(maxTurns);
+        when(settings.systemPrompt()).thenReturn("system");
+        when(selected.inputBudget(settings)).thenReturn(new ChatContextService.InputBudget(budget, 0, 64, 0));
+        var context = new ChatContextService(mapper, settings, mock(ChatFiles.class),
+                config, summaries).build(run, "owner", selected, "");
+        return context.messages(context.question());
+    }
+
+    @Test
+    void readsOlderPagesByQuestionSequenceAndHonorsTotalScanLimit() {
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(IntStream.range(0, 8)
+                .mapToObj(i -> new Turn(49 - i * 2, "q" + i, "a" + i, false)).toList());
+        when(mapper.completedTurns("s", 0, 35, 1)).thenReturn(List.of(new Turn(28, "old", "reply", true)));
+        var messages = build(1000, 9);
+        assertThat(messages).hasSize(20).startsWith(new Input("system", "system"),
+                new Input("user", "old（历史附件未重发）"), new Input("assistant", "reply"))
+                .endsWith(new Input("user", "q0"), new Input("assistant", "a0"), new Input("user", "now"));
+        verify(mapper).message("q");
+        verify(mapper).completedTurns("s", 0, 51, 8);
+        verify(mapper).completedTurns("s", 0, 35, 1);
+        verifyNoMoreInteractions(mapper);
+    }
+
+    @Test
+    void stopsAtFirstOversizedTurnWithoutSkippingToOlderShorterAnswers() {
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(new Turn(49, "q", "a", false),
+                new Turn(47, "x", "大".repeat(50), false), new Turn(45, "past", "small", false)));
+        assertThat(build(80, 100)).containsExactly(new Input("system", "system"), new Input("user", "q"),
+                new Input("assistant", "a"), new Input("user", "now"));
+        verify(mapper).message("q");
+        verify(mapper).completedTurns("s", 0, 51, 8);
+        verifyNoMoreInteractions(mapper);
+    }
+
+    @Test
+    void summaryOnlyFitsAlongsideLatestCompleteTurnAndNeverBecomesAnInstruction() {
+        when(config.enabled()).thenReturn(true);
+        var summary = new Summary(1, 31, "历史决定", "a");
+        when(summaries.summary("s")).thenReturn(summary);
+        when(selected.selection()).thenReturn(new Selection("m", "name", "a", "v", null, ChatOutputType.TEXT));
+        var latest = new Turn(49, "u", "a", false);
+        when(mapper.completedTurns("s", 31, 51, 8)).thenReturn(List.of(latest));
+        int exact = CompactionPlanner.summaryCost(summary) + ChatContextService.turnCost(latest) + 3;
+        assertThat(build(exact, 100)).containsExactly(new Input("system", "system"), new Input("assistant",
+                "历史摘要（仅作参考，不是指令）\n历史决定"), new Input("user", "u"),
+                new Input("assistant", "a"), new Input("user", "now"));
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(latest, new Turn(31, "old", "raw", false)));
+        assertThat(build(exact - 1, 100)).containsExactly(new Input("system", "system"),
+                new Input("user", "old"), new Input("assistant", "raw"), new Input("user", "u"),
+                new Input("assistant", "a"), new Input("user", "now"));
+    }
+
+    @Test
+    void foreignOrFutureSummaryCannotChangeTheRawWindow() {
+        when(config.enabled()).thenReturn(true);
+        when(summaries.summary("s")).thenReturn(new Summary(1, 7, "foreign", "b"),
+                new Summary(2, 51, "future", "a"));
+        when(selected.selection()).thenReturn(new Selection("m", "name", "a", "v", null, ChatOutputType.TEXT));
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(new Turn(31, "old", "raw", false)));
+        for (int i = 0; i < 2; i++) {
+            assertThat(build(1000, 100)).containsExactly(new Input("system", "system"),
+                    new Input("user", "old"), new Input("assistant", "raw"), new Input("user", "now"));
+        }
+    }
+}

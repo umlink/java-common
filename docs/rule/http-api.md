@@ -8,7 +8,7 @@
 
 ## 请求方法
 
-项目自定义业务接口只声明 `GET` 或 `POST`。同一资源有多个 POST 操作时，用路径区分用途，例如 `/agents/search` 和 `/agents/update`。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
+项目自定义业务接口只声明 `GET` 或 `POST`。同一资源有多个 POST 操作时，用路径区分用途，例如 `/agents/search` 和 `/agents/update`。已发布的[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT 兼容入口。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
 
 - 简单只读查询用 GET，标识或少量短参数放在路径或查询串中，GET 不使用请求体。
 - 查询条件较多、包含长列表或嵌套筛选，或编码后 URL 可能超过链路限制时，用 POST 并通过 JSON 请求体传参。此类接口仍按查询权限授权，保持业务数据只读。

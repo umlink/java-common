@@ -5,7 +5,7 @@ import { HttpError } from "../api/http";
 import { checkFiles, optionsFor } from "../state/chatInputs";
 import type { ChatFile, ChatMessage, ModelChoice } from "../types/chat";
 
-export function useChatInputs(api: ChatApi, draft: string, latest?: ChatMessage) {
+export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
   const [catalog, setModels] = useState<ModelChoice[]>([]);
   const [imageId, setImageId] = useState<string | null>(null);
   const imageMode = imageId !== null;
@@ -23,7 +23,7 @@ export function useChatInputs(api: ChatApi, draft: string, latest?: ChatMessage)
   const model = models.find(m => m.modelId === id);
   const effort = imageMode ? "" : (choice?.effort ?? latest?.reasoningEffort ?? "");
   const effortUnavailable = Boolean(effort && model && !model.reasoningEfforts.includes(effort));
-  const invalid = model ? checkFiles(model, files, draft) : null;
+  const invalid = model ? checkFiles(model, files) : null;
 
   useEffect(() => {
     const ctl = new AbortController();

@@ -20,6 +20,7 @@ export interface DisplayMessage {
   modelLabel?: string;
 }
 interface Props extends AttachmentActions {
+  replyActions?: React.ReactNode;
   canReferenceImage: boolean;
   items: DisplayMessage[];
   streamingId: string | null;
@@ -132,7 +133,7 @@ const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowe
   );
 });
 
-export function ChatMessageList({ api, onReference, canReferenceImage, items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
+export function ChatMessageList({ replyActions, api, onReference, canReferenceImage, items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement | null>(null);
   const anchor = useRef<number | null>(null);
@@ -192,6 +193,7 @@ export function ChatMessageList({ api, onReference, canReferenceImage, items, st
               <MessageRow api={api} onReference={item.attachments?.length && (item.role === ROLE.user || canReferenceImage) ? onReference : undefined} key={item.id} {...item} streaming={item.id === streamingId}
                 windowed={items.length > 40 && index < items.length - 1 && item.id !== streamingId} />
             ))}
+            {replyActions}
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton aria-label="回到最新" behavior="auto"

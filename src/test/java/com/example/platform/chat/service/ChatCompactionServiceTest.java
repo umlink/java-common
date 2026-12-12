@@ -1,0 +1,87 @@
+package com.example.platform.chat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.config.CompactionSettings;
+import com.example.platform.chat.domain.ChatCompaction.Job;
+import com.example.platform.chat.domain.ChatCompaction.Request;
+import com.example.platform.chat.domain.ChatCompaction.Summary;
+import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.TurnSize;
+import com.example.platform.chat.domain.ChatState.Usage;
+import com.example.platform.chat.mapper.ChatInputMapper;
+import com.example.platform.chat.mapper.ChatMapper;
+import com.example.platform.chat.mapper.CompactionMapper;
+import com.example.platform.chat.service.ChatCompactionTransactions.Accepted;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class ChatCompactionServiceTest {
+    private final CompactionSettings config = new CompactionSettings(true, false, 85, 40, 2048, Duration.ofSeconds(30));
+
+    @Test
+    void oldSummaryDoesNotMakeASmallIncrementWorthAnotherCall() {
+        var settings = mock(ChatSettings.class);
+        when(settings.modelUrl()).thenReturn("https://api.deepseek.com/chat/completions");
+        when(settings.model()).thenReturn("deepseek-flash");
+        when(settings.systemPrompt()).thenReturn("");
+        when(settings.contextTokens()).thenReturn(null);
+        when(settings.maxOutputTokens()).thenReturn(null);
+        when(settings.maxOutputBytes()).thenReturn(65536);
+        when(settings.maxHistoryScan()).thenReturn(100);
+        var target = new ChatModels(mock(ChatInputMapper.class), new ChatCatalog(null, null, false, null),
+                settings).currentText("default");
+        var mapper = mock(ChatMapper.class);
+        var planner = new CompactionPlanner(mapper, settings, config);
+        var old = new Summary(1, 1, "x".repeat(1200), "default");
+        var latest = new TurnSize(5, 100, false);
+        for (int size : List.of(1023, 1024)) {
+            var turn = new TurnSize(3, size - ChatContextService.turnCost(0, false), false);
+            when(mapper.turnSizes("s", 1, 5, 100, true)).thenReturn(List.of(turn));
+            var plan = planner.plan("s", old, List.of(latest, turn), target, false);
+            if (size == 1023) assertThat(plan.skip()).isEqualTo("NO_SAVINGS");
+            else assertThat(plan.through()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void oversizedSummaryStillRecordsFinalUsageWithoutPublishing() throws Exception {
+        var tx = mock(ChatCompactionTransactions.class);
+        var jobs = mock(CompactionMapper.class);
+        var redis = mock(ChatRedis.class);
+        var model = mock(ChatModel.class);
+        var call = mock(ChatModel.Call.class);
+        var planner = mock(CompactionPlanner.class);
+        var job = new Job("j", new Request("s", false, "manual", "hash"), null, 0, 1, 30000);
+        var plan = new CompactionPlanner.Plan(1, 1200, 1199, 280, null);
+        var usage = new Usage(275, 217, 492);
+        when(tx.accept(anyString(), anyString(), any(), any())).thenReturn(
+                new Accepted("j", job, null, plan, System.nanoTime() + config.timeout().toNanos()));
+        when(jobs.claim("j")).thenReturn(1);
+        when(jobs.valid("j", "owner")).thenReturn(true);
+        when(redis.mayStart()).thenReturn(true);
+        when(model.summarize(anyString(), any(), any(), any(), anyInt())).thenReturn(call);
+        when(call.next(any())).thenReturn(new ChatModel.Delta("大".repeat(400)), new ChatModel.Delta("末尾"),
+                new ChatModel.End(ChatRunStatus.COMPLETED, null, usage, null));
+        var service = new ChatCompactionService(config, tx, jobs, redis, model, planner);
+        try {
+            service.compact("owner", Instant.now().plusSeconds(60), "s", "manual", "default", "version", false);
+            verify(jobs, timeout(3000)).finish("j", "SKIPPED", "NO_SAVINGS", null, usage);
+            verify(tx, never()).publish(any(), any(), any(), anyInt(), any());
+        } finally {
+            service.shutdown();
+        }
+    }
+}

@@ -26,6 +26,43 @@ function array<T>(x: unknown, decode: Decoder<T>): T[] {
   if (!Array.isArray(x)) throw new Error("Invalid list");
   return x.map(decode);
 }
+export function compactionStatus(value: unknown) {
+  const x = object(value);
+  return {
+    jobId: string(x.jobId), status: member(x.status, ["PENDING", "RUNNING", "SKIPPED", "FAILED", "COMPLETED"] as const),
+    reason: nullable(x.reason, string), savedUnits: nullable(x.savedUnits, seq),
+  };
+}
+
+export function compactAccepted(value: unknown) {
+  const id = string(object(value).jobId);
+  if (!id) throw new Error("Missing compaction ID");
+  return id;
+}
+
+export function contextUsage(value: unknown) {
+  const x = object(value);
+  const available = seq(x.available);
+  const estimated = seq(x.estimated);
+  if (estimated > available) throw new Error("Invalid context usage");
+  return {
+    compaction: nullable(x.compaction ?? null, value => {
+      const info = object(value);
+      return { automatic: info.automatic === true, summarized: info.summarized === true,
+        canCompact: info.canCompact === true, active: nullable(info.active, compactionStatus) };
+    }),
+    available, estimated, includedTurns: seq(x.includedTurns),
+    coverage: member(x.coverage, ["COMPLETE", "CAPACITY", "TURN_TOO_LARGE", "SCAN_LIMIT"] as const),
+    lastUsage: nullable(x.lastUsage, value => {
+      const usage = object(value);
+      return {
+        promptTokens: nullable(usage.promptTokens, seq), completionTokens: nullable(usage.completionTokens, seq),
+        totalTokens: nullable(usage.totalTokens, seq),
+      };
+    }),
+  };
+}
+
 export function session(value: unknown): Session {
   const x = object(value);
   return { id: string(x.id), title: string(x.title), createdAt: string(x.createdAt), updatedAt: string(x.updatedAt) };
@@ -50,6 +87,7 @@ function message(value: unknown): ChatMessage {
   return {
     ...modelInfo(x), attachments: array(x.attachments ?? [], fileInfo),
     id: string(x.id), messageSeq: seq(x.messageSeq), role: member(x.role, Object.values(ROLE)),
+    errorCode: nullable(x.errorCode ?? null, string),
     body: string(x.body), createdAt: string(x.createdAt), runId: nullable(x.runId, string),
     status: nullable(x.status, s => member(s, Object.values(RUN))), snapshotSeq: nullable(x.snapshotSeq, seq),
   };
@@ -68,6 +106,7 @@ export function accepted(value: unknown): AcceptedRun {
 export function snapshot(value: unknown): RunSnapshot {
   const x = object(value);
   return {
+    totalTokens: x.usage == null ? null : nullable(object(x.usage).totalTokens ?? null, seq),
     ...modelInfo(x), ...active(value), attachments: array(x.attachments ?? [], fileInfo),
     deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
     text: string(x.text), snapshotSeq: seq(x.snapshotSeq), errorCode: nullable(x.errorCode, string),
@@ -82,15 +121,10 @@ export function fileInfo(value: unknown) {
 export function choices(value: unknown) {
   return array(value, item => {
     const x = object(item);
-    const budget = x.inputBudget == null ? null : object(x.inputBudget);
     const types = x.fileTypes == null ? null : object(x.fileTypes);
     return {
       fileTypes: types ? {
         images: array(types.images, string), text: array(types.text, string), documents: array(types.documents, string),
-      } : undefined,
-      inputBudget: budget ? {
-        available: seq(budget.available), imageCost: seq(budget.imageCost),
-        textFileOverhead: seq(budget.textFileOverhead), defaultPromptBytes: seq(budget.defaultPromptBytes),
       } : undefined,
       outputType: member(x.outputType ?? OUTPUT.text, Object.values(OUTPUT)),
       modelId: string(x.modelId), modelVersion: string(x.modelVersion), displayName: string(x.displayName),
@@ -100,11 +134,15 @@ export function choices(value: unknown) {
   });
 }
 
+declare const __LOCAL_FILES__: boolean;
+
 export function access(value: unknown) {
   const x = object(value);
   const url = new URL(string(x.url));
   if (url.protocol !== "https:") throw new Error("Invalid file origin");
-  return { url: url.href, expiresAt: Date.parse(string(x.expiresAt)) };
+  const local = typeof __LOCAL_FILES__ !== "undefined" && __LOCAL_FILES__ && url.origin === "https://localhost:9443"
+    && url.pathname.startsWith("/chat-files/chat/");
+  return { url: local ? url.pathname + url.search : url.href, expiresAt: Date.parse(string(x.expiresAt)) };
 }
 
 function modelInfo(x: Record<string, unknown>) {

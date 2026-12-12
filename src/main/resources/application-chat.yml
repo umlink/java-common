@@ -25,10 +25,8 @@ chat:
   per-owner-runs: 2
   per-owner-streams: 5
   requests-per-minute: 10
-  max-input-bytes: 8192
-  context-tokens: 16384
-  max-output-tokens: 2048
-  max-output-bytes: 65536
+  max-input-bytes: 65536
+  max-output-bytes: 262144
   max-history-scan: 100
   recovery-readers: 4
   generation-timeout: 120s

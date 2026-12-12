@@ -5,24 +5,24 @@ import { HttpError } from "../api/http";
 import { followChatRun } from "../state/followChatRun";
 import { initialRun, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun, History, ModelChoice, RetryOptions, Session, SendOptions } from "../types/chat";
+import type { ActiveRun, AcceptedRun, ChatFile, History, ModelChoice, RetryOptions, Session, SendOptions } from "../types/chat";
 
 type Operation =
-  | { kind: "send"; key: string; text: string; options?: SendOptions }
-  | { kind: "regenerate"; key: string; runId: string; options?: RetryOptions };
-interface Provisional { value: AcceptedRun; text: string | null }
+  | { kind: "send"; key: string; text: string; files: ChatFile[]; options?: SendOptions }
+  | { kind: "regenerate"; key: string; runId: string; continuation?: boolean; options?: RetryOptions };
+interface Provisional { value: AcceptedRun; text: string | null; files?: ChatFile[]; replaces?: string }
 
 function actionMessage(error: unknown) {
   if (!(error instanceof HttpError)) return "操作结果未确认，请使用原请求重试";
   switch (error.code) {
-    case "MODEL_CHANGED": return "模型或档位已变更，请刷新后重选";
+    case CHAT_ERROR.modelChanged: return "模型或档位已变更，请刷新后重选";
     case "PROVIDER_BLOCKED": return "当前策略禁止跨服务商发送，请另开会话";
     case "ATTACHMENT_UNAVAILABLE": return "附件不可用，请重新上传并发送新消息";
     case "UNSUPPORTED_FILE": return "附件格式、大小或模型能力不匹配";
     case "CONTEXT_LIMIT": return "超出模型输入上限，请缩短问题、精简文件或减少图片";
     case CHAT_ERROR.busy: return "该会话已有生成任务";
     case CHAT_ERROR.conflict: return "请求内容发生冲突";
-    case CHAT_ERROR.retryNotAllowed: return "当前回复不能重新生成";
+    case CHAT_ERROR.retryNotAllowed: return "当前回复已不能重试";
     case CHAT_ERROR.throttled: return "操作太频繁，请稍后再试";
     default: return error.status === 408 || error.status >= 500 ? "服务暂不可用，操作结果未确认" : "当前操作未成功";
   }
@@ -44,19 +44,20 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   const following = useRef<Promise<void>>(Promise.resolve());
   const working = useRef(false);
   const canceling = useRef(false);
-  const previousTail = useRef<number | undefined>(undefined);
+  const previousTail = useRef<History["messages"][number] | undefined>(undefined);
   const [terminal, setTerminal] = useState<ReadonlyMap<string, RunState>>(new Map());
 
   useLayoutEffect(() => {
     if (!history) return;
     const { messages } = history;
-    const jumped = previousTail.current !== undefined && messages.length > 0
-      && messages[0].messageSeq > previousTail.current + 1;
-    previousTail.current = messages.at(-1)?.messageSeq;
+    const tail = previousTail.current;
+    const jumped = tail && messages.length > 0 && messages[0].messageSeq > tail.messageSeq + 1;
+    previousTail.current = messages.at(-1);
     const loaded = new Map(messages.map(message => [message.id, message]));
     // A disconnected page owns a fresh cursor. Older replies must return through pagination.
     const current = live.current;
-    if (jumped && current && !loaded.has(current.assistantMessageId) && history.activeRun?.runId !== current.runId) {
+    if (current && (jumped || tail?.runId === current.runId) && !loaded.has(current.assistantMessageId)
+        && history.activeRun?.runId !== current.runId) {
       connection.current?.abort();
       live.current = null;
       setRun(null);
@@ -155,7 +156,9 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     try {
       let value: AcceptedRun;
       if (op.kind === "regenerate") {
-        value = await api.regenerate(op.runId, op.key, ctl.signal, op.options);
+        value = op.continuation
+          ? await api.continueReply(op.runId, op.key, ctl.signal, op.options?.allowProviderChange)
+          : await api.regenerate(op.runId, op.key, ctl.signal, op.options);
       } else if (sessionId) {
         value = await api.send(sessionId, op.text, op.key, ctl.signal, op.options);
       } else {
@@ -166,10 +169,12 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       }
       if (ctl.signal.aborted) return false;
       setPending(null);
-      setInserts(items => [...items.filter(item => item.value.runId !== value.runId),
-        { value, text: op.kind === "send" ? op.text : null }]);
+      const replaces = op.kind === "regenerate" && op.continuation ? op.runId : undefined;
+      setInserts(items => [...items.filter(item => item.value.runId !== value.runId && item.value.runId !== replaces),
+        { value, text: op.kind === "send" ? op.text : null, files: op.kind === "send" ? op.files : undefined, replaces }]);
       // The accepted status can already be terminal on an idempotent replay; fetch its authoritative body.
       const next = initialRun({ ...value, status: RUN.pending });
+      if (replaces) next.text = history?.messages.findLast(m => m.runId === replaces)?.body ?? "";
       consumed.current.add(value.runId);
       live.current = next;
       setRun(next);
@@ -214,10 +219,11 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     }
   }
 
-  const send = (text: string, options?: SendOptions) => execute(pending?.kind === "send"
-    ? pending : { kind: "send", text, options, key: crypto.randomUUID() });
-  const regenerate = (runId: string, options?: RetryOptions) => execute(pending?.kind === "regenerate"
-    ? pending : { kind: "regenerate", runId, options, key: crypto.randomUUID() });
+  const send = (text: string, files: ChatFile[], options?: SendOptions) => execute(pending?.kind === "send"
+    ? pending : { kind: "send", text, files, options, key: crypto.randomUUID() });
+  const regenerate = (runId: string, options?: RetryOptions, continuation = false) =>
+    execute(pending?.kind === "regenerate" ? pending
+      : { kind: "regenerate", runId, options, continuation, key: crypto.randomUUID() });
 
   async function stop() {
     const ctl = scope.current;

@@ -66,6 +66,14 @@ chat:
   # model-text-files: false
   # 开启 DeepSeek Files 还需 model-text-files。发送时上传原件，PDF、Word、PPT 按页计费。
   # model-deepseek-files: false
+  # 上下文压缩会单独调用所选文字模型，可能计费。两个开关均默认关闭。
+  # compaction:
+  #   enabled: false
+  #   automatic: false
+  #   trigger-percent: 85
+  #   target-percent: 40
+  #   max-summary-tokens: 2048
+  #   timeout: 30s
   # 可选。启用步骤及模型登记见 docs/chat-enhancements-implementation.md。
   # catalog:
   #   default-provider: provider-a
@@ -78,6 +86,8 @@ chat:
   #       provider: provider-a
   #       images: true
   #       image-budget: 4096  # 示例，按实际单图 token 上限调整
+  #       context-tokens: 32768  # 可省略。覆盖后端内置的上下文窗口
+  #       max-output-tokens: 4096  # 可省略。两级均未设置时使用服务商默认输出上限
   #       text-files: true
   #       deepseek-files: false  # 仅对支持 DeepSeek Files 的目标启用
   #       efforts: [low, high]

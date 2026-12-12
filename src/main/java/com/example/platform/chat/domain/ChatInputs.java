@@ -9,7 +9,13 @@ public final class ChatInputs {
     private ChatInputs() {}
 
     public record Options(String modelId, String modelVersion, String reasoningEffort,
-                          List<String> attachmentIds, boolean allowProviderChange, ChatOutputType outputType) {
+                          List<String> attachmentIds, boolean allowProviderChange, ChatOutputType outputType,
+                          boolean continuation) {
+        public Options(String modelId, String modelVersion, String effort, List<String> ids, boolean allowChange,
+                       ChatOutputType outputType) {
+            this(modelId, modelVersion, effort, ids, allowChange, outputType, false);
+        }
+
         public Options(String modelId, String modelVersion, String effort, List<String> ids, boolean allowChange) {
             this(modelId, modelVersion, effort, ids, allowChange, ChatOutputType.TEXT);
         }
@@ -31,6 +37,7 @@ public final class ChatInputs {
 
         public String digest(String session, String text, String retry) {
             String operation = retry == null ? "send" : "regenerate";
+            if (continuation) operation = "continue";
             if (outputType == ChatOutputType.IMAGE) operation = "image-" + operation;
             String payload = retry == null ? text : retry;
             if (modelId == null && attachmentIds.isEmpty() && !allowProviderChange) {

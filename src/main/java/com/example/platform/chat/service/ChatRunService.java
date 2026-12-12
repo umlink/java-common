@@ -9,6 +9,7 @@ import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.SessionItem;
+import com.example.platform.chat.domain.ChatState.StreamState;
 import com.example.platform.chat.domain.ChatState.View;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -68,7 +69,7 @@ public class ChatRunService {
         return submit(owner, expires, tx.sessionOf(oldRun, owner), key, null, oldRun, null, options);
     }
 
-    private static void validateKey(String key) {
+    static void validateKey(String key) {
         if (key == null || !REQUEST_KEY.matcher(key).matches()) {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
@@ -180,6 +181,10 @@ public class ChatRunService {
         if (prior == null || !candidate.equals(prior.runId())) redis.releaseRun(owner, candidate, true);
         if (prior == null) throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
         return prior;
+    }
+
+    public StreamState streamState(String owner, String id, long waitMillis) {
+        return readers.read(() -> tx.streamState(id, owner), waitMillis);
     }
 
     public View view(String owner, String id) {

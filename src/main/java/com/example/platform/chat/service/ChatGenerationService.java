@@ -10,11 +10,14 @@ import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Lease;
 import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.domain.ChatState.Usage;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
@@ -32,17 +36,17 @@ import org.springframework.transaction.TransactionException;
 @Profile(ChatSettings.PROFILE)
 public class ChatGenerationService {
     private static final Logger LOG = LoggerFactory.getLogger(ChatGenerationService.class);
-    private static final Duration POLL = Duration.ofMillis(ChatSettings.BATCH_MILLIS);
     private static final long SAFE_MARGIN = Duration.ofMillis(250).toNanos();
     private final ChatRunTransactions tx;
     private final ChatContextService context;
     private final ChatRedis redis;
     private final ChatModels models;
     private final ChatModel model;
-    private final OpenAiImageModel images;
-    private final DeepSeekFiles documents;
-    private final ChatFiles files;
-    private final ChatSettings settings;
+    private final ChatCompactionService compaction;
+    private final ChatImageGeneration images;
+    private final ChatTextOutput text;
+    private final MeterRegistry metrics;
+    private final ContextPropagatingTaskDecorator traces = new ContextPropagatingTaskDecorator();
     private final ThreadPoolExecutor generators;
     private final ThreadPoolExecutor renewals;
     private final ScheduledExecutorService maintenance = Executors.newScheduledThreadPool(
@@ -52,16 +56,17 @@ public class ChatGenerationService {
 
     public ChatGenerationService(ChatRunTransactions tx, ChatContextService context, ChatRedis redis,
                                  ChatModel model, ChatSettings settings, ChatModels models,
-                                 OpenAiImageModel images, ChatFiles files, DeepSeekFiles documents) {
+                                 ChatImageGeneration images, ChatTextOutput text, MeterRegistry metrics,
+                                 ChatCompactionService compaction) {
+        this.compaction = compaction;
+        this.metrics = metrics;
         this.images = images;
-        this.documents = documents;
-        this.files = files;
+        this.text = text;
         this.models = models;
         this.tx = tx;
         this.context = context;
         this.redis = redis;
         this.model = model;
-        this.settings = settings;
         generators = pool(settings.generationSlots(), settings.pendingSlots(), "chat-generate-");
         renewals = pool(Math.min(4, settings.generationSlots()), settings.generationSlots(), "chat-renew-");
     }
@@ -82,10 +87,15 @@ public class ChatGenerationService {
     }
 
     public void enqueue(String runId, String owner, Instant tokenExpiry, Runnable release) {
-        generators.execute(() -> {
-            try { generate(runId, owner, tokenExpiry); }
-            finally { release.run(); }
-        });
+        long queued = System.nanoTime();
+        generators.execute(traces.decorate(() -> {
+            try {
+                metrics.timer("chat.queue.wait").record(System.nanoTime() - queued, TimeUnit.NANOSECONDS);
+                generate(runId, owner, tokenExpiry);
+            } finally {
+                release.run();
+            }
+        }));
     }
 
     public void stopLocal(String id) {
@@ -96,9 +106,14 @@ public class ChatGenerationService {
     }
 
     void notifyTerminal(Finalized result) {
-        if (result == null || !result.changed() || result.deliveryMode() != ChatDeliveryMode.STREAM) {
-            return;
+        if (result == null || !result.changed()) return;
+        // A queued task can no longer be claimed. Rejection releases directly in the submitter.
+        if (result.queuedOwner() != null && !ChatError.EXECUTOR_REJECTED.code().equals(result.errorCode())) {
+            redis.releaseRun(result.queuedOwner(), result.runId(), false);
         }
+        metrics.counter("chat.run.terminal", "status", result.status().code(),
+                "reason", result.errorCode() == null ? "none" : result.errorCode()).increment();
+        if (result.deliveryMode() != ChatDeliveryMode.STREAM) return;
         try {
             redis.terminal(result);
         } catch (DataAccessException | ChatFailure ex) {
@@ -108,8 +123,9 @@ public class ChatGenerationService {
 
     private void generate(String id, String owner, Instant expiry) {
         Live live = new Live();
+        Runnable afterAnswer = null;
+        long began = System.nanoTime();
         try {
-            long began = System.nanoTime();
             Lease lease = tx.claim(id, instance);
             if (lease == null) {
                 return;
@@ -127,17 +143,24 @@ public class ChatGenerationService {
             if (run.outputType() == ChatOutputType.IMAGE) {
                 String prompt = tx.prompt(run.userMessageId());
                 beforeSend.run();
-                generateImage(id, owner, selected, prompt, deadline, live);
+                var result = images.generate(id, owner, selected, prompt, deadline, live::check);
+                finish(id, result.status(), result.error(), null, null, result.requestId(), result.imageId());
                 return;
             }
-            try (var uploads = documents.new Batch(selected.target(), deadline, beforeSend, live::check)) {
-                var input = context.build(run, owner, selected, live::check, uploads);
-                beforeSend.run();
-                try (ChatModel.Call call = model.open(id, input, selected)) {
-                    consume(new Output(id, live), call);
+            String prefix = run.continuedFrom() == null ? "" : tx.prompt(run.assistantMessageId());
+            var input = context.build(run, owner, selected, prefix);
+            try (ChatModel.Call call = model.open(id, input, selected, deadline, beforeSend, live::check)) {
+                var output = text.read(id, instance, prefix, call, began, live::check);
+                var end = output.end();
+                var result = finish(id, end.status(), end.error(), output.snapshot(), end.usage(), end.providerId());
+                if (result != null && result.changed() && result.status() == ChatRunStatus.COMPLETED
+                        && output.generatedBytes() >= input.checkAfterBytes()) {
+                    var selection = selected.selection();
+                    afterAnswer = () -> compaction.afterAnswer(owner, expiry, run.sessionId(), id,
+                            selection.modelId(), selection.modelVersion());
                 }
             }
-        } catch (Stopped ignored) {
+        } catch (CancellationException ignored) {
             // Ownership was lost or the task has already reached a committed terminal state.
         } catch (ChatFailure ex) {
             if (active.containsKey(id)) {
@@ -155,9 +178,12 @@ public class ChatGenerationService {
                 finish(id, ChatRunStatus.INTERRUPTED, ChatError.UNKNOWN_FINISH, null, null, null);
             }
         } finally {
-            active.remove(id);
+            if (active.remove(id) != null) {
+                metrics.timer("chat.generation").record(System.nanoTime() - began, TimeUnit.NANOSECONDS);
+            }
             redis.releaseRun(owner, id, false);
         }
+        if (afterAnswer != null) afterAnswer.run();
     }
 
     private void checkProviderCall(String id, Instant expiry, Live live, ChatModels.Resolved selected) {
@@ -168,29 +194,6 @@ public class ChatGenerationService {
         if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
             throw new ChatFailure(ChatError.GENERATION_PAUSED);
         }
-    }
-
-    private void generateImage(String id, String owner, ChatModels.Resolved selected, String prompt,
-                               long deadline, Live live) throws InterruptedException {
-        var result = images.generate(id, selected.target(), prompt, deadline, live::check);
-        live.check();
-        if (result.error() != null) {
-            boolean failed = result.error() == ChatError.MODEL_ERROR || result.error() == ChatError.MODEL_REFUSED;
-            finish(id, failed ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
-                    result.error(), null, null, result.requestId());
-            return;
-        }
-        String imageId;
-        try {
-            imageId = files.stageGenerated(owner, result.bytes(), live::check);
-        } catch (ChatFailure failure) {
-            boolean invalid = failure.error() == ChatError.UNSUPPORTED_FILE;
-            finish(id, invalid ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
-                    invalid ? ChatError.MODEL_ERROR : failure.error(), null, null, result.requestId());
-            return;
-        }
-        live.check();
-        finish(id, ChatRunStatus.COMPLETED, null, null, null, result.requestId(), imageId);
     }
 
     private boolean eligible(String id, Instant expiry) {
@@ -206,61 +209,30 @@ public class ChatGenerationService {
         }
     }
 
-    private void consume(Output output, ChatModel.Call call) throws InterruptedException {
-        long lastEvent = System.nanoTime();
-        while (valid(output.live)) {
-            ChatModel.Event event = call.next(POLL);
-            output.live.check();
-            if (event == ChatModel.Activity.REASONING) {
-                lastEvent = System.nanoTime();
-            } else if (event instanceof ChatModel.Delta delta) {
-                lastEvent = System.nanoTime();
-                if (!output.append(delta.text())) {
-                    output.flush();
-                    finish(output.id, ChatRunStatus.INTERRUPTED, ChatError.OUTPUT_LIMIT, output.snapshot(), null, null);
-                    return;
-                }
-            } else if (event instanceof ChatModel.End end) {
-                boolean preserve = end.status() == ChatRunStatus.COMPLETED || end.error() == ChatError.OUTPUT_LIMIT;
-                if (preserve) {
-                    output.flush();
-                }
-                Snapshot snapshot = preserve ? output.snapshot() : null;
-                if (end.status() == ChatRunStatus.COMPLETED && snapshot.text().isBlank()) {
-                    finish(output.id, ChatRunStatus.FAILED, ChatError.MODEL_ERROR, null, end.usage(), end.providerId());
-                } else {
-                    finish(output.id, end.status(), end.error(), snapshot, end.usage(), end.providerId());
-                }
-                return;
-            }
-            long now = System.nanoTime();
-            output.periodic(now);
-            if (now - lastEvent >= settings.modelIdle().toNanos()) {
-                finish(output.id, ChatRunStatus.INTERRUPTED, ChatError.MODEL_TIMEOUT, null, null, null);
-                return;
-            }
-        }
+    private Finalized finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
+                        Usage usage, String providerId) {
+        return finish(id, status, error, snapshot, usage, providerId, null);
     }
 
-    private void finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
-                        Integer usage, String providerId) {
-        finish(id, status, error, snapshot, usage, providerId, null);
-    }
-
-    private void finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
-                        Integer usage, String providerId, String imageId) {
+    private Finalized finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
+                        Usage usage, String providerId, String imageId) {
         try {
-            notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId));
+            var result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
+            notifyTerminal(result);
+            return result;
         } catch (DataAccessException | TransactionException ex) {
             // Resolve ambiguous commits from a fresh primary read; never switch a committed terminal to FAILED.
             try {
                 var view = tx.view(id, null);
                 if (!view.status().terminal()) {
-                    notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId));
+                    var result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
+                    notifyTerminal(result);
+                    return result;
                 }
             } catch (DataAccessException | TransactionException retry) {
                 LOG.warn("chat_terminal_unconfirmed runId={}", id);
             }
+            return null;
         }
     }
 
@@ -330,7 +302,7 @@ public class ChatGenerationService {
 
         void check() {
             if (!valid(this)) {
-                throw new Stopped();
+                throw new CancellationException();
             }
         }
 
@@ -339,117 +311,4 @@ public class ChatGenerationService {
             nextRenew = sent + Duration.ofSeconds(ChatSettings.RENEW_SECONDS).toNanos();
         }
     }
-
-    private final class Output {
-        private final String id;
-        private final Live live;
-        private final StringBuilder body = new StringBuilder();
-        private final StringBuilder pending = new StringBuilder();
-        private long seq;
-        private long savedSeq;
-        private long lastFlush = System.nanoTime();
-        private long lastSave = lastFlush;
-        private int bytes;
-        private int pendingBytes;
-        private ChatDeliveryMode mode = ChatDeliveryMode.STREAM;
-
-        Output(String id, Live live) {
-            this.id = id;
-            this.live = live;
-        }
-
-        boolean append(String text) {
-            for (int i = 0; i < text.length(); ) {
-                int point = text.codePointAt(i);
-                int size = width(point);
-                if (bytes + size > settings.maxOutputBytes()) {
-                    return false;
-                }
-                if (pendingBytes + size > ChatSettings.BATCH_BYTES) {
-                    flush();
-                }
-                pending.appendCodePoint(point);
-                pendingBytes += size;
-                bytes += size;
-                i += Character.charCount(point);
-            }
-            if (seq == 0 || pendingBytes >= ChatSettings.BATCH_BYTES) {
-                flush();
-            }
-            return true;
-        }
-
-        void periodic(long now) {
-            if (!pending.isEmpty() && now - lastFlush >= POLL.toNanos()) {
-                flush();
-            }
-            if (seq != savedSeq && now - lastSave >= Duration.ofMillis(ChatSettings.SNAPSHOT_MILLIS).toNanos()) {
-                save(mode);
-            }
-        }
-
-        void flush() {
-            if (pending.isEmpty()) {
-                return;
-            }
-            live.check();
-            String batch = pending.toString();
-            pending.setLength(0);
-            pendingBytes = 0;
-            body.append(batch);
-            seq++;
-            lastFlush = System.nanoTime();
-            if (mode == ChatDeliveryMode.STREAM) {
-                try {
-                    redis.delta(id, seq, batch);
-                } catch (DataAccessException | ChatFailure ex) {
-                    save(ChatDeliveryMode.SNAPSHOT_ONLY);
-                    mode = ChatDeliveryMode.SNAPSHOT_ONLY;
-                    LOG.warn("chat_delivery_snapshot_only runId={} deltaSeq={}", id, seq);
-                }
-            }
-        }
-
-        Snapshot snapshot() {
-            return new Snapshot(seq, body.toString());
-        }
-
-        private void save(ChatDeliveryMode target) {
-            live.check();
-            Snapshot version = snapshot();
-            try {
-                if (!tx.snapshot(id, instance, version, target)) {
-                    throw new Stopped();
-                }
-            } catch (DataAccessException | TransactionException ex) {
-                var current = tx.view(id, null);
-                if (current.status().terminal()) {
-                    throw new Stopped();
-                }
-                if (current.snapshotSeq() == version.seq() && !current.text().equals(version.text())) {
-                    throw new IllegalStateException("Snapshot reconciliation did not match the saved text");
-                }
-                if (current.snapshotSeq() < version.seq() || current.deliveryMode() != target) {
-                    live.check();
-                    if (!tx.snapshot(id, instance, version, target)) {
-                        throw new Stopped();
-                    }
-                }
-            }
-            savedSeq = version.seq();
-            lastSave = System.nanoTime();
-        }
-    }
-
-    private static int width(int point) {
-        if (point <= 0x7f) {
-            return 1;
-        }
-        if (point <= 0x7ff) {
-            return 2;
-        }
-        return point <= 0xffff ? 3 : 4;
-    }
-
-    private static final class Stopped extends RuntimeException {}
 }

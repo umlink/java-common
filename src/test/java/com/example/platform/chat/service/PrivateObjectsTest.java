@@ -2,7 +2,9 @@ package com.example.platform.chat.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,6 +66,27 @@ class PrivateObjectsTest {
                     .isInstanceOf(ChatFailure.class).hasMessage("NOT_FOUND");
         } finally {
             objects.close();
+        }
+    }
+
+    @Test
+    void failedDeleteDoesNotBlockTheRestOfTheExpiredBatch() {
+        var mapper = mock(ChatInputMapper.class);
+        var objects = mock(PrivateObjects.class);
+        var first = image(LocalDateTime.now(ZoneOffset.UTC));
+        var next = new Stored("next", "owner", null, "other", "test.txt", "text/plain", 10, "READY", first.expiresAt());
+        when(mapper.expired()).thenReturn(List.of(first, next));
+        when(mapper.markDeleting("id")).thenReturn(1);
+        when(mapper.markDeleting("next")).thenReturn(1);
+        doThrow(new IllegalStateException("test")).when(objects).delete(first);
+        var files = new ChatFiles(mapper, null, objects, null, null);
+        try {
+            files.cleanup();
+            verify(mapper, never()).removed("id");
+            verify(objects).delete(next);
+            verify(mapper).removed("next");
+        } finally {
+            files.close();
         }
     }
 

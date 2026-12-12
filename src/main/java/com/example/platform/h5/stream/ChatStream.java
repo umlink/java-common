@@ -5,7 +5,7 @@ import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
-import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.domain.ChatState.StreamState;
 import com.example.platform.chat.service.ChatRedis;
 import com.example.platform.chat.service.ChatRunService;
 import jakarta.annotation.PreDestroy;
@@ -57,7 +57,7 @@ public class ChatStream {
     /** Null means 204; a confirmed terminal always wins over the delivery mode. */
     public SseEmitter subscribe(String owner, String run, Instant expiry, String lastEventId, BooleanSupplier responseCommitted) {
         long seq = cursor(lastEventId);
-        View status = runs.view(owner, run);
+        StreamState status = runs.streamState(owner, run, 0);
         if (status.status().terminal()) {
             var answer = new SseEmitter(3000L);
             try {
@@ -112,7 +112,7 @@ public class ChatStream {
         }
     }
 
-    static SseEmitter.SseEventBuilder terminal(View view) {
+    static SseEmitter.SseEventBuilder terminal(StreamState view) {
         return SseEmitter.event().name(TERMINAL)
                 .data(new Terminal(view.runId(), view.status().code(), view.errorCode()), JSON);
     }
@@ -189,6 +189,8 @@ public class ChatStream {
                         lastHeartbeat = now;
                     }
                 }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
             } catch (RuntimeException ex) {
                 LOG.info("chat_stream_read_closed runId={} error={}", run, ex.getClass().getSimpleName());
             } finally {
@@ -197,8 +199,8 @@ public class ChatStream {
             }
         }
 
-        boolean settled() {
-            View state = runs.view(owner, run);
+        boolean settled() throws InterruptedException {
+            StreamState state = runs.streamState(owner, run, ChatSettings.BLOCK_READ_MILLIS);
             if (state.status().terminal()) {
                 offer(new Frame(terminal(state), 256));
                 return true;
@@ -232,15 +234,19 @@ public class ChatStream {
             return !aborted && System.nanoTime() < deadline;
         }
 
-        synchronized boolean offer(Frame frame) {
-            if (!live()) {
-                return false;
+        synchronized boolean offer(Frame frame) throws InterruptedException {
+            // Redis replays a burst faster than MVC can flush it. Only this subscription waits.
+            long until = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ChatSettings.BLOCK_READ_MILLIS));
+            while (live() && (queue.size() >= ChatSettings.BUFFER_FRAMES || queuedBytes + frame.bytes() > ChatSettings.BUFFER_BYTES)) {
+                long remaining = until - System.nanoTime();
+                if (remaining <= 0) {
+                    LOG.info("chat_stream_backpressure runId={}", run);
+                    abort();
+                    return false;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
-            if (queue.size() >= ChatSettings.BUFFER_FRAMES || queuedBytes + frame.bytes() > ChatSettings.BUFFER_BYTES) {
-                LOG.info("chat_stream_backpressure runId={}", run);
-                abort();
-                return false;
-            }
+            if (!live()) return false;
             queue.addLast(frame);
             queuedBytes += frame.bytes();
             notifyAll();
@@ -256,6 +262,7 @@ public class ChatStream {
             }
             var frame = queue.removeFirst();
             queuedBytes -= frame.bytes();
+            notifyAll();
             return frame;
         }
 

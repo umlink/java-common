@@ -3,11 +3,17 @@ package com.example.platform.chat.service;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Input;
+import com.example.platform.chat.domain.ChatState.Usage;
 import java.time.Duration;
 import java.util.List;
 
 public interface ChatModel {
-    Call open(String runId, List<Input> input, ChatModels.Resolved resolved);
+    /** Deadline uses System.nanoTime(). Closing the call also releases temporary provider files. */
+    Call open(String runId, ChatContextService.Context input, ChatModels.Resolved resolved, long deadline,
+              Runnable beforeSend, Runnable checkActive) throws InterruptedException;
+
+    /** Historical text only. Never prepare or upload original attachments for a summary. */
+    Call summarize(String jobId, List<Input> messages, ChatModels.Resolved model, Duration timeout, int maxTokens);
 
     interface Call extends AutoCloseable {
         Event next(Duration wait) throws InterruptedException;
@@ -22,5 +28,5 @@ public interface ChatModel {
 
     record Delta(String text) implements Event {}
 
-    record End(ChatRunStatus status, ChatError error, Integer usage, String providerId) implements Event {}
+    record End(ChatRunStatus status, ChatError error, Usage usage, String providerId) implements Event {}
 }

@@ -35,14 +35,39 @@ public class ChatSessionService {
     @Transactional(timeout = 3)
     public SessionItem create(String owner, String title) {
         String value = title == null ? "" : title;
-        if (value.codePointCount(0, value.length()) > ChatSettings.MAX_TITLE_CODE_POINTS
-                || value.codePoints().anyMatch(Character::isISOControl)) {
-            throw new ChatFailure(ChatError.INVALID_INPUT);
-        }
+        validateTitle(value);
         String id = ChatIdentity.id();
         mapper.insertSession(id, owner, value);
         var session = mapper.session(id, owner);
         return new SessionItem(id, value, session.createdAt(), session.updatedAt());
+    }
+
+    private static void validateTitle(String value) {
+        if (value.codePointCount(0, value.length()) > ChatSettings.MAX_TITLE_CODE_POINTS
+                || value.codePoints().anyMatch(Character::isISOControl)) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+    }
+
+    @Transactional(timeout = 3)
+    public SessionItem rename(String owner, String id, String title) {
+        if (title == null || title.isBlank()) throw new ChatFailure(ChatError.INVALID_INPUT);
+        validateTitle(title);
+        var session = mapper.lockSession(id, owner);
+        if (session == null) throw new ChatFailure(ChatError.NOT_FOUND);
+        mapper.renameSession(id, title.strip());
+        return new SessionItem(id, title.strip(), session.createdAt(), session.updatedAt());
+    }
+
+    @Transactional(timeout = 3)
+    public void hide(String owner, String id) {
+        var session = mapper.lockSession(id, owner);
+        if (session == null) {
+            if (mapper.isDeleted(id, owner)) return;
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        if (session.activeRunId() != null) throw new ChatFailure(ChatError.SESSION_BUSY);
+        mapper.hideSession(id);
     }
 
     public SessionPage list(String owner, LocalDateTime before, String id, int limit) {

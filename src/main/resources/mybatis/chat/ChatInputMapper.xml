@@ -39,6 +39,8 @@
     <select id="available" resultType="com.example.platform.chat.domain.ChatInputs$Stored">
         SELECT <include refid="fileColumns"/> FROM chat_attachment WHERE id=#{id} AND owner_id=#{owner}
             AND state='READY' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3))
+            AND (session_id IS NULL OR EXISTS (SELECT 1 FROM chat_session s
+                 WHERE s.id=chat_attachment.session_id AND s.owner_id=#{owner} AND s.deleted_at IS NULL))
     </select>
     <select id="historyFiles" resultType="com.example.platform.chat.domain.ChatInputs$Stored">
         SELECT <include refid="fileColumns"/> FROM chat_attachment WHERE session_id=#{session} AND state='READY'

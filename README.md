@@ -18,8 +18,9 @@ flowchart TB
         agent["Agent 管理 · 幂等创建"]
         users["账号管理 · 开通 H5 用户"]
         auth["内置认证 · 登录、恢复会话、退出"]
-        chat["对话 API · 会话列表与历史、首发、续聊、取消、重新生成"]
+        chat["对话 API · 会话管理、消息与任务、上下文用量"]
         worker["生成任务 · 组装上下文、调用模型、保存快照与终态"]
+        compact["可选摘要 · 规划历史区间、压缩、发布"]
         stream["SSE 订阅 · 增量续读、终态通知"]
     end
 
@@ -30,6 +31,8 @@ flowchart TB
     h5 --> chat
     client --> chat
     chat -->|受理后调度| worker
+    chat -->|手动确认| compact
+    worker -.->|可选自动触发| compact
     h5 --> stream
     client --> stream
 
@@ -45,6 +48,9 @@ flowchart TB
     worker --> db
     worker -->|写入增量与终态事件| redis
     worker --> model
+    compact --> db
+    compact -->|检查接纳与额度| redis
+    compact --> model
     stream -->|回放事件| redis
     stream -->|核对归属与终态| db
 ```
@@ -216,7 +222,7 @@ Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `myba
 
 ## 文本对话 API
 
-在 `config/application.yml` 启用 `chat`，填写 MySQL、Redis、用户端 JWT issuer 和 audience。外部认证填写 JWKS 地址；仓库内置登录时同时启用 `h5-auth`，见 [H5 用户与登录](docs/h5-user-auth.md)。每个部署设定自己的 `CHAT_REDIS_NAMESPACE`。外部模型配置为完整的 Chat Completions 流式 URL（`CHAT_MODEL_URL`）、模型名（`CHAT_MODEL`）和凭证（`CHAT_MODEL_API_KEY`）。同一应用部署多个副本；无需粘性会话。
+在 `config/application.yml` 启用 `chat`，填写 MySQL、Redis、用户端 JWT issuer 和 audience。外部认证填写 JWKS 地址；仓库内置登录时同时启用 `h5-auth`，见 [H5 用户与登录](docs/h5-user-auth.md)。共用一套聊天表的所有副本使用同一个 Redis 实例和 `CHAT_REDIS_NAMESPACE`。外部模型配置为完整的 Chat Completions 流式 URL（`CHAT_MODEL_URL`）、模型名（`CHAT_MODEL`）和凭证（`CHAT_MODEL_API_KEY`）。同一应用部署多个副本；无需粘性会话。
 
 默认不允许新生成，直到在配置的 Redis 中将 `<namespace>:chat:v13:admission` 设为 `OPEN`。设置为 `PAUSED` 可停收和停止新认领前的模型调用。开放前应确认供应商或网关硬额度、主库归属和 Redis 状态。Redis 键不可确认时默认拒绝新生成；有资格的在途任务可以降级。数据库和 Redis 不要配置成生产资源来运行故障验收。
 
@@ -227,20 +233,41 @@ Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `myba
 | `POST /sessions` | 可选 `title`，返回 201。 |
 | `POST /sessions/start` | H5 首发 `text` 和 `clientRequestId`。受理时原子创建会话与首轮任务并返回会话，首次 202，同键同参 200，同键异参 409。标题最多取首条消息的前 12 个显示字符，受 120 个 Unicode 码点的存储上限约束，截断时追加 `...`。 |
 | `GET /sessions` | `size`、`beforeUpdatedAt`、`beforeId`，不带正文。 |
+| `POST /sessions/{id}/rename` | 仅本人可改，`title` 非空且不超过 120 个 Unicode 码点，不含控制字符。返回更新后的会话，排序时间不变。 |
+| `POST /sessions/{id}/delete` | 本人逻辑删除，重复调用仍成功，生成中返回 409。保留数据库记录及绑定的私有对象。删除后会话、任务、历史及新签名申请不可用，已签链接在有效期内仍可用。 |
+| `GET /sessions/{id}/context` | 按 `modelId` 查询已保存文字问答的预计占用、纳入轮数和历史覆盖情况，以及上一次文字请求上游报告的输入、输出和总 Token。缺项为未知。估算不含草稿与本次附件，不调用模型。 |
 | `GET /sessions/{id}/messages` | `size`、`beforeMessageSeq`，返回消息、下一页游标及同快照的 `activeRun`。 |
+| `POST /sessions/{id}/compact` | 启用[上下文压缩](docs/chat-context-compaction-plan.md)后，提交 `clientRequestId`、`modelId` 与 `modelVersion`，返回 202 和原键可核对的 `jobId`、`statusUrl`。可能产生独立的模型费用。 |
+| `GET /sessions/{id}/context?jobId=…` | 只核对指定任务状态、原因与压缩区间节省的估算量，不返回摘要正文。 |
 | `POST /sessions/{id}/runs` | `text`、`clientRequestId`；首次 202，同键同参 200，同键异参 409。 |
-| `GET /runs/{id}` | 正文、快照序号、状态、模式、原因码，读主库。 |
+| `GET /runs/{id}` | 读主库返回正文、快照序号、状态、模式、原因码和本轮 `usage`。未获用量返回 `null`，部分上报时 `promptTokens`、`completionTokens`、`totalTokens` 各自可空。 |
 | `GET /runs/{id}/events` | SSE，`Last-Event-ID` 是已应用的十进制序号。活跃但已降级返回 204。 |
 | `POST /runs/{id}/cancel` | 停止任务，返回实际状态。重复取消可读取同一终态。 |
 | `POST /runs/{id}/regenerate` | 新 `clientRequestId`。仅最新失败、中断或取消回复可重试，保留原问题。 |
+| `POST /runs/{id}/continue` | 仅最新一条有正文的 `INTERRUPTED / OUTPUT_LIMIT` 文字回复可手动续写。提交新 `clientRequestId`，沿用原问题、模型、档位和附件。首次 202，同键同参 200，键冲突或目标已过期 409。 |
+
+续写会再次调用模型，可能产生费用。历史消息返回 `errorCode`，续写受理后只展示合并的回答。旧任务仍可单独查询。新任务的初始快照已包含原文，客户端先读快照再接收增量。上下文不足时返回 `400 CONTEXT_LIMIT`，不会自动重发。
 
 SSE 发送 `delta` 与 `terminal`。增量有十进制 id；终态通知没有 id，收到后通过任务查询校正正文。跳号、静默、EOF 和断线不能当作完成；客户端保留连续前缀、限频查快照。取消或中断允许主库正文短于已显示内容。普通断线不会取消生成。
 
-排队固定 30 秒。其余为联调起点。上下文预算以 UTF-8 字节数作保守估算，为输出、系统提示和消息封装预留空间；按实际供应商模型配置预算。生产配置要限制请求体、代理写超时并关闭 SSE 缓冲。
+排队固定 30 秒。默认允许问题正文最多 64 KiB（`chat.max-input-bytes`），每次生成最多新增 256 KiB 正文（`chat.max-output-bytes`）。生产配置要限制请求体、代理写超时并关闭 SSE 缓冲。
+
+文字对话默认由后端管理上下文。后端先保留系统提示、本轮问题、附件、续写前缀和回答空间，再从近到远放入完整问答，最多扫描 100 轮。历史原文保留在数据库中。本轮自身放不下时返回 `400 CONTEXT_LIMIT`。文字按 UTF-8 字节保守估算，文档解析后的实际长度由上游判断。
+
+上下文窗口和回答上限均可留空。需要覆盖时按模型设置 `chat.catalog.targets.<id>` 下的以下字段，未设置的项继承 `chat` 下的同名配置。
+
+| 可选项 | 两级均未设置时的行为 |
+| --- | --- |
+| `context-tokens` | 官方 `api.deepseek.com` 的 `deepseek-flash` 和 `deepseek-v4-pro` 按 [DeepSeek 模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models/)内置 1,048,576。其他目标按 16,384 估算。服务启动和发送时均不联网探测能力 |
+| `max-output-tokens` | 本地为回答预留窗口的 1/8。请求省略 `max_tokens` 和 `max_completion_tokens`，由模型服务决定输出上限，详见 [DeepSeek 请求参数](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)。显式配置时同时用于预留和请求，须小于上下文窗口 |
+
+需要为长会话保留早期决定时，可按[压缩配置与回退](docs/chat-context-compaction-plan.md#初始联调参数)开启 `chat.compaction.enabled`。自动触发另需 `chat.compaction.automatic`，两项默认关闭。摘要仅用于模型上下文，保留消息原文，不重传历史附件。会话逻辑删除后摘要和压缩记录也一并保留，业务接口停止访问。
+
+更大的窗口可能携带更多历史并增加用量。部署时可按需收窄窗口。所有实例保持配置一致。
 
 ### 可选模型与附件
 
-内置模型默认接收文字，可通过 `chat.model-image-budget` 和 `chat.model-text-files` 开启图片和文本附件输入。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位，翻页时保留手选值。支持附件的模型会提供输入预算，H5 在上传和发送前分别校验。附件依赖[私有 S3 存储](docs/chat-storage.md)。在文本文件基础上，内置模型可用 `chat.model-deepseek-files` 允许向 DeepSeek 上传 PDF、Office 和电子书原件。格式、计费及保留期限见[附件说明](docs/chat-enhancements-implementation.md#4-文件与资源)。默认仅回复文字。[单张文生图](docs/chat-image-generation-plan.md)须另配并启用图片输出模型，生成结果复用私有存储，可预览和下载。
+内置模型默认接收文字，可通过 `chat.model-image-budget` 和 `chat.model-text-files` 开启图片和文本附件输入。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位，翻页时保留手选值。H5 校验附件格式、数量与大小，服务端统一检查上下文容量。附件依赖[私有 S3 存储](docs/chat-storage.md)。在文本文件基础上，内置模型可用 `chat.model-deepseek-files` 允许向 DeepSeek 上传 PDF、Office 和电子书原件。格式、计费及保留期限见[附件说明](docs/chat-enhancements-implementation.md#4-文件与资源)。文档处理会为回答预留时间，超时后不自动重传，详见[超时与运行指标](docs/chat-enhancements-implementation.md#文档超时与运行指标)。默认仅回复文字。[单张文生图](docs/chat-image-generation-plan.md)须另配并启用图片输出模型，生成结果复用私有存储，可预览和下载。
 
 ### 双实例联调
 

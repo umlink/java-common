@@ -28,6 +28,7 @@ export interface AcceptedRun extends ActiveRun {
   userMessageId: string;
 }
 export interface RunSnapshot extends ActiveRun, ModelInfo {
+  totalTokens?: number | null;
   attachments?: ChatFile[];
   text: string;
   snapshotSeq: number;
@@ -43,6 +44,7 @@ export interface ChatMessage extends ModelInfo {
   createdAt: string;
   runId: string | null;
   status: RunStatus | null;
+  errorCode: string | null;
   snapshotSeq: number | null;
 }
 export interface History {
@@ -72,7 +74,6 @@ export interface ModelChoice {
   textFiles: boolean;
   fileTypes?: { images: string[]; text: string[]; documents: string[] };
   reasoningEfforts: string[];
-  inputBudget?: { available: number; imageCost: number; textFileOverhead: number; defaultPromptBytes: number };
 }
 export interface ChatFile {
   id: string;

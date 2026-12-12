@@ -21,6 +21,7 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
 
     public record Target(String url, String apiKey, String model, String provider, List<String> efforts,
                          boolean images, boolean textFiles, boolean deepseekFiles, boolean completionTokens, int imageBudget,
+                         Integer contextTokens, Integer maxOutputTokens,
                          @DefaultValue("text") ChatOutputType outputType) {
         public Target {
             URI uri = URI.create(url);
@@ -43,7 +44,36 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
                 throw new IllegalArgumentException("Unknown reasoning effort");
             }
         }
+
+        public boolean officialDeepSeek() {
+            return "api.deepseek.com".equalsIgnoreCase(URI.create(url).getHost())
+                    && ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model));
+        }
+
+        public int defaultContextTokens() {
+            return officialDeepSeek() ? 1_048_576 : 16_384;
+        }
+
+        public Limits limits(ChatSettings settings) {
+            Integer context = contextTokens != null ? contextTokens : settings.contextTokens();
+            Integer output = maxOutputTokens != null ? maxOutputTokens : settings.maxOutputTokens();
+            return new Limits(context != null ? context : defaultContextTokens(), output);
+        }
+
         @Override public String toString() { return "Target[" + provider + "]"; }
+    }
+
+    public record Limits(int contextTokens, Integer maxOutputTokens) {
+        public Limits {
+            if (contextTokens < 2 || maxOutputTokens != null && (maxOutputTokens < 1 || contextTokens <= maxOutputTokens)) {
+                throw new IllegalArgumentException("Invalid chat token limits");
+            }
+        }
+
+        // Reserve room for a reply locally without imposing a cap on the provider.
+        public int outputReserve() {
+            return maxOutputTokens != null ? maxOutputTokens : Math.max(1, contextTokens / 8);
+        }
     }
 
     public record Storage(String bucket, String region, URI endpoint, URI domain, String prefix,

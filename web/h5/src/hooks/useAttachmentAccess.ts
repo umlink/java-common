@@ -1,15 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatApi } from "@/api/chat";
 import type { ChatFile } from "@/types/chat";
 
 export function useAttachmentAccess(api: ChatApi, file: ChatFile) {
-  const image = file.mimeType.startsWith("image/");
+  const image = file.mimeType.startsWith("image/") && file.byteSize > 0;
   const root = useRef<HTMLDivElement>(null);
   const scope = useRef<AbortController | null>(null);
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<{ url: string; expiresAt: number } | null>();
   const [error, setError] = useState(false);
-  const expires = useRef(0);
   const renewed = useRef(false);
+
+  const loadPreview = useCallback(async () => {
+    const signal = scope.current?.signal;
+    if (!signal || signal.aborted) return;
+    setPreview(undefined);
+    try {
+      const result = await api.access(file.id, "preview", signal);
+      if (!signal.aborted) setPreview(result);
+    } catch { if (!signal.aborted) setPreview(null); }
+  }, [api, file.id]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -17,24 +26,19 @@ export function useAttachmentAccess(api: ChatApi, file: ChatFile) {
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(item => item.isIntersecting)) return;
       observer.disconnect();
-      void api.access(file.id, "preview", ctl.signal).then(result => {
-        if (!ctl.signal.aborted) {
-          expires.current = result.expiresAt;
-          setPreview(result.url);
-        }
-      }).catch(() => { if (!ctl.signal.aborted) setError(true); });
+      void loadPreview();
     });
     if (image && root.current) observer.observe(root.current);
     return () => { observer.disconnect(); ctl.abort(); };
-  }, [api, file.id, image]);
+  }, [image, loadPreview]);
 
-  async function open(purpose: "original" | "download" | "preview") {
+  async function open(purpose: "original" | "download") {
     const signal = scope.current?.signal;
     if (!signal || signal.aborted) return;
+    setError(false);
     try {
       const result = await api.access(file.id, purpose, signal);
       if (signal.aborted) return;
-      if (purpose === "preview") { setPreview(result.url); return; }
       const link = document.createElement("a");
       link.href = result.url;
       link.target = "_blank";
@@ -44,11 +48,11 @@ export function useAttachmentAccess(api: ChatApi, file: ChatFile) {
   }
 
   function previewFailed() {
-    if (!renewed.current && Date.now() >= expires.current) {
+    if (!renewed.current && preview && Date.now() >= preview.expiresAt) {
       renewed.current = true;
-      void open("preview");
-    } else setError(true);
+      void loadPreview();
+    } else setPreview(null);
   }
 
-  return { root, image, preview, error, open, previewFailed };
+  return { root, image, preview, error, open, previewFailed, loadPreview };
 }

@@ -2,8 +2,12 @@
 """Two-instance V1.3 smoke test against disposable loopback MySQL and Redis."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from email.parser import BytesParser
+from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 import base64
 import json
 import os
@@ -116,7 +120,12 @@ class Model(BaseHTTPRequestHandler):
     pause = threading.Event()
     requests = []
     pictures = []
+    uploads = []
+    deleted = []
     image_gate = threading.Event()
+    summary_gate = threading.Event()
+    summaries = []
+    summary_result = ("已确认编号 42。", "stop")
     png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     lock = threading.Lock()
 
@@ -130,7 +139,33 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(self.keyset)
 
+    def do_DELETE(self):
+        if not self.path.startswith("/v1/files/file-"):
+            return self.send_error(404)
+        self.deleted.append(self.path.split("/")[-1])
+        # A deferred deletion must not turn a successful reply into a failure.
+        self.send_response(503 if self.path.endswith("file-1") else 204)
+        self.end_headers()
+
     def do_POST(self):
+        if self.path == "/v1/files":
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            form = BytesParser(policy=default).parsebytes(
+                ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode() + body)
+            fields = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
+                      for p in form.iter_parts()}
+            self.uploads.append(fields)
+            if b"reject-fixture" in fields["file"]:
+                return self.send_error(422)
+            if b"timeout-fixture" in fields["file"]:
+                return self.send_error(504)
+            data = json.dumps({"id": f"file-{len(self.uploads)}"}).encode()
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/v1/images/generations":
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             with self.lock:
@@ -164,6 +199,37 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             prompt = payload["messages"][-1]["content"]
+            if prompt == "请按要求汇总以上记录。":
+                result, reason = self.summary_result
+                self.summaries.append((self.headers["Idempotency-Key"], payload))
+                self.summary_gate.wait(10)
+                self.emit({"choices": [{"delta": {"content": result}, "finish_reason": reason}],
+                           "usage": {"prompt_tokens": 301, "completion_tokens": 9, "total_tokens": 310}})
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if prompt in ("probe-short", "probe-long"):
+                for _ in range(1 if prompt == "probe-short" else 32):
+                    self.emit({"choices": [{"delta": {"content": "x" * 4096}}]})
+                    time.sleep(.015)
+                self.pause.wait(18)
+                self.emit({"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}]})
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if prompt in ("long-answer", "over-limit-answer"):
+                for _ in range(17 if prompt == "long-answer" else 64):
+                    self.emit({"choices": [{"delta": {"content": "x" * 4096}}]})
+                if prompt == "long-answer":
+                    self.emit({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 9, "total_tokens": 51}})
+                    self.emit({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 12, "total_tokens": 54}})
+                if prompt == "over-limit-answer":
+                    self.emit({"choices": [{"delta": {"content": "超"}}]})
+                self.emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if prompt == "truncate":
+                self.emit({"choices": [{"delta": {"content": "上半段"}, "finish_reason": "length"}],
+                           "usage": {"completion_tokens": 3}})
+                return
             if isinstance(prompt, str) and prompt.startswith("empty-case-"):
                 delta = {"empty-case-role": {"role": "assistant"},
                          "empty-case-reasoning": {"reasoning_content": "activity"},
@@ -189,7 +255,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def packaged(root, label, upstream, redis_port=REDIS_PORT):
+def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
     work = root / label
     work.mkdir()
     env = os.environ | {
@@ -207,6 +273,13 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT):
         "CHAT_JWT_AUDIENCE": AUD,
         "CHAT_JWT_JWK_SET_URI": upstream + "/jwks",
     }
+    if os.environ.get("CHAT_TEST_WORKER_EXIT"):
+        env.update({"CHAT_GENERATIONSLOTS": "1", "CHAT_PENDINGSLOTS": "2", "CHAT_PEROWNERRUNS": "1",
+                    "CHAT_GENERATIONTIMEOUT": "45s"})
+    if os.environ.get("CHAT_TEST_COMPACTION"):
+        env.update({"CHAT_COMPACTION_ENABLED": str(label in ("a", "b")).lower(),
+                    "CHAT_COMPACTION_AUTOMATIC": str(label == "b").lower(),
+                    "CHAT_REQUESTSPERMINUTE": "250", "CHAT_COMPACTION_TIMEOUT": "4s"})
     if AUTH:
         env.update({
             "SPRING_PROFILES_ACTIVE": "chat,h5-auth",
@@ -219,6 +292,9 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT):
     if INPUTS:
         from chat_inputs_fixture import settings
         env.update(settings(root, upstream))
+        env.update({"CHAT_COMPACTION_ENABLED": "true", "CHAT_COMPACTION_AUTOMATIC": str(label == "b").lower(),
+                    "CHAT_REQUESTSPERMINUTE": "50"})
+        env["SPRING_PROFILES_ACTIVE"] += ",docs"
     log = work / "app.log"
     with log.open("wb") as out:
         p = subprocess.Popen([JAVA, "-jar", JAR, "--server.address=127.0.0.1", "--server.port=0"],
@@ -232,7 +308,10 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT):
                 if match and "Started PlatformApplication in" in content:
                     return "http://127.0.0.1:" + match.group(1)
                 return None
-            yield until(address, bool, 60)
+            base = until(address, bool, 60)
+            if processes is not None:
+                processes[label] = p
+            yield base
         finally:
             p.terminate()
             try:
@@ -277,6 +356,7 @@ def scenario(a, b, owner, stranger, stream_log):
         assert trace_id and not access_logs(trace_id)
     running = state(b, rid)
     assert running["status"] == "RUNNING"
+    assert api(a, PREFIX + "/sessions/" + session + "/delete", owner, 409, {}) == "SESSION_BUSY"
     Model.pause.set()
     with request(b, PREFIX + "/runs/" + rid + "/events", owner, accept="text/event-stream", cursor=1) as reader:
         if (second := frame(reader)) and second["event"] == "delta":
@@ -294,7 +374,8 @@ def scenario(a, b, owner, stranger, stream_log):
     rid = task["runId"]
     until(lambda: state(b, rid), lambda v: v["snapshotSeq"] == 1)
     cancel = PREFIX + "/runs/" + rid + "/cancel"
-    assert api(b, cancel, owner, 200, method="POST")["status"] == "CANCELLED"
+    cancelled = api(b, cancel, owner, 200, method="POST")
+    assert cancelled["status"] == "CANCELLED" and cancelled["usage"] is None
     assert api(a, cancel, owner, 200, method="POST")["text"] == "总价"
     Model.pause.set()
     retry = api(b, PREFIX + "/runs/" + rid + "/regenerate", owner, 202, {"clientRequestId": "three"})
@@ -344,7 +425,107 @@ def exercise_first_message(a, b, owner, stranger):
         history = PREFIX + "/sessions/" + created["id"] + "/messages"
         rows = until(lambda: api(b, history, owner, 200), lambda value: value["activeRun"] is None)
         assert rows["messages"][0]["body"] == text
+    path = PREFIX + "/sessions/" + session["id"]
+    api(a, path + "/rename", stranger, 404, {"title": "denied"})
+    api(b, path + "/rename", owner, 400, {"title": " "})
+    api(b, path + "/rename", owner, 400, {"title": "问" * 121})
+    assert api(a, path + "/rename", owner, 200, {"title": "  新名字 "})["title"] == "新名字"
+    assert any(s["id"] == session["id"] and s["title"] == "新名字"
+               for s in api(b, PREFIX + "/sessions", owner, 200)["sessions"])
+    run = api(a, path + "/messages", owner, 200)["messages"][-1]["runId"]
+    api(a, path + "/delete", stranger, 404, {})
+    api(b, path + "/delete", owner, 200, {})
+    api(a, path + "/delete", owner, 200, {})
+    api(b, path + "/rename", owner, 404, {"title": "renamed"})
+    assert all(s["id"] != session["id"] for s in api(a, PREFIX + "/sessions", owner, 200)["sessions"])
+    api(a, path + "/messages", owner, 404)
+    api(b, path + "/context", owner, 404)
+    api(b, PREFIX + "/runs/" + run, owner, 404)
+    api(b, PREFIX + "/sessions/start", owner, 404, question)
+    with request(a, PREFIX + "/runs/" + run + "/events", owner, accept="text/event-stream") as denied:
+        assert denied.status == 404
+    print("Session: rename, logical deletion, cross-owner denial, replay and stream visibility.")
     print("First message: validation and closed admission leave no session, atomic cross-JAR replay, title, ownership.")
+
+
+def exercise_automatic_context(a, b, owner, stranger):
+    path = PREFIX + "/sessions/start"
+    before = len(Model.requests)
+    assert api(a, path, owner, 400, {"text": "x" * 65537, "clientRequestId": "oversize"}) == "VALIDATION_FAILED"
+    question = "问" * 4000
+    session = api(a, path, owner, 202, {"text": question, "clientRequestId": uuid.uuid4().hex})
+    path = PREFIX + "/sessions/" + session["id"]
+    rows = until(lambda: api(b, path + "/messages", owner, 200), lambda r: r["activeRun"] is None)
+    assert rows["messages"][0]["body"] == question
+    assert Model.requests[-1]["messages"][-1]["content"] == question
+    context = path + "/context?modelId=default"
+    api(a, context, stranger, 404)
+    report = api(b, context, owner, 200)
+    assert report["coverage"] == "COMPLETE" and report["includedTurns"] == 1 and report["lastUsage"] is None, report
+    assert report["estimated"] == 12000 + len(rows["messages"][-1]["body"].encode()) + 16
+    reply = api(b, path + "/runs", owner, 202, {"text": "long-answer", "clientRequestId": "long-output"})
+    state = until(lambda: api(a, PREFIX + "/runs/" + reply["runId"], owner, 200), lambda r: r["status"] == "COMPLETED")
+    assert state["text"] == "x" * (17 * 4096)
+    assert not ({"max_tokens", "max_completion_tokens"} & Model.requests[-1].keys())
+    report = api(a, context, owner, 200)
+    assert report["coverage"] == "TURN_TOO_LARGE" and report["includedTurns"] == 0, report
+    assert report["lastUsage"] == state["usage"] == {"promptTokens": 42, "completionTokens": 12, "totalTokens": 54}, report
+    capped = api(a, path + "/runs", owner, 202, {"text": "over-limit-answer", "clientRequestId": "cap"})
+    state = until(lambda: api(b, PREFIX + "/runs/" + capped["runId"], owner, 200), lambda r: r["status"] == "INTERRUPTED")
+    assert state["errorCode"] == "OUTPUT_LIMIT" and state["text"] == "x" * 262144
+    assert [m["content"] for m in Model.requests[-1]["messages"]] == ["over-limit-answer"]
+    assert len(Model.requests) == before + 3
+    print("Automatic context: full 12,000-byte input and 68 KiB answer, bounded history, 256 KiB safety cap.")
+
+
+def exercise_continuation(a, b, owner, stranger):
+    session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
+    path = PREFIX + "/sessions/" + session
+    before = len(Model.requests)
+    first = api(a, path + "/runs", owner, 202, {"text": "truncate", "clientRequestId": "first"})
+    source = PREFIX + "/runs/" + first["runId"]
+    state = until(lambda: api(b, source, owner, 200), lambda r: r["status"] == "INTERRUPTED")
+    assert (state["errorCode"], state["text"]) == ("OUTPUT_LIMIT", "上半段")
+    assert state["usage"] == {"completionTokens": 3, "promptTokens": None, "totalTokens": None}
+    assert not ({"max_tokens", "max_completion_tokens"} & Model.requests[-1].keys())
+    assert len(Model.requests) == before + 1
+    assert api(b, path + "/messages", owner, 200)["messages"][-1]["errorCode"] == "OUTPUT_LIMIT"
+    intent = {"clientRequestId": "continue-once"}
+    assert api(b, source + "/continue", stranger, 404, intent) == "NOT_FOUND"
+    Model.pause.clear()
+    try:
+        def submit(base):
+            with request(base, source + "/continue", owner, intent) as response:
+                return response.status, json.load(response)["data"]
+        with ThreadPoolExecutor(max_workers=2) as both:
+            results = list(both.map(submit, [a, b]))
+        assert sorted(code for code, _ in results) == [200, 202]
+        job = results[0][1]
+        assert results[1][1]["runId"] == job["runId"] and job["userMessageId"] == first["userMessageId"]
+        assert api(a, source + "/regenerate", owner, 409, intent) == "KEY_CONFLICT"
+        resumed = PREFIX + "/runs/" + job["runId"]
+        with request(b, resumed + "/events", owner, accept="text/event-stream") as stream:
+            delta = frame(stream)
+            assert delta["id"] == "1" and delta["data"]["text"] == "总价"
+        parts = Model.requests[-1]["messages"]
+        assert [m["role"] for m in parts] == ["user", "assistant", "user"]
+        assert [m["content"] for m in parts[:2]] == ["truncate", "上半段"]
+        assert "续写" in parts[-1]["content"]
+    finally:
+        Model.pause.set()
+    final = until(lambda: api(a, resumed, owner, 200), lambda r: r["status"] == "COMPLETED")
+    assert final["text"] == "上半段总价不是100元"
+    assert api(a, source, owner, 200) == state
+    assert api(b, source + "/continue", owner, 200, intent)["runId"] == job["runId"]
+    for target in (source, resumed):
+        assert api(a, target + "/continue", owner, 409, {"clientRequestId": "stale"}) == "RETRY_NOT_ALLOWED"
+    history = api(b, path + "/messages", owner, 200)["messages"]
+    assert [m["body"] for m in history] == ["truncate", final["text"]]
+    later = api(a, path + "/runs", owner, 202, {"text": "next", "clientRequestId": "next"})
+    until(lambda: api(b, PREFIX + "/runs/" + later["runId"], owner, 200), lambda r: r["status"] == "COMPLETED")
+    assert [m["content"] for m in Model.requests[-1]["messages"]] == ["truncate", final["text"], "next"]
+    assert len(Model.requests) == before + 3
+    print("Continuation: concurrent replay, permission, immutable source, suffix-only SSE, merged history and context.")
 
 
 def exercise_empty_answers(a, b, owner):
@@ -366,6 +547,57 @@ def exercise_empty_answers(a, b, owner):
     print("Empty text: role-only, reasoning-only and whitespace fail without automatic replay or context pollution.")
 
 
+def exercise_worker_exit(a, b, key, worker):
+    def submit(user):
+        token = jwt(key, user)
+        path = PREFIX + "/sessions/" + api(a, PREFIX + "/sessions", token, 201, {})["id"]
+        data = {"clientRequestId": user, "text": user}
+        run_id = api(a, path + "/runs", token, 202, data)["runId"]
+        return token, path, data, run_id
+
+    def state(item):
+        return api(b, PREFIX + "/runs/" + item[3], item[0], 200)
+
+    running = submit("running")
+    started = time.monotonic()
+    until(lambda: state(running), lambda s: s["snapshotSeq"] == 1)
+    queued = submit("queued")
+    assert state(queued)["status"] == "PENDING"
+    cancelled = submit("cancelled")
+    assert state(cancelled)["status"] == "PENDING"
+    rejected = submit("rejected")
+    assert state(rejected)["errorCode"] == "EXECUTOR_REJECTED"
+    # Stop this fixture's only worker before the pending task is claimed.
+    worker.kill()
+    worker.wait(timeout=10)
+    Model.pause.set()
+    stopped = api(b, PREFIX + "/runs/" + cancelled[3] + "/cancel", cancelled[0], 200, method="POST")
+    assert stopped["status"] == "CANCELLED"
+    for item, reason, text in [(queued, "QUEUE_TIMEOUT", ""), (running, "LEASE_EXPIRED", "总价")]:
+        token, path, data, run_id = item
+        result = until(lambda: state(item), lambda s: s["status"] == "INTERRUPTED", 50)
+        assert (result["errorCode"], result["text"], result["usage"]) == (reason, text, None), result
+        assert api(b, path + "/messages", token, 200)["activeRun"] is None
+        assert api(b, path + "/runs", token, 200, data)["runId"] == run_id
+    assert len(Model.requests) == 1
+    print("Worker exit: rejected and queued requests never dispatched, only the committed prefix recovered, no replay.")
+    # Confirm that a never-started request no longer occupies the only slot on the other node.
+    for token, path, _, _ in (queued, rejected, cancelled):
+        fresh = api(b, path + "/runs", token, 202, {"clientRequestId": "fresh", "text": "new"})
+        until(lambda: api(b, PREFIX + "/runs/" + fresh["runId"], token, 200), lambda s: s["status"] == "COMPLETED")
+    assert len(Model.requests) == 4
+    print("Worker exit: queued, rejected and cancelled users can send on the surviving node.")
+    # The live call's reservation must survive loss of its lease. Its worker cannot acknowledge exit.
+    token, path, _, _ = running
+    next_turn = {"text": "after expiry", "clientRequestId": "next"}
+    assert api(b, path + "/runs", token, 429, next_turn) == "TOO_MANY_REQUESTS"
+    time.sleep(max(0, started + 92 - time.monotonic()))  # queue 30 s + generation 45 s + margin 15 s
+    fresh = api(b, path + "/runs", token, 202, next_turn)
+    until(lambda: api(b, PREFIX + "/runs/" + fresh["runId"], token, 200), lambda s: s["status"] == "COMPLETED")
+    assert len(Model.requests) == 5
+    print("Worker exit: running quota held until expiry, new request succeeds afterwards without redispatch.")
+
+
 def exercise_degraded_readiness(healthy, degraded, owner):
     with request(degraded, "/actuator/health/readiness", None) as response:
         assert response.status == 200 and json.load(response)["status"] == "UP"
@@ -377,15 +609,46 @@ def exercise_degraded_readiness(healthy, degraded, owner):
         run = api(healthy, send, owner, 202, {"text": "降级验收", "clientRequestId": "accepted"})
         path = PREFIX + "/runs/" + run["runId"]
         until(lambda: api(degraded, path, owner, 200), lambda state: state["snapshotSeq"] == 1)
-        assert api(degraded, path + "/cancel", owner, 200, method="POST")["status"] == "CANCELLED"
+        # Cancellation commits on a node that cannot publish to Redis. Periodic SQL must end the reader.
+        with request(healthy, path + "/events", owner, accept="text/event-stream") as reader:
+            assert frame(reader)["event"] == "delta"
+            assert api(degraded, path + "/cancel", owner, 200, method="POST")["status"] == "CANCELLED"
+            terminal = frame(reader)
+            assert terminal["event"] == "terminal" and terminal["data"]["status"] == "CANCELLED", terminal
+            assert api(healthy, path, owner, 200)["text"] == "总价"
         assert api(degraded, send, owner, 503, {"text": "新请求", "clientRequestId": "new"}) == "SERVICE_UNAVAILABLE"
         assert len(Model.requests) == calls + 1
-        print("Redis unavailable on serving node: ready, reads and cancels active run, rejects new generation.")
+        print("Redis unavailable on serving node: cancellation without notification recovered by subscriber SQL probe.")
+
+        # Only replace this fixture's own short-lived stream, simulating a failed delta write.
+        run = api(healthy, send, owner, 202, {"text": "快照回退", "clientRequestId": "snapshot"})
+        path = PREFIX + "/runs/" + run["runId"]
+        until(lambda: api(healthy, path, owner, 200), lambda state: state["snapshotSeq"] == 1)
+        redis("SET", NAMESPACE + ":chat:v13:run:" + run["runId"], "fixture", "EX", "15")
+        Model.pause.set()
+        state = until(lambda: api(degraded, path, owner, 200), lambda value: value["status"] == "COMPLETED")
+        assert state["deliveryMode"] == "SNAPSHOT_ONLY" and state["text"] == "总价不是100元", state
+        print("Redis stream write failure: snapshot-only delivery with full HTTP body.")
     finally:
         Model.pause.set()
 
 
 def exercise_inputs(a, b, key, owner, stranger):
+    with request(a, "/v3/api-docs", None) as response:
+        assert response.status == 200
+        spec = json.load(response)
+    assert {"post", "put"} <= set(spec["paths"]["/api/chat/admin/models/{id}"])
+    sessions = PREFIX + "/sessions/{id}/"
+    context = spec["paths"][sessions + "context"]["get"]
+    assert {p["name"] for p in context["parameters"] if p.get("required")} == {"id"}, context
+    assert {p["name"] for p in context["parameters"]} == {"id", "jobId", "modelId"}
+    schema = context["responses"]["200"]["content"]["application/json"]["schema"]
+    assert {s["$ref"].split("/")[-1] for s in schema["oneOf"]} == {"ApiResponseDetails", "ApiResponseStatus"}
+    for endpoint, code in (("compact", "202"), ("delete", "200"), ("rename", "200")):
+        operation = spec["paths"][sessions + endpoint]["post"]
+        assert code in operation["responses"], operation
+    history_fields = spec["components"]["schemas"]["MessageResult"]["properties"]
+    assert "errorCode" in history_fields and "providerRequestId" not in history_fields
     admin = jwt(key, "models", ADMIN_ISSUER, ADMIN_AUD, "chat.model.write")
     path = "/api/chat/admin/models/vision"
     body = {"displayName": "视觉", "supportsMultimodal": True, "textFiles": True,
@@ -393,6 +656,8 @@ def exercise_inputs(a, b, key, owner, stranger):
     assert api(a, path, owner, 401, body, "PUT") == "UNAUTHENTICATED"
     limited = jwt(key, "limited", ADMIN_ISSUER, ADMIN_AUD, "user.write")
     assert api(a, path, limited, 403, body, "PUT") == "FORBIDDEN"
+    assert api(a, path, limited, 403, body) == "FORBIDDEN"
+    api(a, path, admin, 200, body)
     api(a, path, admin, 400, {**body, "reasoningEfforts": ["medium"]}, "PUT")
     api(a, path, admin, 200, body, "PUT")
     model = next(m for m in api(b, PREFIX + "/models", owner, 200) if m["modelId"] == "vision")
@@ -412,6 +677,8 @@ def exercise_inputs(a, b, key, owner, stranger):
             return json.load(result)["data"]["id"]
 
     for name, mime, content in [("fake.png", "image/png", b"not a png"),
+                                ("fake.pdf", "application/pdf", b"invalid"),
+                                ("fake.docx", "application/octet-stream", b"not a zip"),
                                 ("bad.txt", "text/plain", bytes([255])),
                                 ("large.md", "text/markdown", b"x" * 65537)]:
         try:
@@ -454,7 +721,7 @@ def exercise_inputs(a, b, key, owner, stranger):
     assert len(Model.requests) == calls + 1
     sent = Model.requests[-1]
     assert sent["model"] == "test-vision" and sent["reasoning_effort"] == "high"
-    assert "max_completion_tokens" in sent and "max_tokens" not in sent
+    assert sent["max_completion_tokens"] == 4096 and "max_tokens" not in sent
     parts = sent["messages"][-1]["content"]
     assert "fixture-value" in parts[1]["text"] and parts[2]["image_url"]["url"].startswith("data:image/png;base64,")
     send = PREFIX + f"/sessions/{session}/runs"
@@ -467,7 +734,76 @@ def exercise_inputs(a, b, key, owner, stranger):
     assert api(b, start, owner, 400, {**data, "clientRequestId": "disabled"}) == "MODEL_CHANGED"
     assert api(b, start, owner, 200, data)["id"] == session
     api(a, path, admin, 200, body, "PUT")
+    exercise_documents(a, b, model, owner, stranger, upload)
+    api(b, PREFIX + f"/sessions/{session}/delete", owner, 200, {})
+    api(a, access, owner, 404)
+    api(b, PREFIX + f"/attachments/{text}/access?purpose=download", owner, 404)
+    verify_links(url, original, download, source, generated=False)
     print("Chat inputs: TLS RustFS preview, original, download, anonymous denial, typed upload, cross-node access, replay, model/effort, privacy, history.")
+    return url, original, download
+
+
+def exercise_documents(a, b, model, owner, stranger, upload):
+    assert {"pdf", "docx", "xlsx", "epub"} <= set(model["fileTypes"]["documents"])
+    pdf = b"%PDF-1.4\nfixture\n%%EOF"
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    ids = [upload("report.pdf", "application/pdf", pdf),
+           upload("sheet.xlsx", "application/octet-stream", package.getvalue())]
+    for ext, data in [("gif", "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="),
+                      ("webp", "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")]:
+        ids.append(upload("test." + ext, "image/" + ext, base64.b64decode(data)))
+    start = PREFIX + "/sessions/start"
+    data = {"text": "read" + "z" * 1500, "modelId": model["modelId"], "modelVersion": model["modelVersion"],
+            "clientRequestId": "files", "attachmentIds": ids}
+    api(a, start, stranger, 400, data)
+    assert not Model.uploads
+
+    def send(payload):
+        sid = api(a, start, owner, 202, payload)["id"]
+        assert api(b, start, owner, 200, payload)["id"] == sid
+        history = PREFIX + "/sessions/" + sid + "/messages"
+        return until(lambda: api(b, history, owner, 200), lambda h: not h["activeRun"])["messages"][-1]
+
+    calls = len(Model.requests)
+    result = send(data)
+    assert result["status"] == "COMPLETED" and result["errorCode"] is None
+    assert len(Model.requests) == calls + 1 and len(Model.uploads) == 2
+    for fields, purpose, raw in zip(Model.uploads, [b"rich_layout_recognition", b"user_data"], [pdf, package.getvalue()]):
+        assert list(fields)[-1] == "file" and fields["purpose"] == purpose and fields["file"] == raw
+        assert fields["expires_after[anchor]"] == b"created_at" and fields["expires_after[seconds]"] == b"3600"
+    parts = Model.requests[-1]["messages"][-1]["content"]
+    assert parts[1:3] == [{"type": "file", "file_id": "file-1"}, {"type": "file", "file_id": "file-2"}]
+    assert len(parts) == 5 and all(p["image_url"]["url"].startswith("data:image/png;base64,iVBOR") for p in parts[3:])
+    until(lambda: sorted(Model.deleted), lambda deleted: deleted == ["file-1", "file-2"])
+    for marker, error in [("reject-fixture", "UNSUPPORTED_FILE"), ("timeout-fixture", "DOCUMENT_TIMEOUT")]:
+        first = upload("first.pdf", "application/pdf", pdf)
+        second = upload("bad.pdf", "application/pdf", pdf.replace(b"fixture", marker.encode()))
+        expected_id = f"file-{len(Model.uploads) + 1}"
+        result = send({**data, "clientRequestId": marker, "attachmentIds": [first, second]})
+        assert (result["status"], result["errorCode"]) == ("INTERRUPTED", error), result
+        until(lambda: Model.deleted, lambda deleted: expected_id in deleted)
+        assert len(Model.requests) == calls + 1
+    session = api(b, start, owner, 200, data)["id"]
+    path = PREFIX + "/sessions/" + session
+    default = api(a, PREFIX + "/models", owner, 200)[0]
+    switch = {"text": "y" * 11000, "clientRequestId": "switch", "allowProviderChange": True}
+    api(b, path + "/runs", owner, 202, switch)
+    until(lambda: api(b, path + "/messages", owner, 200), lambda r: not r["activeRun"])
+    compact = {"clientRequestId": "docs", "modelId": "default", "modelVersion": default["modelVersion"]}
+    assert api(a, path + "/compact", owner, 400, compact) == "CONFIRM_PROVIDER"
+    assert not Model.summaries
+    Model.summary_gate.set()
+    uploads = len(Model.uploads)
+    receipt = api(a, path + "/compact", owner, 202, dict(compact, allowProviderChange=True))
+    until(lambda: api(b, receipt["statusUrl"], owner, 200), lambda r: r["status"] == "COMPLETED")
+    assert len(Model.summaries) == 1 and len(Model.uploads) == uploads
+    summary_input = Model.summaries[-1][1]["messages"]
+    assert summary_input[1]["content"] == data["text"] + "（历史附件未重发）"
+    assert "file_id" not in str(summary_input) and "base64," not in str(summary_input)
+    print("Summary: authorized cross-provider history only, no automatic transfer or re-upload.")
+    print("Documents: send-only, ordered file references, one upload per original, partial failure, expiry, GIF/WebP.")
 
 
 def exercise_generation(a, b, key, owner, other):
@@ -585,7 +921,7 @@ def exercise_native_auth(a, b, key, stream_log):
     scenario(a, b, restored["accessToken"], stranger["accessToken"], stream_log)
     exercise_first_message(a, b, restored["accessToken"], stranger["accessToken"])
     if INPUTS:
-        exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"])
+        issued = exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"])
         exercise_generation(a, b, key, stranger["accessToken"], restored["accessToken"])
     _, cleared = access(b, "/logout", raw)
     assert cleared and "Max-Age=0" in cleared
@@ -597,6 +933,7 @@ def exercise_native_auth(a, b, key, stream_log):
         Model.pause.clear()
         start = len(Model.requests)
         image_count = len(Model.pictures)
+        summaries = len(Model.summaries)
         env = os.environ | {"CHAT_H5_SMOKE_USERNAME": browser_user["username"],
                             "CHAT_H5_SMOKE_PASSWORD": browser_user["password"]}
         script = Path(__file__).with_name("h5_browser_smoke.mjs")
@@ -613,10 +950,18 @@ def exercise_native_auth(a, b, key, stream_log):
                 Model.pause.set()
                 if browser.poll() is None:
                     browser.kill()
-        assert len(Model.requests) == start + 1, "Reload or IME submitted an extra model request"
+        # One initial reply, plus three questions and a summary in the full browser scenario.
+        assert len(Model.requests) == start + (5 if INPUTS else 1), "Unexpected number of browser requests"
         if INPUTS:
+            assert len(Model.summaries) == summaries + 1
+            messages = Model.requests[-1]["messages"]
+            assert messages[0]["role"] == "assistant" and "已确认编号 42。" in messages[0]["content"]
+            assert [m["content"] for m in messages[1:]] == ["保留最新原文", "总价不是100元", "继续核对编号"]
             assert len(Model.pictures) == image_count + 1, "Exactly one explicit image request expected"
             assert Model.pictures[-1][1] == {"model": "test-image", "prompt": "画一座小屋", "n": 1}
+    if INPUTS and os.environ.get("CHAT_TEST_LINK_EXPIRY") == "1":
+        from chat_inputs_fixture import verify_expiry
+        verify_expiry(issued)
 
 
 
@@ -644,16 +989,29 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                     from chat_inputs_fixture import serve
                     serve(root, stack)
                 url = f"http://127.0.0.1:{provider.server_port}"
-                a = stack.enter_context(packaged(root, "a", url))
+                processes = {}
+                a = stack.enter_context(packaged(root, "a", url, processes=processes))
                 b = stack.enter_context(packaged(root, "b", url))
                 stream_log = root / "b" / "app.log"
-                if AUTH:
+                if os.environ.get("CHAT_TEST_SSE_LOAD"):
+                    from chat_sse_load import measure
+                    measure(a, b, jwt(key, "probe"), Model.pause, api, request, frame, until, DB_URL, PREFIX)
+                elif os.environ.get("CHAT_TEST_WORKER_EXIT"):
+                    exercise_worker_exit(a, b, key, processes["a"])
+                elif os.environ.get("CHAT_TEST_COMPACTION"):
+                    from chat_compaction_smoke import exercise
+                    disabled = stack.enter_context(packaged(root, "off", url))
+                    exercise(a, b, disabled, jwt(key, "compress"), jwt(key, "other"), api, until, Model, PREFIX,
+                             lambda gate: redis("SET", GATE, gate, "EX", "300"), processes["a"])
+                elif AUTH:
                     exercise_native_auth(a, b, key, stream_log)
                 else:
                     owner = jwt(key, "owner")
                     stranger = jwt(key, "stranger")
                     scenario(a, b, owner, stranger, stream_log)
                     exercise_first_message(a, b, owner, stranger)
+                    exercise_automatic_context(a, b, jwt(key, "auto-context"), stranger)
+                    exercise_continuation(a, b, jwt(key, "continuation"), stranger)
                     exercise_empty_answers(a, b, jwt(key, "empty-answers"))
                     with packaged(root, "degraded", url, redis_port=1) as degraded:
                         exercise_degraded_readiness(a, degraded, owner)
