@@ -1,5 +1,6 @@
 package com.example.platform.admin;
 
+import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -13,6 +14,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
@@ -20,20 +23,36 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 final class TestIssuer implements DynamicPropertyRegistrar, AutoCloseable {
     static final String ISSUER = "https://issuer.example.test";
     static final String AUDIENCE = "agent-api";
-    private final RSAKey rsa;
+    enum Outage { HTTP_503, SLOW_RESPONSE }
+
+    private volatile RSAKey rsa;
     private final HttpServer jwks;
-    private volatile boolean available = true;
+    private final CountDownLatch resumed = new CountDownLatch(1);
+    private volatile Outage outage;
+    private volatile boolean responsePending;
 
     TestIssuer() throws Exception {
         rsa = new RSAKeyGenerator(2048).keyID("integration").generate();
-        byte[] keys = new JWKSet(rsa.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
         jwks = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         jwks.createContext("/keys", exchange -> {
             try (exchange) {
-                if (!available) {
+                if (outage == Outage.HTTP_503) {
                     exchange.sendResponseHeaders(503, -1);
                     return;
                 }
+                if (outage == Outage.SLOW_RESPONSE) {
+                    responsePending = true;
+                    try {
+                        // A client that fails to time out receives real keys and fails the outage assertion.
+                        resumed.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    } finally {
+                        responsePending = false;
+                    }
+                }
+                byte[] keys = new JWKSet(rsa.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, keys.length);
                 exchange.getResponseBody().write(keys);
@@ -53,8 +72,21 @@ final class TestIssuer implements DynamicPropertyRegistrar, AutoCloseable {
         return "http://127.0.0.1:" + jwks.getAddress().getPort() + "/keys";
     }
 
-    void setAvailable(boolean available) {
-        this.available = available;
+    void rotateKey() throws JOSEException {
+        rsa = new RSAKeyGenerator(2048).keyID("rotated").generate();
+    }
+
+    void fail(Outage outage) {
+        this.outage = outage;
+    }
+
+    boolean responsePending() {
+        return responsePending;
+    }
+
+    void recover() {
+        outage = null;
+        resumed.countDown();
     }
 
     String writer(String subject) throws Exception {
@@ -76,6 +108,7 @@ final class TestIssuer implements DynamicPropertyRegistrar, AutoCloseable {
 
     @Override
     public void close() {
+        recover();
         jwks.stop(0);
     }
 }

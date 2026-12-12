@@ -7,7 +7,9 @@
 - 令牌缺失或无效由 `AuthenticationEntryPoint` 输出 401，权限不足由 `AccessDeniedHandler` 输出 403，保留 Bearer 协议头、业务错误码和 traceId。发行、刷新、撤销、轮换按身份提供方契约处理。要求即时撤权时明确传播方式和生效时限。
 - Agent 的 Bearer 过滤器将认证服务故障交给 [BearerErrorHandler](../../src/main/java/com/example/platform/framework/security/BearerErrorHandler.java)。验签需要拉取公钥但 JWKS 服务不可用时，返回 `503 / SERVICE_UNAVAILABLE`，不发送 `WWW-Authenticate`。公钥服务正常且找不到令牌指定的密钥时仍返回 401。
 
-经实际过滤链验证有效令牌、过期、错误签名或 issuer/audience、缺少权限，断言状态、协议头、错误体及 traceId。资源存在归属差异时覆盖跨主体访问。验证公钥服务故障时排除已有公钥缓存的影响，核对响应与访问日志一致、无业务写入，并在服务恢复后重试。[Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html)
+经实际过滤链验证有效令牌、过期、错误签名或 issuer/audience、缺少权限，断言状态、协议头、错误体及 traceId。资源存在归属差异时覆盖跨主体访问。[Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html)
+
+[打包应用测试](../../src/test/java/com/example/platform/admin/PackagedAgentIT.java)在无公钥缓存时分别模拟 JWKS 返回 503 和读取超时，核对响应、日志、零写入及恢复后重试。轮换测试先缓存旧公钥，再用新的 `kid` 触发刷新，验证刷新后已移除的旧密钥不再被接受。发布新密钥时须考虑缓存刷新时间。
 
 ## JWKS 地址
 

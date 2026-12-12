@@ -6,21 +6,26 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PackagedAgentIT extends AgentIntegrationSupport {
-    @Test
-    void keyServiceOutageIsLoggedAsUnavailableAndCanRecover(@TempDir Path workingDirectory) throws Exception {
+    @ParameterizedTest
+    @EnumSource(TestIssuer.Outage.class)
+    void keyServiceOutageIsLoggedAsUnavailableAndCanRecover(TestIssuer.Outage outage,
+                                                           @TempDir Path workingDirectory) throws Exception {
         // Use a fresh issuer and JVM so neither a cached key nor other tests can hide the outage.
         try (var keys = new TestIssuer();
-             var server = new PackagedPlatformServer(workingDirectory, environmentFor(keys));
+             var server = new PackagedPlatformServer(workingDirectory, outageEnvironment(keys, outage));
              var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             URI base = server.awaitAddress();
             awaitReadiness(client, base);
@@ -28,9 +33,12 @@ class PackagedAgentIT extends AgentIntegrationSupport {
             String token = keys.writer("outage-owner");
             var request = createRequest(base, key, token);
 
-            keys.setAvailable(false);
+            keys.fail(outage);
             var unavailable = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(unavailable.statusCode()).isEqualTo(503);
+            if (outage == TestIssuer.Outage.SLOW_RESPONSE) {
+                assertThat(keys.responsePending()).as("JWKS request still awaiting a response").isTrue();
+            }
             assertThat(unavailable.headers().firstValue("WWW-Authenticate")).isEmpty();
             String trace = unavailable.headers().firstValue("X-Trace-Id").orElseThrow();
             assertThat(trace).matches("[0-9a-f]{32}");
@@ -47,9 +55,39 @@ class PackagedAgentIT extends AgentIntegrationSupport {
             assertThat(log.path("code").asString()).isEqualTo("SERVICE_UNAVAILABLE");
             assertThat(rowCount(key)).isZero();
 
-            keys.setAvailable(true);
+            keys.recover();
             assertThat(client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(201);
             assertThat(rowCount(key)).isOne();
+        }
+    }
+
+    @Test
+    void newKeyIdRefreshesCachedKeysAndRetiresTheOldKey(@TempDir Path workingDirectory) throws Exception {
+        try (var keys = new TestIssuer();
+             var server = new PackagedPlatformServer(workingDirectory, environmentFor(keys));
+             var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
+            URI base = server.awaitAddress();
+            awaitReadiness(client, base);
+            String key = UUID.randomUUID().toString();
+            String oldToken = keys.writer("rotation-owner");
+            var original = createRequest(base, key, oldToken);
+            assertThat(client.send(original, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(201);
+
+            keys.rotateKey();
+            // Only the cached key can still validate this token. The new kid must force a refresh.
+            assertThat(client.send(original, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(201);
+            var rotated = createRequest(base, key, keys.writer("rotation-owner"));
+            assertThat(client.send(rotated, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(201);
+            assertThat(rowCount(key)).isOne();
+
+            String rejectedKey = UUID.randomUUID().toString();
+            var retired = client.send(createRequest(base, rejectedKey, oldToken), HttpResponse.BodyHandlers.ofString());
+            assertThat(retired.statusCode()).isEqualTo(401);
+            assertThat(retired.headers().firstValue("WWW-Authenticate").orElseThrow()).contains("error=\"invalid_token\"");
+            var error = json.readTree(retired.body());
+            assertThat(error.path("code").asString()).isEqualTo("UNAUTHENTICATED");
+            assertThat(error.path("traceId").asString()).isEqualTo(retired.headers().firstValue("X-Trace-Id").orElseThrow());
+            assertThat(rowCount(rejectedKey)).isZero();
         }
     }
 
@@ -92,6 +130,15 @@ class PackagedAgentIT extends AgentIntegrationSupport {
                 "AGENT_JWT_ISSUER", TestIssuer.ISSUER,
                 "AGENT_JWT_AUDIENCE", TestIssuer.AUDIENCE,
                 "AGENT_JWT_JWK_SET_URI", keys.keysUrl());
+    }
+
+    private static Map<String, String> outageEnvironment(TestIssuer keys, TestIssuer.Outage outage) {
+        var environment = new HashMap<>(environmentFor(keys));
+        if (outage == TestIssuer.Outage.SLOW_RESPONSE) {
+            // NimbusJwtDecoder reads this JVM property when building its JWKS client. Limit it to this child.
+            environment.put("JDK_JAVA_OPTIONS", "-Dsun.net.client.defaultReadTimeout=500");
+        }
+        return environment;
     }
 
     private void assertRoutingFailures(HttpClient client, URI endpoint, String access, String key) throws Exception {
