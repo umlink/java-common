@@ -147,6 +147,6 @@ sh ./mvnw -Pmysql-it clean verify
 .\mvnw.cmd -Pmysql-it clean verify
 ```
 
-测试会迁移并写入样本记录。验证范围包括 JWT、写入后回读失败时的事务回滚、独立连接的同键并发与重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建及跨实例重放。测试用本地公钥服务模拟故障和恢复，核对实际 HTTP 响应、访问日志及写入结果。
+测试会迁移并写入样本记录，验证连接池占满时的输入校验、写入后回读失败时的事务回滚、独立连接的同键并发与重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建、跨实例重放及 [JWT 公钥轮换、故障和恢复](docs/rule/security.md)。
 
-合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。
+合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。[单体分支验证](.github/workflows/verify-monolith.yml)在推送到 `refactor/monolith` 或向该分支发起合并请求时使用 Java 21 和 MySQL 8.4 运行完整构建。
