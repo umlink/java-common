@@ -4,6 +4,8 @@
 
 ## 范围、目录与上线边界
 
+[H5 对话消息渲染技术方案](chat-message-rendering-plan.md)已定稿，待实施。组件选型、流式状态、图片、复制和回复时间的验收以该方案为准。下方仍记录现行接口，消息历史尚未返回 `finishedAt`。
+
 - 用户端在 `web/h5/`，采用 React、TypeScript、Vite、Tailwind CSS 和 shadcn/ui。消息区、输入区和移动侧栏用官方组件组合；不接 AI SDK 聊天传输、不新增 Node 生产服务。管理端不在本期范围。
 - `pages/ChatPage.tsx` 处理页面组装和选中会话；`components/chat/` 内的会话列表、消息区、输入区只接收数据和回调。复用 `Message Scroller`、`Message`、`Bubble`、`Input Group`、`Sheet`，按实际需要引入。通用值按业务进入 `constants/chat.ts`，类型进入 `types/chat.ts`。
 - `api/chat.ts` 只处理 JSON 请求与结果；`api/chatStream.ts` 只做受控 Fetch 和解帧。会话／历史由 `useChatSessions` 负责；`useChatRun` 执行生成、取消、订阅和恢复；`chatRunReducer` 只计算状态。后者单测不依赖 React、网络或真实计时器。
