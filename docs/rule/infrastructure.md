@@ -2,19 +2,19 @@
 
 ## 配置与迁移
 
-- 两端共用的驱动、starter 和客户端归[基础设施 POM](../../shared/platform-infrastructure/pom.xml)，版本随父 BOM。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../config/application.example.yml)。业务专用适配依赖由使用方声明。
-- 启动模块选择业务 profile；业务模块维护 SQL、Mapper XML 和业务参数。例如 [Admin 配置](../../platform-admin/src/main/resources/application-agent.yml)导入 [Agent 持久化配置](../../platform-agent/src/main/resources/agent-persistence.yml)。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
-- 同进程共享连接由部署配置统一绑定。多个业务模块共用数据源时，启动模块按启用组合汇总 `spring.flyway.locations` 和 `mybatis-plus.mapper-locations`，共用迁移历史表时统一分配版本号。已发布迁移保留版本和校验和。
+- 驱动、starter 和客户端在[根 POM](../../pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../config/application.example.yml)。业务专用适配放在对应业务包。
+- 应用选择业务 profile；业务包维护 SQL、Mapper XML 和业务参数。例如 [Agent 入口配置](../../src/main/resources/application-agent.yml)导入 [Agent 持久化配置](../../src/main/resources/agent-persistence.yml)。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
+- 同进程共享连接由部署配置统一绑定。多个业务模块共用数据源时，应用按启用组合汇总 `spring.flyway.locations` 和 `mybatis-plus.mapper-locations`，共用迁移历史表时统一分配版本号。已发布迁移保留版本和校验和。
 - 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
-- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../platform-admin/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
+- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## MyBatis-Plus 与分页
 
-- [根 POM](../../pom.xml) 同版管理 Boot 4 Starter 和 `mybatis-plus-jsqlparser`。使用 MySQL 持久化的业务模块声明 Starter，使用分页的启动端声明解析器。同一应用使用一套 MyBatis-Plus 自动配置。
+- [根 POM](../../pom.xml) 同版管理 Boot 4 Starter 和 `mybatis-plus-jsqlparser`。应用使用一套 MyBatis-Plus 自动配置，通过业务 profile 注册 Mapper 和分页配置。
 - 业务 profile 通过 `@MapperScan` 注册本模块接口。自定义 XML 放在 `mybatis/<业务>/`，用 `mybatis-plus.mapper-locations` 的 `classpath*:` 路径显式加载。目录避开默认的 `mapper/` 通配扫描，使业务 SQL 随 profile 启用。
 - 普通单表 CRUD 优先用 `BaseMapper` 和 Lambda Wrapper。映射类型归业务持久化层，用 `@TableName` 显式声明对应表。确定主键策略、允许更新的字段及清空字段的语义。Service 负责资源授权与事务。幂等、锁和复杂查询等有专门语义的操作使用自定义 SQL。表结构由 Flyway 迁移管理。
 - 接口查询按用例显式选列，使用 Lambda Wrapper 的 `select` 或 SQL 投影。只读取响应组装、授权和业务判断实际需要的值。仅用于数据库过滤、连接或排序的列通常无需返回。避免先查整行再裁剪 DTO，以及为未返回且用例不使用的关联数据追加查询。改动时核对实际查询的列和关联范围。
-- 使用分页的 `SqlSessionFactory` 装配一条 Plus 拦截器链，分页放最后。Admin 在 `agent` profile 下使用 MySQL 方言，单页上限 100。单次查询的 `IPage.maxLimit()` 优先于插件设置，覆盖值须为不超过插件上限的正整数。入参校验见 [HTTP 分页契约](http-api.md#分页接口)。
+- 使用分页的 `SqlSessionFactory` 装配一条 Plus 拦截器链，分页放最后。当前在 `agent` profile 下使用 MySQL 方言，单页上限 100。单次查询的 `IPage.maxLimit()` 优先于插件设置，覆盖值须为不超过插件上限的正整数。入参校验见 [HTTP 分页契约](http-api.md#分页接口)。
 - 记录查询和 COUNT 使用相同的可见范围与业务筛选。排序字段由服务端固定或白名单映射，使用唯一字段打破并列；分页插件处理 LIMIT。复杂联表应核对 COUNT 的业务口径，自动改写不满足时显式定义计数 SQL。
 - 在目标数据库验证分页的记录、顺序、计数、空页和页大小上限。切换 Starter 时补查默认启动、按 profile 装配，以及可执行 JAR 的依赖和 XML 加载。
 

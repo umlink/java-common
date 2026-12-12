@@ -1,20 +1,8 @@
 services:
-  admin:
+  app:
     build:
       context: .
-      args:
-        APP_MODULE: platform-admin
     ports:
-      - "${ADMIN_PORT:-8080}:8080"
+      - "${APP_PORT:-8080}:8080"
     volumes:
-      - ./config/admin:/app/config:ro
-
-  h5:
-    build:
-      context: .
-      args:
-        APP_MODULE: platform-h5
-    ports:
-      - "${H5_PORT:-8081}:8080"
-    volumes:
-      - ./config/h5:/app/config:ro
+      - ./config:/app/config:ro

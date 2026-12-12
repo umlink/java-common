@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 FROM eclipse-temurin:21-jdk-noble AS build
 WORKDIR /workspace
-COPY . .
-ARG APP_MODULE=platform-admin
+COPY pom.xml mvnw ./
+COPY .mvn/ .mvn/
+COPY src/main/ src/main/
 RUN --mount=type=cache,target=/root/.m2,sharing=locked \
-    case "$APP_MODULE" in platform-admin|platform-h5) ;; *) echo "Unknown application: $APP_MODULE" >&2; exit 1 ;; esac && \
-    sh ./mvnw -B -ntp -pl "$APP_MODULE" -am -DskipTests package && \
-    cp "$APP_MODULE"/target/*.jar /application.jar
+    sh ./mvnw -B -ntp -DskipTests package && \
+    cp target/*.jar /application.jar
 
 FROM eclipse-temurin:21-jre-noble
 WORKDIR /app

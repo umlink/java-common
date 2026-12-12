@@ -1,0 +1,14 @@
+spring:
+  config:
+    import: classpath:platform-web.yml
+  profiles:
+    group:
+      agent: mysql
+  flyway:
+    enabled: false
+  application:
+    name: java-common
+
+springdoc:
+  packages-to-scan: com.example.platform.admin
+

@@ -10,7 +10,7 @@
 4. **复核与交付**。对照原始要求和最终差异，逐项核对行为、测试及受影响文档。以实际改动和验证结果汇报进度与完成情况，标明待验证项及阻塞原因。计数说明统计对象、口径和依据。任务状态按授权流程更新，提交、推送和发布分别按用户授权执行。
 
 - 搜索本地文件时，Windows 优先 `tgrep`，Linux 优先 `rg`，不可用时用已有替代。
-- 改 Maven 依赖、打包或跨模块装配时，从根目录运行 `.\mvnw.cmd clean verify`（macOS/Linux 用 `sh ./mvnw clean verify`）。MySQL 改动、合并和发布见 [MySQL 集成测试](README.md#mysql-集成测试)。
+- 改 Maven 依赖、打包或应用装配时，从根目录运行 `.\mvnw.cmd clean verify`（macOS/Linux 用 `sh ./mvnw clean verify`）。MySQL 改动、合并和发布见 [MySQL 集成测试](README.md#mysql-集成测试)。
 
 ## 按任务选读
 
@@ -23,8 +23,8 @@ README 描述可用能力和运行方式，专题文档维护规则及其验证�
 | 改动 | 规则 |
 | --- | --- |
 | 模块依赖、公共代码归属、分层或 Service 拆分 | [模块与目录](docs/rule/modules.md) |
-| 新增业务模块、改变启动端装配或部署 | [模块接入清单](docs/rule/modules.md#模块接入清单) |
-| Admin/H5 复用同一业务、独立发布二方包 | [共用业务模块](docs/rule/modules.md#共用业务模块) |
+| 新增业务模块、改变应用装配或部署 | [模块接入清单](docs/rule/modules.md#模块接入清单) |
+| Admin/H5 复用同一业务 | [共用业务模块](docs/rule/modules.md#共用业务模块) |
 | Java 命名、常量、枚举、注释 | [Java 编码](docs/rule/java-coding.md) |
 | 领域术语、聚合、状态流转、多入口复用 | [领域模型](docs/rule/domain.md) |
 | 事务、幂等、并发、线程池、性能 | [事务与并发](docs/rule/consistency.md) |

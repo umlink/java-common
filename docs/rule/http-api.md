@@ -2,7 +2,7 @@
 
 ## 路由与拦截
 
-业务路径由公共根、业务模块段、访问端和资源组成。根路径 `platform.api.prefix` 默认在 `platform-web.yml` 定义，以斜杠开头、可有多段；`platform.api.modules.<业务>` 在启动端业务 profile 中定义。同一网关下业务段唯一、两端共用，路径段使用小写字母、数字和连字符。Controller 和鉴权共用 `ApiPaths.ROOT` 与本端 Routes，网关按端转发完整路径。
+业务路径由公共根、业务模块段、访问端和资源组成。根路径 `platform.api.prefix` 默认在 `platform-web.yml` 定义，以斜杠开头、可有多段；`platform.api.modules.<业务>` 在应用的业务 profile 中定义。业务段全应用唯一、不同访问端共用，路径段使用小写字母、数字和连字符。Controller 和鉴权共用 `ApiPaths.ROOT` 与本端 Routes，网关向同一应用转发完整路径。
 
 公共请求级逻辑归 `web/filter/`，依赖 MVC 处理器的拦截归 `web/interceptor/`，异常映射归 `web/advice/`。业务表达失败原因，访问端映射 HTTP；认证失败由安全过滤链处理。
 
@@ -46,12 +46,12 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 ## 错误码与验证
 
-同一失败且调用方处理相同，复用[通用码](../../shared/platform-common/src/main/java/com/example/platform/common/web/ApiError.java)。业务特有码由访问端实现 [ErrorCode](../../shared/platform-common/src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布码可扩展，原值和含义保持稳定。
+同一失败且调用方处理相同，复用[通用码](../../src/main/java/com/example/platform/common/web/ApiError.java)。业务特有码由访问端实现 [ErrorCode](../../src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布码可扩展，原值和含义保持稳定。
 
 公布每个接口的成功、需特殊处理的错误码及重试条件。客户端先处理 HTTP 语义，再按已知 code 分支，未知码按 HTTP 状态类别处理。超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。现有接口见 [Agent 创建契约](../../README.md#创建-agent)。
 
 ## OpenAPI
 
-- Admin 和 H5 各自生成已注册的业务接口。路径、方法和 DTO 优先从代码推导。注解归 Controller 或 HTTP DTO，用于补充权限、校验语义、幂等条件及特定错误；服务端注入参数从文档隐藏。
+- 应用生成已启用的业务接口文档，当前扫描管理端 Controller。路径、方法和 DTO 优先从代码推导。注解归 Controller 或 HTTP DTO，用于补充权限、校验语义、幂等条件及特定错误；服务端注入参数从文档隐藏。
 - 按实际 HTTP 状态、媒体类型和 Schema 描述响应。成功 JSON 保留 `ApiResponse<T>` 的实际数据类型，失败 JSON 的 Schema 将 `data` 声明为必填且类型为 `null`。无正文响应省略 content。OpenAPI JSON/YAML 直接返回原生格式。
 - `/v3/api-docs`、`/v3/api-docs.yaml`、`/v3/api-docs/swagger-config`、`/swagger-ui.html` 和 `/swagger-ui/**` 专用于接口文档。修改开关或路径时同步验证安全链、文档读取和业务鉴权。接口契约变更时核对生成结果及实际 HTTP 响应。[启用方式](../../README.md#接口文档)

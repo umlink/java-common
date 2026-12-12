@@ -2,8 +2,10 @@
 !pom.xml
 !mvnw
 !.mvn
-!shared
-!platform-*
+!.mvn/**
+!src
+!src/main
+!src/main/**
 **/target
 **/src/test
 **/.env*
