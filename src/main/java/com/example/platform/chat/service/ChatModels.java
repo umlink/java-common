@@ -1,0 +1,111 @@
+package com.example.platform.chat.service;
+
+import com.example.platform.chat.config.ChatCatalog.Target;
+import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Model;
+import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatInputs.Selection;
+import com.example.platform.chat.mapper.ChatInputMapper;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+
+@Service
+@Profile(ChatSettings.PROFILE)
+public class ChatModels {
+    private final ChatInputMapper mapper;
+    private final ChatCatalog catalog;
+    private final Target fallback;
+
+    public ChatModels(ChatInputMapper mapper, ChatCatalog catalog, ChatSettings settings) {
+        this.mapper = mapper;
+        this.catalog = catalog;
+        fallback = new Target(settings.modelUrl(), settings.apiKey(), settings.model(), catalog.defaultProvider(),
+                List.of(), false, false, false, 0);
+    }
+
+    public record Choice(String modelId, String displayName, String provider, String modelVersion,
+                         boolean supportsMultimodal, boolean textFiles, List<String> reasoningEfforts) {}
+
+    public List<Choice> list() {
+        List<Choice> result = new ArrayList<>();
+        result.add(choice(legacy(), fallback));
+        for (Model model : mapper.models()) {
+            Target target = catalog.targets().get(model.id());
+            if (model.enabled() && target != null) result.add(choice(model, target));
+        }
+        return result;
+    }
+
+    public List<Model> registrations() { return mapper.models(); }
+
+    public void register(String id, String name, boolean images, boolean textFiles, List<String> efforts, boolean enabled) {
+        Target target = catalog.targets().get(id);
+        if (!id.matches("[a-z0-9_-]{1,64}") || target == null || name == null || name.isBlank()
+                || name.length() > 80 || name.codePoints().anyMatch(Character::isISOControl)
+                || images && !target.images() || textFiles && !target.textFiles()
+                || efforts == null || efforts.stream().anyMatch(e -> e == null || !target.efforts().contains(e))) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+        mapper.saveModel(new Model(id, name.strip(), images, textFiles,
+                String.join(",", efforts.stream().distinct().toList()), enabled));
+    }
+
+    private Model legacy() {
+        return new Model("default", fallback.model().substring(0, Math.min(80, fallback.model().length())),
+                false, false, "", true);
+    }
+
+    private Choice choice(Model model, Target target) {
+        boolean storage = catalog.storage() != null;
+        boolean images = storage && model.images() && target.images();
+        boolean files = storage && model.textFiles() && target.textFiles();
+        List<String> efforts = java.util.Arrays.stream(model.efforts().split(",")).filter(target.efforts()::contains).toList();
+        String version = ChatIdentity.digest(model.id(), target.url(), target.model(), target.provider(),
+                String.join(",", efforts), Boolean.toString(images), Boolean.toString(files),
+                Boolean.toString(target.completionTokens()), Integer.toString(target.imageBudget()));
+        return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts);
+    }
+
+    public record Resolved(Selection selection, Target target, Choice choice) {}
+
+    public Resolved resolve(String id, String version, String effort) {
+        boolean legacy = id == null || "default".equals(id);
+        Target target = legacy ? fallback : catalog.targets().get(id);
+        Model row = legacy ? legacy() : mapper.model(id);
+        if (target == null || row == null || !row.enabled()) throw new ChatFailure(ChatError.MODEL_CHANGED);
+        Choice choice = choice(row, target);
+        if ((!legacy || version != null) && !choice.modelVersion().equals(version)
+                || effort != null && !choice.reasoningEfforts().contains(effort)) {
+            throw new ChatFailure(ChatError.MODEL_CHANGED);
+        }
+        return new Resolved(new Selection(choice.modelId(), row.displayName(), target.provider(),
+                choice.modelVersion(), effort), target, choice);
+    }
+
+    public Resolved forRun(String run) {
+        Selection s = mapper.selection(run);
+        return s == null ? resolve(null, null, null) : resolve(s.modelId(), s.modelVersion(), s.effort());
+    }
+
+    public Resolved select(String session, Options options, String retry) {
+        Selection old = retry == null ? null : mapper.selection(retry);
+        Resolved result = options.modelId() == null && old != null
+                ? resolve(old.modelId(), old.modelVersion(), old.effort())
+                : resolve(options.modelId(), options.modelVersion(), options.reasoningEffort());
+        String recipient = result.target().provider();
+        boolean changed = retry != null && !Objects.equals(recipient,
+                old == null ? fallback.provider() : old.provider());
+        if ((changed || mapper.otherProvider(session, recipient, fallback.provider()))
+                && (!catalog.allowProviderSwitch() || !options.allowProviderChange())) {
+            throw new ChatFailure(catalog.allowProviderSwitch() ? ChatError.CONFIRM_PROVIDER : ChatError.PROVIDER_BLOCKED);
+        }
+        return result;
+    }
+}

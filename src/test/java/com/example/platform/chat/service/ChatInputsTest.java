@@ -1,0 +1,53 @@
+package com.example.platform.chat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatInputs.Stored;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class ChatInputsTest {
+    @Test
+    void keepsLegacyDigestButDistinguishesOrderAndConsent() {
+        var legacy = new Options(null, null, null, null, false);
+        assertThat(legacy.digest("s", "hello", null)).isEqualTo(ChatIdentity.digest("send", "s", "hello"));
+        var ids = List.of(ChatIdentity.id(), ChatIdentity.id());
+        String digest = new Options("vision", "v", "high", ids, false).digest("s", "hello", null);
+        assertThat(digest)
+                .isNotEqualTo(new Options("vision", "v", "high", ids.reversed(), false).digest("s", "hello", null))
+                .isNotEqualTo(new Options("vision", "v", "high", ids, true).digest("s", "hello", null));
+    }
+
+    @Test
+    void rejectsAmbiguousOrMalformedOptions() {
+        String id = ChatIdentity.id();
+        assertThatThrownBy(() -> new Options(null, null, null, List.of(id, id), false))
+                .isInstanceOf(ChatFailure.class);
+        assertThatThrownBy(() -> new Options(null, null, null, List.of("file"), false))
+                .isInstanceOf(ChatFailure.class);
+        assertThatThrownBy(() -> new Options("vision", null, "high", null, false))
+                .isInstanceOf(ChatFailure.class);
+        assertThatThrownBy(() -> new Options(null, null, "high", null, false))
+                .isInstanceOf(ChatFailure.class);
+    }
+
+    @Test
+    void reservesBudgetForTheWholeCurrentTurnBeforeAcceptance() {
+        var settings = mock(ChatSettings.class);
+        when(settings.contextTokens()).thenReturn(16384);
+        when(settings.maxOutputTokens()).thenReturn(4096);
+        when(settings.systemPrompt()).thenReturn("");
+        var image = new Stored("id", "owner", null, "key", "a.png", "image/png", 65536, "READY", null);
+        var text = new Stored("id", "owner", null, "key", "b.txt", "text/plain", 65536, "READY", null);
+        assertThat(ChatContextService.remaining(settings, "", List.of(image), 4096)).isPositive();
+        assertThatThrownBy(() -> ChatContextService.remaining(settings, "", List.of(text), 4096))
+                .isInstanceOf(ChatFailure.class).hasMessage("CONTEXT_LIMIT");
+    }
+}

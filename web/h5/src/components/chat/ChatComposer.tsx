@@ -1,9 +1,16 @@
+import { useRef } from "react";
+import type { ChatInputs } from "@/hooks/useChatInputs";
+import type { ChatApi } from "@/api/chat";
+import { effortName } from "@/state/chatInputs";
+import { Attachment } from "./Attachment";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Select } from "@base-ui/react/select";
 import { ArrowUp, Check, ChevronDown, Plus, Square } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 
 interface Props {
+  inputs: ChatInputs;
+  api: ChatApi;
   draft: string;
   onDraft: (value: string) => void;
   onSend: () => void;
@@ -14,25 +21,26 @@ interface Props {
   disabled: boolean;
 }
 const desktopKeyboard = "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
-const modelOptions = ["Flash", "Pro", "Lite"];
-const reasoningOptions = ["推理 · 低", "推理 · 中", "推理 · 高"];
-
-function PreviewSelect({ label, options, initial }: { label: string; options: string[]; initial: string }) {
+function Picker({ label, options, current, onSelect, locked }: {
+  label: string; options: { label: string; value: string }[]; current: string;
+  onSelect: (value: string) => void; locked: boolean;
+}) {
   return (
-    <Select.Root defaultValue={initial} items={options.map(value => ({ value, label: value }))}>
+    <Select.Root disabled={locked} value={current} items={options}
+      onValueChange={value => { if (value !== null) onSelect(value); }}>
       <Select.Trigger aria-label={label}
         render={<InputGroupButton variant="outline" size="sm" className="h-8 gap-1 px-2 text-xs" />}>
-        <Select.Value />
+        <Select.Value className="max-w-24 truncate" />
         <Select.Icon><ChevronDown aria-hidden="true" className="size-3" /></Select.Icon>
       </Select.Trigger>
       <Select.Portal>
         <Select.Positioner side="top" sideOffset={6} align="start" alignItemWithTrigger={false} className="z-20">
           <Select.Popup className="min-w-32 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md">
             {options.map(option => (
-              <Select.Item key={option} value={option}
+              <Select.Item key={option.value} value={option.value}
                 className="flex min-h-11 cursor-default items-center justify-between gap-3 rounded-md px-2
                   outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
-                <Select.ItemText>{option}</Select.ItemText>
+                <Select.ItemText>{option.label}</Select.ItemText>
                 <Select.ItemIndicator><Check aria-hidden="true" className="size-4" /></Select.ItemIndicator>
               </Select.Item>
             ))}
@@ -43,8 +51,14 @@ function PreviewSelect({ label, options, initial }: { label: string; options: st
   );
 }
 
-export function ChatComposer({ draft, onDraft, onSend, onStop, sending, active, retrySend, disabled }: Props) {
-  const canSend = !sending && !active && !disabled && draft.trim() !== "";
+export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, sending, active, retrySend, disabled }: Props) {
+  const picker = useRef<HTMLInputElement>(null);
+  const { model, files, uploading } = inputs;
+  const locked = sending || active || disabled || retrySend || uploading;
+  const accept = [model?.supportsMultimodal && ".jpg,.jpeg,.png", model?.textFiles && ".txt,.md,.markdown"]
+    .filter(Boolean).join(",");
+  const canSend = !sending && !active && !disabled && (retrySend ||
+    (inputs.ready && Boolean(draft.trim() || files.length)));
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,18 +73,44 @@ export function ChatComposer({ draft, onDraft, onSend, onStop, sending, active, 
   }
 
   return (
-    <form onSubmit={submit} data-slot="chat-composer" className="pointer-events-auto mx-auto w-full max-w-3xl"
+    <form onSubmit={submit}
+      onDragOver={e => e.preventDefault()}
+      onDrop={e => {
+        e.preventDefault();
+        if (!locked) void inputs.upload(Array.from(e.dataTransfer.files));
+      }} data-slot="chat-composer" className="pointer-events-auto mx-auto w-full max-w-3xl"
       aria-label="发送消息" aria-busy={sending}>
+      {inputs.error && <div role="alert" className="mb-2 text-sm">{inputs.error}</div>}
+      <input type="file" hidden multiple ref={picker} accept={accept} disabled={!accept || locked}
+        onChange={e => {
+          void inputs.upload(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }} />
       <InputGroup>
+        {(files.length > 0 || uploading) && <InputGroupAddon align="block-start" className="min-w-0 overflow-x-auto">
+          {files.map(file => <Attachment key={file.id} api={api} file={file}
+            onRemove={locked ? undefined : () => inputs.remove(file.id)} />)}
+          {uploading && <span role="status" className="shrink-0">上传中…</span>}
+        </InputGroupAddon>}
         <InputGroupTextarea value={draft} onChange={event => onDraft(event.target.value)}
+          onPaste={e => {
+            if (!e.clipboardData.files.length) return;
+            e.preventDefault();
+            if (!locked) void inputs.upload(Array.from(e.clipboardData.files));
+          }}
           onKeyDown={handleKey} aria-label="消息" placeholder="输入消息" enterKeyHint="enter" rows={1}
           className="min-h-12 max-h-28 overflow-y-auto overscroll-contain px-4 pt-3 pb-2"
           readOnly={retrySend || sending} disabled={disabled && !retrySend} />
         <InputGroupAddon align="block-end">
-          <div className="mr-auto flex items-center gap-1">
-            <InputGroupButton variant="outline" size="icon-sm" aria-label="添加附件" disabled><Plus /></InputGroupButton>
-            <PreviewSelect label="模型预览" options={modelOptions} initial="Flash" />
-            <PreviewSelect label="推理强度预览" options={reasoningOptions} initial="推理 · 中" />
+          <div className="mr-auto flex min-w-0 items-center gap-1">
+            {accept && <InputGroupButton variant="outline" size="icon-sm" aria-label="添加附件"
+              disabled={locked} onClick={() => picker.current?.click()}><Plus /></InputGroupButton>}
+            {inputs.models.length > 0 && <Picker label="模型" current={model?.modelId ?? ""} locked={locked}
+              options={inputs.models.map(m => ({ value: m.modelId, label: m.displayName }))}
+              onSelect={id => inputs.select(id, inputs.effort)} />}
+            {model && model.reasoningEfforts.length > 0 && <Picker label="思考等级" current={inputs.effort} locked={locked}
+              options={["", ...model.reasoningEfforts].map(value => ({ value, label: effortName(value) }))}
+              onSelect={effort => inputs.select(model.modelId, effort)} />}
           </div>
           {active
             ? <InputGroupButton type="button" variant="default" size="icon-sm"

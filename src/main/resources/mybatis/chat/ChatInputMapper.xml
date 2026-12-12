@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.chat.mapper.ChatInputMapper">
+    <select id="model" resultType="com.example.platform.chat.domain.ChatInputs$Model">
+        SELECT id, display_name, images, text_files, efforts, enabled FROM chat_model WHERE id=#{id}
+    </select>
+    <select id="models" resultType="com.example.platform.chat.domain.ChatInputs$Model">
+        SELECT id, display_name, images, text_files, efforts, enabled FROM chat_model ORDER BY id
+    </select>
+    <insert id="saveModel">
+        INSERT INTO chat_model(id, display_name, images, text_files, efforts, enabled)
+        VALUES(#{id}, #{displayName}, #{images}, #{textFiles}, #{efforts}, #{enabled}) AS incoming
+        ON DUPLICATE KEY UPDATE display_name=incoming.display_name, images=incoming.images,
+            text_files=incoming.text_files, efforts=incoming.efforts, enabled=incoming.enabled
+    </insert>
+    <select id="otherProvider" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM chat_run WHERE session_id=#{session} AND status='COMPLETED'
+            AND BINARY COALESCE(provider, #{legacy}) != BINARY #{provider})
+    </select>
+    <select id="selection" resultType="com.example.platform.chat.domain.ChatInputs$Selection">
+        SELECT model_id, model_name, provider, model_version, effort FROM chat_run WHERE id=#{run}
+    </select>
+    <update id="selectModel">
+        UPDATE chat_run SET model_id=#{m.modelId}, model_name=#{m.modelName}, provider=#{m.provider},
+            model_version=#{m.modelVersion}, effort=#{m.effort} WHERE id=#{run}
+    </update>
+    <update id="setFiles">UPDATE chat_message SET attachment_ids=#{ids} WHERE id=#{message}</update>
+    <insert id="stage">
+        INSERT INTO chat_attachment(id,owner_id,object_key,file_name,mime_type,byte_size,state,expires_at)
+        VALUES(#{id},#{ownerId},#{objectKey},#{fileName},#{mimeType},#{byteSize},'STAGING',UTC_TIMESTAMP(3) + INTERVAL 24 HOUR)
+    </insert>
+    <update id="publish">UPDATE chat_attachment SET state='READY' WHERE id=#{id} AND state='STAGING'</update>
+    <sql id="fileColumns">id, owner_id, session_id, object_key, file_name, mime_type, byte_size, state, expires_at</sql>
+    <select id="available" resultType="com.example.platform.chat.domain.ChatInputs$Stored">
+        SELECT <include refid="fileColumns"/> FROM chat_attachment WHERE id=#{id} AND owner_id=#{owner}
+            AND state='READY' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3))
+    </select>
+    <select id="historyFiles" resultType="com.example.platform.chat.domain.ChatInputs$Stored">
+        SELECT <include refid="fileColumns"/> FROM chat_attachment WHERE session_id=#{session} AND state='READY'
+        AND id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </select>
+    <update id="bind">
+        UPDATE chat_attachment SET session_id=#{session},expires_at=NULL WHERE id=#{id} AND owner_id=#{owner}
+            AND session_id IS NULL AND state='READY' AND expires_at > UTC_TIMESTAMP(3)
+    </update>
+    <select id="expired" resultType="com.example.platform.chat.domain.ChatInputs$Stored">
+        SELECT <include refid="fileColumns"/> FROM chat_attachment WHERE expires_at &lt;= UTC_TIMESTAMP(3)
+        AND session_id IS NULL ORDER BY expires_at, id LIMIT 50
+    </select>
+    <update id="markDeleting">
+        UPDATE chat_attachment SET state='DELETING', expires_at=UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE
+        WHERE id=#{id} AND session_id IS NULL AND expires_at &lt;= UTC_TIMESTAMP(3)
+    </update>
+    <delete id="removed">DELETE FROM chat_attachment WHERE id=#{id} AND state='DELETING' AND session_id IS NULL</delete>
+</mapper>

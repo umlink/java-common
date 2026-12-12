@@ -236,6 +236,10 @@ SSE 发送 `delta` 与 `terminal`。增量有十进制 id；终态通知没有 i
 
 排队固定 30 秒。其余为联调起点。上下文预算以 UTF-8 字节数作保守估算，为输出、系统提示和消息封装预留空间；按实际供应商模型配置预算。生产配置要限制请求体、代理写超时并关闭 SSE 缓冲。
 
+### 可选模型与附件
+
+原配置保留默认文本模型。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位。私有 OSS 配置完成后才能启用 JPEG、PNG、UTF-8 TXT 和 Markdown 输入。模型仍只输出文字。
+
 ### 双实例联调
 
 使用本机隔离的 MySQL 8.4（库名须以 `_test` 结尾）和 Redis，设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`、`CHAT_TEST_REDIS_PORT`。测试客户端需要 Python 3 和 OpenSSL。

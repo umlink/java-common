@@ -5,6 +5,8 @@ import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatInputs;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
@@ -13,6 +15,7 @@ import com.example.platform.chat.domain.ChatState.Run;
 import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.Snapshot;
 import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.mapper.ChatMapper;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -36,7 +39,15 @@ public class ChatRunTransactions {
     private final ChatMapper mapper;
     private final ChatSettings settings;
 
-    public ChatRunTransactions(ChatMapper mapper, ChatSettings settings) {
+    private final ChatInputMapper inputs;
+    private final ChatModels models;
+    private final ChatFiles files;
+
+    public ChatRunTransactions(ChatMapper mapper, ChatSettings settings, ChatInputMapper inputs,
+                               ChatModels models, ChatFiles files) {
+        this.inputs = inputs;
+        this.models = models;
+        this.files = files;
         this.mapper = mapper;
         this.settings = settings;
     }
@@ -53,11 +64,11 @@ public class ChatRunTransactions {
 
     @Transactional(timeout = 3)
     public Accepted accept(String owner, String sessionId, String id, String key, String hash,
-                           String text, String retryId, String firstTitle) {
+                           String text, String retryId, String firstTitle, Options options) {
         // SQL failures here precede commit. The proxy rolls back before the caller releases quota.
         try {
             if (firstTitle != null) mapper.insertSession(sessionId, owner, firstTitle);
-            return insertAccepted(owner, sessionId, id, key, hash, text, retryId);
+            return insertAccepted(owner, sessionId, id, key, hash, text, retryId, options);
         } catch (DuplicateKeyException conflict) {
             throw conflict;
         } catch (DataAccessException | TransactionException failure) {
@@ -84,7 +95,7 @@ public class ChatRunTransactions {
     }
 
     private Accepted insertAccepted(String owner, String sessionId, String id, String key, String hash,
-                                    String text, String retryId) {
+                                    String text, String retryId, Options options) {
         var session = mapper.lockSession(sessionId, owner);
         if (session == null) {
             throw new ChatFailure(ChatError.NOT_FOUND);
@@ -109,9 +120,18 @@ public class ChatRunTransactions {
             }
             userId = target.userMessageId();
         }
+        var resolved = models.select(sessionId, options, retryId);
+        var ids = retryId == null ? options.attachmentIds() : ChatInputs.ids(mapper.message(userId).attachmentIds());
+        if (!ids.isEmpty()) {
+            var attachments = files.resolve(owner, sessionId, ids, resolved.choice(), retryId == null);
+            String question = retryId == null ? text : mapper.message(userId).body();
+            ChatContextService.remaining(settings, question, attachments, resolved.target().imageBudget());
+            if (retryId == null) inputs.setFiles(userId, String.join(",", ids));
+        }
         String assistant = ChatIdentity.id();
         mapper.insertMessage(assistant, sessionId, seq, "assistant", "");
         mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS);
+        inputs.selectModel(id, resolved.selection());
         if (mapper.occupy(sessionId, id, seq + 1) != 1) {
             throw new IncorrectUpdateSemanticsDataAccessException("Locked chat session could not be occupied");
         }

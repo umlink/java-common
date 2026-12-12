@@ -4,6 +4,7 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.SessionItem;
@@ -20,8 +21,8 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.CannotCreateTransactionException;
-import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.UnexpectedRollbackException;
 
 @Service
 @Profile(ChatSettings.PROFILE)
@@ -46,22 +47,22 @@ public class ChatRunService {
         this.readers = readers;
     }
 
-    public Accepted send(String owner, Instant expires, String sessionId, String key, String text) {
-        context.validateQuestion(text);
-        return submit(owner, expires, sessionId, key, text, null, null);
+    public Accepted send(String owner, Instant expires, String sessionId, String key, String text, Options options) {
+        context.validateQuestion(text, !options.attachmentIds().isEmpty());
+        return submit(owner, expires, sessionId, key, text, null, null, options);
     }
 
-    public Started start(String owner, Instant expires, String key, String text) {
+    public Started start(String owner, Instant expires, String key, String text, Options options) {
         validateKey(key);
-        context.validateQuestion(text);
+        context.validateQuestion(text, !options.attachmentIds().isEmpty());
         String seed = ChatIdentity.digest("chat-start", owner, key);
         String sessionId = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
-        Accepted run = submit(owner, expires, sessionId, key, text, null, title(text));
+        Accepted run = submit(owner, expires, sessionId, key, text, null, text.isBlank() ? "附件对话" : title(text), options);
         return new Started(tx.sessionItem(owner, sessionId), run.replayed());
     }
 
-    public Accepted regenerate(String owner, Instant expires, String oldRun, String key) {
-        return submit(owner, expires, tx.sessionOf(oldRun, owner), key, null, oldRun, null);
+    public Accepted regenerate(String owner, Instant expires, String oldRun, String key, Options options) {
+        return submit(owner, expires, tx.sessionOf(oldRun, owner), key, null, oldRun, null, options);
     }
 
     private static void validateKey(String key) {
@@ -88,10 +89,10 @@ public class ChatRunService {
     }
 
     private Accepted submit(String owner, Instant expires, String sessionId, String key, String text, String retry,
-                            String firstTitle) {
+                            String firstTitle, Options options) {
         validateKey(key);
         boolean starting = firstTitle != null;
-        String hash = ChatIdentity.digest(retry == null ? "send" : "regenerate", sessionId, retry == null ? text : retry);
+        String hash = options.digest(sessionId, text, retry);
         Accepted prior = tx.existing(owner, sessionId, key, hash, starting);
         if (prior != null) {
             return prior;
@@ -108,7 +109,7 @@ public class ChatRunService {
         }
         Accepted result;
         try {
-            result = tx.accept(owner, sessionId, candidate, key, hash, text, retry, firstTitle);
+            result = tx.accept(owner, sessionId, candidate, key, hash, text, retry, firstTitle, options);
         } catch (ChatFailure ex) {
             redis.releaseRun(owner, candidate, true);
             throw ex;

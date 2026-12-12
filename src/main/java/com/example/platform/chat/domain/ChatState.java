@@ -29,14 +29,17 @@ public final class ChatState {
     }
 
     public record View(String runId, String assistantMessageId, ChatRunStatus status,
-                       ChatDeliveryMode deliveryMode, String text, long snapshotSeq, String errorCode) {}
+                       ChatDeliveryMode deliveryMode, String text, long snapshotSeq, String errorCode,
+                       String modelId, String modelName, String provider, String effort) {}
 
     public record Message(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
-                          String runId, ChatRunStatus status, Long snapshotSeq) {}
+                          String runId, ChatRunStatus status, Long snapshotSeq, String attachmentIds,
+                          String modelId, String modelName, String provider, String effort) {}
 
     public record ActiveRun(String runId, String assistantMessageId, ChatRunStatus status) {}
 
-    public record History(List<Message> messages, Long nextBeforeMessageSeq, ActiveRun activeRun) {}
+    public record History(List<Message> messages, Long nextBeforeMessageSeq, ActiveRun activeRun,
+                          java.util.Map<String, ChatInputs.FileInfo> files) {}
 
     public record SessionItem(String id, String title, LocalDateTime createdAt, LocalDateTime updatedAt) {}
 
@@ -48,9 +51,9 @@ public final class ChatState {
 
     public record Snapshot(long seq, String text) {}
 
-    public record Turn(String question, String answer) {}
+    public record Turn(String question, String answer, boolean withFiles) {}
 
-    public record Input(String role, String content) {}
+    public record Input(String role, Object content) {}
 
     public record Lease(LocalDateTime now, LocalDateTime leaseUntil, LocalDateTime deadlineAt) {}
 

@@ -29,6 +29,7 @@ GATE = NAMESPACE + ":chat:v13:admission"
 ISSUER = "https://chat-it.example.test"
 AUD = "chat-integration"
 PREFIX = "/api/chat/h5"
+INPUTS = os.environ.get("CHAT_TEST_INPUTS") == "1"
 AUTH = os.environ.get("CHAT_TEST_LOCAL_AUTH") == "1"
 ADMIN_ISSUER = "https://admin-it.example.test"
 ADMIN_AUD = "admin-integration"
@@ -181,6 +182,9 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT):
             "H5_JWT_PRIVATE_KEY": (root / "h5-private.pem").as_uri(),
             "H5_JWT_PUBLIC_KEY": (root / "h5-public.pem").as_uri(),
         })
+    if INPUTS:
+        from chat_inputs_fixture import settings
+        env.update(settings(root, upstream))
     log = work / "app.log"
     with log.open("wb") as out:
         p = subprocess.Popen([JAVA, "-jar", JAR, "--server.address=127.0.0.1", "--server.port=0"],
@@ -328,6 +332,87 @@ def exercise_degraded_readiness(healthy, degraded, owner):
         Model.pause.set()
 
 
+def exercise_inputs(a, b, key, owner, stranger):
+    admin = jwt(key, "models", ADMIN_ISSUER, ADMIN_AUD, "chat.model.write")
+    path = "/api/chat/admin/models/vision"
+    body = {"displayName": "视觉", "supportsMultimodal": True, "textFiles": True,
+            "reasoningEfforts": ["low", "high"], "enabled": True}
+    assert api(a, path, owner, 401, body, "PUT") == "UNAUTHENTICATED"
+    limited = jwt(key, "limited", ADMIN_ISSUER, ADMIN_AUD, "user.write")
+    assert api(a, path, limited, 403, body, "PUT") == "FORBIDDEN"
+    api(a, path, admin, 400, {**body, "reasoningEfforts": ["medium"]}, "PUT")
+    api(a, path, admin, 200, body, "PUT")
+    model = next(m for m in api(b, PREFIX + "/models", owner, 200) if m["modelId"] == "vision")
+    assert model["supportsMultimodal"] and model["reasoningEfforts"] == ["low", "high"]
+    assert "url" not in model and "apiKey" not in model
+
+    def upload(name, mime, data):
+        payload = (f'--fixture\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                   f'Content-Type: {mime}\r\n\r\n').encode() + data + b"\r\n--fixture--\r\n"
+        req = urllib.request.Request(a + PREFIX + "/attachments", data=payload, headers={
+            "Authorization": "Bearer " + owner, "Content-Type": "multipart/form-data; boundary=fixture"})
+        with OPENER.open(req, timeout=20) as result:
+            assert result.status == 201
+            return json.load(result)["data"]["id"]
+
+    for name, mime, content in [("fake.png", "image/png", b"not a png"),
+                                ("bad.txt", "text/plain", bytes([255])),
+                                ("large.md", "text/markdown", b"x" * 65537)]:
+        try:
+            upload(name, mime, content)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                assert exc.code == 400 and json.load(exc)["code"] == "UNSUPPORTED_FILE"
+        else:
+            raise AssertionError("invalid upload accepted")
+    text = upload("hello.txt", "text/plain", b"fixture-value")
+    image = upload("test.png", "image/png", base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    access = PREFIX + f"/attachments/{image}/access?purpose=preview"
+    assert api(b, access, stranger, 404) == "NOT_FOUND"
+    url = api(b, access, owner, 200)["url"]
+    assert url.startswith("https://files.example.test/") and "x-oss-signature=" in url
+    assert "x-oss-process=" in url
+    download = api(b, PREFIX + f"/attachments/{text}/access?purpose=download", owner, 200)["url"]
+    assert "response-content-disposition=attachment" in download
+    api(a, PREFIX + f"/attachments/{text}/access?purpose=original", owner, 400)
+    start = PREFIX + "/sessions/start"
+    data = {"text": "", "clientRequestId": "image", "modelId": "vision", "modelVersion": model["modelVersion"],
+            "reasoningEffort": "high", "attachmentIds": [text, image]}
+    calls = len(Model.requests)
+    oversized = upload("long.txt", "text/plain", b"x" * 32768)
+    # Roll back the first attachment binding and the provisional session on budget failure.
+    assert api(a, start, owner, 400, {**data, "clientRequestId": "budget",
+                                     "attachmentIds": [text, oversized]}) == "CONTEXT_LIMIT"
+    api(a, start, stranger, 400, data)
+    api(a, start, owner, 400, {**data, "reasoningEffort": "medium"})
+    session = api(b, start, owner, 202, data)["id"]
+    history = PREFIX + f"/sessions/{session}/messages"
+    assert api(a, start, owner, 200, data)["id"] == session
+    api(b, start, owner, 409, {**data, "attachmentIds": [image, text]})
+    api(a, start, owner, 400, {**data, "clientRequestId": "another"})
+    rows = until(lambda: api(a, history, owner, 200), lambda h: not h["activeRun"])["messages"]
+    assert [f["id"] for f in rows[0]["attachments"]] == [text, image]
+    assert rows[1]["modelName"] == "视觉" and rows[1]["status"] == "COMPLETED", rows
+    assert len(Model.requests) == calls + 1
+    sent = Model.requests[-1]
+    assert sent["model"] == "test-vision" and sent["reasoning_effort"] == "high"
+    assert "max_completion_tokens" in sent and "max_tokens" not in sent
+    parts = sent["messages"][-1]["content"]
+    assert "fixture-value" in parts[1]["text"] and parts[2]["image_url"]["url"].startswith("data:image/png;base64,")
+    send = PREFIX + f"/sessions/{session}/runs"
+    switch = {"text": "继续", "clientRequestId": "switch"}
+    assert api(a, send, owner, 400, switch) == "CONFIRM_PROVIDER"
+    api(a, send, owner, 202, {**switch, "allowProviderChange": True})
+    until(lambda: api(b, history, owner, 200), lambda h: not h["activeRun"])
+    assert "fixture-value" not in str(Model.requests[-1]) and "base64," not in str(Model.requests[-1])
+    api(a, path, admin, 200, {**body, "enabled": False}, "PUT")
+    assert api(b, start, owner, 400, {**data, "clientRequestId": "disabled"}) == "MODEL_CHANGED"
+    assert api(b, start, owner, 200, data)["id"] == session
+    api(a, path, admin, 200, body, "PUT")
+    print("Chat inputs: admin, typed upload, cross-node access, replay, model/effort, privacy, history.")
+
+
 def exercise_native_auth(a, b, key, stream_log):
     base = "/api/user/h5"
     admin = "/api/user/admin/users"
@@ -374,6 +459,8 @@ def exercise_native_auth(a, b, key, stream_log):
     assert api(a, admin, owner["accessToken"], 401, creds[0]) == "UNAUTHENTICATED"
     scenario(a, b, restored["accessToken"], stranger["accessToken"], stream_log)
     exercise_first_message(a, b, restored["accessToken"], stranger["accessToken"])
+    if INPUTS:
+        exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"])
     _, cleared = access(b, "/logout", raw)
     assert cleared and "Max-Age=0" in cleared
     access(a, "/session", raw, status=401)
@@ -422,6 +509,10 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
         try:
             redis("SET", GATE, "OPEN", "EX", "300")
             with ExitStack() as stack:
+                if INPUTS:
+                    assert AUTH
+                    from chat_inputs_fixture import serve
+                    serve(root, stack)
                 url = f"http://127.0.0.1:{provider.server_port}"
                 a = stack.enter_context(packaged(root, "a", url))
                 b = stack.enter_context(packaged(root, "b", url))

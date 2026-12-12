@@ -4,10 +4,12 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs;
 import com.example.platform.chat.domain.ChatState.History;
 import com.example.platform.chat.domain.ChatState.Message;
 import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.SessionPage;
+import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.mapper.ChatMapper;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -23,7 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class ChatSessionService {
     private final ChatMapper mapper;
 
-    public ChatSessionService(ChatMapper mapper) {
+    private final ChatInputMapper inputs;
+
+    public ChatSessionService(ChatMapper mapper, ChatInputMapper inputs) {
+        this.inputs = inputs;
         this.mapper = mapper;
     }
 
@@ -67,7 +72,12 @@ public class ChatSessionService {
         Long cursor = rows.size() > limit ? page.getFirst().messageSeq() : null;
         // The page and the active run use the same primary-database snapshot.
         var active = session.activeRunId() == null ? null : mapper.activeRun(session.activeRunId());
-        return new History(List.copyOf(page), cursor, active);
+        var ids = page.stream().flatMap(m -> ChatInputs.ids(m.attachmentIds()).stream()).distinct().toList();
+        var files = new java.util.HashMap<String, ChatInputs.FileInfo>();
+        if (!ids.isEmpty()) {
+            inputs.historyFiles(sessionId, ids).forEach(file -> files.put(file.id(), file.info()));
+        }
+        return new History(List.copyOf(page), cursor, active, files);
     }
 
     private static void pageSize(int limit) {

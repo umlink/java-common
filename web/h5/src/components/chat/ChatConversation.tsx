@@ -1,3 +1,5 @@
+import { useChatInputs } from "@/hooks/useChatInputs";
+import { effortName } from "@/state/chatInputs";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageCircle } from "lucide-react";
 import type { ChatApi } from "@/api/chat";
@@ -21,8 +23,10 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   const layoutRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const { history, error: historyError, paging, more, refresh } = useChatHistory(api, sessionId);
+  const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
+  const inputs = useChatInputs(api, latestAssistant);
   const { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate } =
-    useChatRun(api, sessionId, refresh, refreshSessions, onStarted);
+    useChatRun(api, sessionId, refresh, refreshSessions, onStarted, inputs.models);
 
   useEffect(() => { if (history?.activeRun) resume(history.activeRun); }, [history?.activeRun, resume]);
 
@@ -43,6 +47,8 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
     const loaded = history?.messages ?? [];
     for (const message of loaded) {
       messages.set(message.id, { id: message.id, role: message.role,
+        attachments: message.attachments,
+        modelLabel: message.modelName ? message.modelName + " · " + effortName(message.reasoningEffort) : undefined,
         body: terminal.get(message.id)?.text ?? message.body });
     }
     for (const { value, text } of inserts) {
@@ -58,15 +64,17 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
       const existing = loaded.find(m => m.id === run.assistantMessageId);
       // Until the snapshot arrives, a live history response may already include a newer persisted prefix.
       if (run.text || !isActive(run.status) || !existing?.body) {
-        messages.set(run.assistantMessageId, { id: run.assistantMessageId, role: ROLE.assistant, body: run.text });
+        messages.set(run.assistantMessageId, {
+          modelLabel: run.modelName ? run.modelName + " · " + effortName(run.reasoningEffort)
+            : messages.get(run.assistantMessageId)?.modelLabel,
+          id: run.assistantMessageId, role: ROLE.assistant, body: run.text });
       }
     }
-    return [...messages.values()].filter(message => message.body !== "");
+    return [...messages.values()].filter(message => message.body !== "" || message.attachments?.length);
   }, [history?.messages, inserts, run, terminal]);
 
   const active = Boolean(run && isActive(run.status))
     || Boolean(history?.activeRun && history.activeRun.runId !== run?.runId);
-  const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
   const latestRun = run && run.assistantMessageId === latestAssistant?.id ? run : null;
   const retryRun = pending?.kind === "regenerate" ? pending.runId : latestAssistant?.runId;
   const canRegenerate = !active && retryRun && (pending?.kind === "regenerate"
@@ -78,7 +86,8 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   return (
     <div ref={layoutRef} className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto]">
       <div className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0">
-        <ChatMessageList items={items} streamingId={run?.connection === "live" ? run.assistantMessageId : null}
+        <ChatMessageList api={api} onReference={busy || active || pending || inputs.uploading ? undefined : inputs.reference}
+          items={items} streamingId={run?.connection === "live" ? run.assistantMessageId : null}
           earlier={history?.nextBeforeMessageSeq != null}
           loadingEarlier={paging} loadEarlier={more} />
       </div>
@@ -98,14 +107,14 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-2 pb-2">
             <div role={error || historyError ? "alert" : "status"}
               className={error || historyError ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{status}</div>
-            {canRegenerate && <Button variant="outline" size="sm" className="pointer-events-auto" disabled={busy}
-              onClick={() => { if (retryRun) void regenerate(retryRun); }}>{pending?.kind === "regenerate" ? "重试发送" : "重新生成"}</Button>}
+            {canRegenerate && <Button variant="outline" size="sm" className="pointer-events-auto" disabled={busy || inputs.uploading || !inputs.model || inputs.files.length > 0}
+              onClick={() => { if (retryRun) void regenerate(retryRun, inputs.retryOptions); }}>{pending?.kind === "regenerate" ? "重试发送" : "重新生成"}</Button>}
           </div>
         )}
-        <ChatComposer draft={draft} onDraft={setDraft} active={active} sending={busy}
+        <ChatComposer api={api} inputs={inputs} draft={draft} onDraft={setDraft} active={active} sending={busy}
           disabled={(sessionId !== null && !history) || pending?.kind === "regenerate"}
           retrySend={pending?.kind === "send"}
-          onSend={() => { void send(draft).then(ok => { if (ok) setDraft(""); }); }}
+          onSend={() => { void send(draft, inputs.sendOptions).then(ok => { if (ok) { setDraft(""); inputs.clear(); } }); }}
           onStop={() => { void stop(); }} />
       </div>
     </div>

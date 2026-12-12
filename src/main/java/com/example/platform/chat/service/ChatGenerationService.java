@@ -36,6 +36,7 @@ public class ChatGenerationService {
     private final ChatRunTransactions tx;
     private final ChatContextService context;
     private final ChatRedis redis;
+    private final ChatModels models;
     private final ChatModel model;
     private final ChatSettings settings;
     private final ThreadPoolExecutor generators;
@@ -46,7 +47,8 @@ public class ChatGenerationService {
     private final ConcurrentHashMap<String, Live> active = new ConcurrentHashMap<>();
 
     public ChatGenerationService(ChatRunTransactions tx, ChatContextService context, ChatRedis redis,
-                                 ChatModel model, ChatSettings settings) {
+                                 ChatModel model, ChatSettings settings, ChatModels models) {
+        this.models = models;
         this.tx = tx;
         this.context = context;
         this.redis = redis;
@@ -107,13 +109,19 @@ public class ChatGenerationService {
             if (run == null || !valid(live)) {
                 return;
             }
-            var input = context.build(run);
+            var selected = models.forRun(id);
+            var input = context.build(run, owner, selected);
+            // Only dynamic registrations may have changed during object I/O.
+            var selection = selected.selection();
+            if (!"default".equals(selection.modelId())) {
+                models.resolve(selection.modelId(), selection.modelVersion(), selection.effort());
+            }
             if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
                 finish(id, ChatRunStatus.INTERRUPTED, ChatError.GENERATION_PAUSED, null, null, null);
                 return;
             }
             var output = new Output(id, live);
-            try (ChatModel.Call call = model.open(id, input)) {
+            try (ChatModel.Call call = model.open(id, input, selected)) {
                 consume(output, call);
             }
         } catch (Stopped ignored) {
@@ -157,7 +165,9 @@ public class ChatGenerationService {
         while (valid(output.live)) {
             ChatModel.Event event = call.next(POLL);
             output.check();
-            if (event instanceof ChatModel.Delta delta) {
+            if (event == ChatModel.Activity.REASONING) {
+                lastEvent = System.nanoTime();
+            } else if (event instanceof ChatModel.Delta delta) {
                 lastEvent = System.nanoTime();
                 if (!output.append(delta.text())) {
                     output.flush();

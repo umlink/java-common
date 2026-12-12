@@ -3,13 +3,16 @@ package com.example.platform.chat.service;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatInputs;
 import com.example.platform.chat.domain.ChatState.Input;
 import com.example.platform.chat.domain.ChatState.Run;
 import com.example.platform.chat.mapper.ChatMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -19,44 +22,71 @@ public class ChatContextService {
     private static final int MESSAGE_OVERHEAD = 8;
     private final ChatMapper mapper;
     private final ChatSettings settings;
+    private final ChatFiles files;
 
-    public ChatContextService(ChatMapper mapper, ChatSettings settings) {
+    public ChatContextService(ChatMapper mapper, ChatSettings settings, ChatFiles files) {
+        this.files = files;
         this.mapper = mapper;
         this.settings = settings;
     }
 
-    public void validateQuestion(String text) {
-        if (text == null || text.isBlank() || bytes(text) > settings.maxInputBytes()
-                || weight(text) > capacity()) {
+    public void validateQuestion(String text, boolean attached) {
+        if (text == null || (!attached && text.isBlank()) || bytes(text) > settings.maxInputBytes()
+                || weight(text) > capacity(settings)) {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
     }
 
-    List<Input> build(Run run) {
+    private static String prompt(String text) {
+        return text.isBlank() ? "请概述这些附件的主要内容" : text;
+    }
+
+    static int remaining(ChatSettings settings, String text, List<ChatInputs.Stored> attachments, int imageBudget) {
+        long budget = (long) capacity(settings) - weight(prompt(text));
+        for (var file : attachments) {
+            budget -= file.mimeType().startsWith("image/") ? imageBudget : file.byteSize() + 64;
+        }
+        if (budget < 0) throw new ChatFailure(ChatError.CONTEXT_LIMIT);
+        return (int) budget;
+    }
+
+    List<Input> build(Run run, String owner, ChatModels.Resolved selected) {
         var current = mapper.message(run.userMessageId());
-        int remaining = capacity() - weight(current.body());
-        if (remaining < 0) {
-            throw new ChatFailure(ChatError.CONTEXT_LIMIT);
+        var attachments = files.resolve(owner, run.sessionId(), ChatInputs.ids(current.attachmentIds()), selected.choice(), false);
+        String question = prompt(current.body());
+        int remaining = remaining(settings, question, attachments, selected.target().imageBudget());
+        List<Map<String, Object>> parts = new ArrayList<>();
+        parts.add(Map.of("type", "text", "text", question));
+        for (var file : attachments) {
+            boolean image = file.mimeType().startsWith("image/");
+            byte[] data = files.read(file);
+            if (image) {
+                String url = "data:" + file.mimeType() + ";base64," + Base64.getEncoder().encodeToString(data);
+                parts.add(Map.of("type", "image_url", "image_url", Map.of("url", url)));
+            } else {
+                parts.add(Map.of("type", "text", "text", "附件内容：\n" + new String(data, StandardCharsets.UTF_8)));
+            }
         }
         var result = new ArrayList<Input>();
         for (var turn : mapper.completedTurns(run.sessionId(), current.messageSeq(), settings.maxHistoryScan())) {
-            int cost = weight(turn.question()) + weight(turn.answer());
+            String prior = turn.withFiles() ? turn.question() + "（历史附件未重发）" : turn.question();
+            int cost = weight(prior) + weight(turn.answer());
             if (cost > remaining) {
                 break;
             }
             remaining -= cost;
             result.add(new Input("assistant", turn.answer()));
-            result.add(new Input("user", turn.question()));
+            result.add(new Input("user", prior));
         }
         Collections.reverse(result);
         if (!settings.systemPrompt().isBlank()) {
             result.addFirst(new Input("system", settings.systemPrompt()));
         }
-        result.add(new Input("user", current.body()));
+        result.add(new Input("user", attachments.isEmpty() ? question : parts));
         return List.copyOf(result);
     }
 
-    private int capacity() {
+    private static int capacity(ChatSettings settings) {
         return settings.contextTokens() - settings.maxOutputTokens() - weight(settings.systemPrompt()) - MESSAGE_OVERHEAD;
     }
 

@@ -62,6 +62,10 @@ public class ChatRedis {
         this.settings = settings;
     }
 
+    public void limitUploads(String owner) {
+        reserve(owner, java.util.UUID.randomUUID().toString(), 30, 60_000, "upload");
+    }
+
     public void reserveRun(String owner, String id) {
         long ttl = Duration.ofSeconds(ChatSettings.QUEUE_SECONDS + 15).plus(settings.generationTimeout()).toMillis();
         reserve(owner, id, settings.perOwnerRuns(), ttl, "generation");

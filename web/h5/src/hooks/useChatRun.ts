@@ -5,14 +5,19 @@ import { HttpError } from "../api/http";
 import { followChatRun } from "../state/followChatRun";
 import { initialRun, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun, Session } from "../types/chat";
+import type { ActiveRun, AcceptedRun, ModelChoice, Session, SendOptions } from "../types/chat";
 
-type Operation = { kind: "send"; key: string; text: string } | { kind: "regenerate"; key: string; runId: string };
+type Operation = { options?: SendOptions } & ({ kind: "send"; key: string; text: string } | { kind: "regenerate"; key: string; runId: string });
 interface Provisional { value: AcceptedRun; text: string | null }
 
 function actionMessage(error: unknown) {
   if (!(error instanceof HttpError)) return "操作结果未确认，请使用原请求重试";
   switch (error.code) {
+    case "MODEL_CHANGED": return "模型或档位已变更，请刷新后重选";
+    case "PROVIDER_BLOCKED": return "当前策略禁止跨服务商发送，请另开会话";
+    case "ATTACHMENT_UNAVAILABLE": return "附件不可用，请重新上传并发送新消息";
+    case "UNSUPPORTED_FILE": return "附件格式、大小或模型能力不匹配";
+    case "CONTEXT_LIMIT": return "附件与问题超出模型预算，请缩短输入";
     case CHAT_ERROR.busy: return "该会话已有生成任务";
     case CHAT_ERROR.conflict: return "请求内容发生冲突";
     case CHAT_ERROR.retryNotAllowed: return "当前回复不能重新生成";
@@ -22,7 +27,8 @@ function actionMessage(error: unknown) {
 }
 
 export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistory: () => Promise<void>,
-                           refreshSessions: () => Promise<void>, onStarted: (session: Session) => void) {
+                           refreshSessions: () => Promise<void>, onStarted: (session: Session) => void,
+                           models: ModelChoice[]) {
   const [run, setRun] = useState<RunState | null>(null);
   const [inserts, setInserts] = useState<Provisional[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -112,7 +118,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     startFollower();
   }, [startFollower]);
 
-  async function execute(op: Operation) {
+  async function execute(op: Operation): Promise<boolean> {
     const ctl = scope.current;
     if (!ctl || ctl.signal.aborted || working.current) return false;
     working.current = true;
@@ -121,11 +127,11 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     try {
       let value: AcceptedRun;
       if (op.kind === "regenerate") {
-        value = await api.regenerate(op.runId, op.key, ctl.signal);
+        value = await api.regenerate(op.runId, op.key, ctl.signal, op.options);
       } else if (sessionId) {
-        value = await api.send(sessionId, op.text, op.key, ctl.signal);
+        value = await api.send(sessionId, op.text, op.key, ctl.signal, op.options);
       } else {
-        const session = await api.start(op.text, op.key, ctl.signal);
+        const session = await api.start(op.text, op.key, ctl.signal, op.options);
         if (ctl.signal.aborted) return false;
         onStarted(session);
         return true;
@@ -145,6 +151,16 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       return true;
     } catch (error) {
       if (!ctl.signal.aborted) {
+        if (error instanceof HttpError && error.code === "CONFIRM_PROVIDER" && op.options) {
+          const target = models.find(m => m.modelId === op.options?.modelId && m.modelVersion === op.options.modelVersion);
+          if (!op.options.allowProviderChange && window.confirm(
+            "本次将向 " + (target?.provider ?? "其他服务商") + " 发送当前输入、所选附件及历史文字（可能包含附件信息）。确认发送？")) {
+            working.current = false;
+            return await execute({ ...op, key: crypto.randomUUID(), options: { ...op.options, allowProviderChange: true } });
+          }
+          setPending(null);
+          return false;
+        }
         const ambiguous = !(error instanceof HttpError) || error.status >= 500 || error.status === 408
           || (pending === op && error.status === 429);
         setPending(ambiguous ? op : null);
@@ -158,10 +174,10 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     }
   }
 
-  const send = (text: string) => execute(pending?.kind === "send"
-    ? pending : { kind: "send", text, key: crypto.randomUUID() });
-  const regenerate = (runId: string) => execute(pending?.kind === "regenerate"
-    ? pending : { kind: "regenerate", runId, key: crypto.randomUUID() });
+  const send = (text: string, options?: SendOptions) => execute(pending?.kind === "send"
+    ? pending : { kind: "send", text, options, key: crypto.randomUUID() });
+  const regenerate = (runId: string, options?: SendOptions) => execute(pending?.kind === "regenerate"
+    ? pending : { kind: "regenerate", runId, options, key: crypto.randomUUID() });
 
   async function stop() {
     const ctl = scope.current;

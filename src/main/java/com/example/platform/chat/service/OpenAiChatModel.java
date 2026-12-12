@@ -39,17 +39,22 @@ public class OpenAiChatModel implements ChatModel {
     }
 
     @Override
-    public Call open(String runId, List<Input> input) {
-        var request = HttpRequest.newBuilder(URI.create(settings.modelUrl()))
+    public Call open(String runId, List<Input> input, ChatModels.Resolved resolved) {
+        var target = resolved.target();
+        var request = HttpRequest.newBuilder(URI.create(target.url()))
                 .timeout(settings.generationTimeout())
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .header("Idempotency-Key", runId);
-        if (!settings.apiKey().isBlank()) {
-            request.header("Authorization", "Bearer " + settings.apiKey());
+        if (!target.apiKey().isBlank()) {
+            request.header("Authorization", "Bearer " + target.apiKey());
         }
-        var body = Map.of("model", settings.model(), "messages", input, "stream", true,
-                "max_tokens", settings.maxOutputTokens());
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("model", target.model());
+        body.put("messages", input);
+        body.put("stream", true);
+        body.put(target.completionTokens() ? "max_completion_tokens" : "max_tokens", settings.maxOutputTokens());
+        if (resolved.selection().effort() != null) body.put("reasoning_effort", resolved.selection().effort());
         return new Upstream(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build());
     }
 
@@ -137,6 +142,8 @@ public class OpenAiChatModel implements ChatModel {
                     String text = choice.path("delta").path("content").asText("");
                     if (!text.isEmpty() && finish == null) {
                         events.put(new Delta(text));
+                    } else if (finish == null && !choice.path("delta").path("reasoning_content").asText("").isBlank()) {
+                        events.put(Activity.REASONING);
                     }
                     if (choice.hasNonNull("finish_reason")) {
                         finish = choice.path("finish_reason").asText();

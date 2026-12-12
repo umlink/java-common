@@ -4,6 +4,8 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatInputs;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.ActiveRun;
 import com.example.platform.chat.domain.ChatState.History;
@@ -11,9 +13,12 @@ import com.example.platform.chat.domain.ChatState.Message;
 import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.SessionPage;
 import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.service.ChatFiles;
+import com.example.platform.chat.service.ChatModels;
 import com.example.platform.chat.service.ChatReadBudget;
 import com.example.platform.chat.service.ChatRunService;
 import com.example.platform.chat.service.ChatSessionService;
+import com.example.platform.chat.service.PrivateObjects;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ErrorCode;
 import com.example.platform.h5.stream.ChatStream;
@@ -38,6 +43,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
@@ -50,7 +56,13 @@ public class ChatController {
     private final ChatStream stream;
     private final ChatReadBudget reads;
 
-    public ChatController(ChatSessionService sessions, ChatRunService runs, ChatStream stream, ChatReadBudget reads) {
+    private final ChatModels models;
+    private final ChatFiles files;
+
+    public ChatController(ChatSessionService sessions, ChatRunService runs, ChatStream stream, ChatReadBudget reads,
+                          ChatModels models, ChatFiles files) {
+        this.models = models;
+        this.files = files;
         this.sessions = sessions;
         this.runs = runs;
         this.stream = stream;
@@ -78,17 +90,37 @@ public class ChatController {
         return result(HttpStatus.OK, new HistoryResult(reads.read(() -> sessions.history(owner(actor), id, beforeMessageSeq, size))), response);
     }
 
+    @GetMapping(value = "/models", produces = JSON)
+    public ResponseEntity<ApiResponse<List<ChatModels.Choice>>> models(HttpServletResponse response) {
+        return result(HttpStatus.OK, models.list(), response);
+    }
+
+    @PostMapping(value = "/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = JSON)
+    public ResponseEntity<ApiResponse<ChatInputs.FileInfo>> upload(@AuthenticationPrincipal Jwt actor,
+            @RequestParam MultipartFile file, HttpServletResponse response) throws java.io.IOException {
+        try (var stream = file.getInputStream()) {
+            return result(HttpStatus.CREATED, files.upload(owner(actor), file.getOriginalFilename(),
+                    file.getContentType(), stream), response);
+        }
+    }
+
+    @GetMapping(value = "/attachments/{id}/access", produces = JSON)
+    public ResponseEntity<ApiResponse<PrivateObjects.Access>> access(@AuthenticationPrincipal Jwt actor,
+            @PathVariable String id, @RequestParam String purpose, HttpServletResponse response) {
+        return result(HttpStatus.OK, files.access(owner(actor), id, purpose), response);
+    }
+
     @PostMapping(value = "/sessions/start", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<SessionItem>> start(@AuthenticationPrincipal Jwt actor,
             @RequestBody Send request, HttpServletResponse response) {
-        var value = runs.start(owner(actor), actor.getExpiresAt(), request.clientRequestId(), request.text());
+        var value = runs.start(owner(actor), actor.getExpiresAt(), request.clientRequestId(), request.text(), request.options());
         return result(value.replayed() ? HttpStatus.OK : HttpStatus.ACCEPTED, value.session(), response);
     }
 
     @PostMapping(value = "/sessions/{id}/runs", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<RunAccepted>> send(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Send request, HttpServletResponse response) {
-        return accepted(runs.send(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), request.text()),
+        return accepted(runs.send(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), request.text(), request.options()),
                 response);
     }
 
@@ -119,13 +151,17 @@ public class ChatController {
     @PostMapping(value = "/runs/{id}/regenerate", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<RunAccepted>> regenerate(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Regenerate request, HttpServletResponse response) {
-        return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId()), response);
+        return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(),
+                new Options(request.modelId(), request.modelVersion(), request.reasoningEffort(), List.of(),
+                        Boolean.TRUE.equals(request.allowProviderChange()))), response);
     }
 
     @ExceptionHandler(ChatFailure.class)
     ResponseEntity<ApiResponse<Void>> error(ChatFailure failure, HttpServletResponse response) {
         ChatError reason = failure.error();
         ChatHttpError error = switch (reason) {
+            case MODEL_CHANGED, CONFIRM_PROVIDER, PROVIDER_BLOCKED, ATTACHMENT_UNAVAILABLE, UNSUPPORTED_FILE,
+                    CONTEXT_LIMIT -> new ChatHttpError(reason.code(), 400, "请核对模型、输入和附件");
             case INVALID_INPUT -> new ChatHttpError(reason.code(), 400, "请求参数无效");
             case NOT_FOUND -> new ChatHttpError(reason.code(), 404, "资源不存在");
             case SESSION_BUSY, KEY_CONFLICT, RETRY_NOT_ALLOWED -> new ChatHttpError(reason.code(), 409, "操作与当前状态冲突");
@@ -162,32 +198,44 @@ public class ChatController {
 
     public record CreateSession(String title) {}
 
-    public record Send(String text, String clientRequestId) {}
+    public record Send(String text, String clientRequestId, String modelId, String modelVersion,
+                       String reasoningEffort, List<String> attachmentIds, Boolean allowProviderChange) {
+        Options options() {
+            return new Options(modelId, modelVersion, reasoningEffort, attachmentIds, Boolean.TRUE.equals(allowProviderChange));
+        }
+    }
 
-    public record Regenerate(String clientRequestId) {}
+    public record Regenerate(String clientRequestId, String modelId, String modelVersion,
+                             String reasoningEffort, Boolean allowProviderChange) {}
 
     public record RunAccepted(String runId, String status, String userMessageId, String assistantMessageId) {}
 
     public record RunResult(String runId, String assistantMessageId, String status, String deliveryMode,
-                            String text, long snapshotSeq, String errorCode) {
+                            String text, long snapshotSeq, String errorCode, String modelId, String modelName,
+                            String provider, String reasoningEffort) {
         RunResult(View view) {
             this(view.runId(), view.assistantMessageId(), view.status().code(), view.deliveryMode().code(),
-                    view.text(), view.snapshotSeq(), view.errorCode());
+                    view.text(), view.snapshotSeq(), view.errorCode(), view.modelId(), view.modelName(),
+                    view.provider(), view.effort());
         }
     }
 
     public record HistoryResult(List<MessageResult> messages, Long nextBeforeMessageSeq, ActiveResult activeRun) {
         HistoryResult(History history) {
-            this(history.messages().stream().map(MessageResult::new).toList(), history.nextBeforeMessageSeq(),
+            this(history.messages().stream().map(m -> new MessageResult(m, history)).toList(), history.nextBeforeMessageSeq(),
                     history.activeRun() == null ? null : new ActiveResult(history.activeRun()));
         }
     }
 
     public record MessageResult(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
-                                String runId, String status, Long snapshotSeq) {
-        MessageResult(Message message) {
+                                String runId, String status, Long snapshotSeq, String modelId, String modelName,
+                                String provider, String reasoningEffort, List<ChatInputs.FileInfo> attachments) {
+        MessageResult(Message message, History history) {
             this(message.id(), message.messageSeq(), message.role(), message.body(), message.createdAt(),
-                    message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq());
+                    message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq(),
+                    message.modelId(), message.modelName(), message.provider(), message.effort(),
+                    ChatInputs.ids(message.attachmentIds()).stream().map(id -> history.files().getOrDefault(id,
+                            new ChatInputs.FileInfo(id, "附件已失效", "", 0))).toList());
         }
     }
 

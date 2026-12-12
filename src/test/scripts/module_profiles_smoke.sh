@@ -61,19 +61,19 @@ boot() {
 
 boot agent_first_test agent 1
 sql agent_first_test -e "insert into agent values ('fixture','issuer','subject','key','name','name')"
-boot agent_first_test agent,chat 1,2
+boot agent_first_test agent,chat 1,2,4
 docker exec "$app" curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/readiness
-boot agent_first_test chat,agent 1,2
+boot agent_first_test chat,agent 1,2,4
 docker exec "$app" curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/readiness
 [ "$(sql agent_first_test -e "select display_name from agent where id='fixture'")" = name ]
 
 boot user_first_test h5-auth 3
-boot user_first_test chat,h5-auth 3,2
-boot user_first_test agent,chat,h5-auth 3,2,1
+boot user_first_test chat,h5-auth 3,2,4
+boot user_first_test agent,chat,h5-auth 3,2,4,1
 
 # Upgrade a database produced by the old deployment which loaded the entire migration tree.
-boot legacy_test agent 1,2,3 --spring.flyway.locations=classpath:db/migration
+boot legacy_test agent 1,2,3,4 --spring.flyway.locations=classpath:db/migration
 history='select version, script, checksum from flyway_schema_history order by installed_rank'
 before=$(sql legacy_test -e "$history")
-boot legacy_test chat 1,2,3
+boot legacy_test chat 1,2,3,4
 [ "$(sql legacy_test -e "$history")" = "$before" ]

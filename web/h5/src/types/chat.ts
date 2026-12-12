@@ -26,13 +26,14 @@ export interface ActiveRun {
 export interface AcceptedRun extends ActiveRun {
   userMessageId: string;
 }
-export interface RunSnapshot extends ActiveRun {
+export interface RunSnapshot extends ActiveRun, ModelInfo {
   text: string;
   snapshotSeq: number;
   deliveryMode: DeliveryMode;
   errorCode: string | null;
 }
-export interface ChatMessage {
+export interface ChatMessage extends ModelInfo {
+  attachments: ChatFile[];
   id: string;
   messageSeq: number;
   role: Role;
@@ -58,3 +59,32 @@ export interface Terminal {
   runId: string;
 }
 export type ChatEvent = Delta | Terminal;
+
+export interface ModelChoice {
+  modelId: string;
+  modelVersion: string;
+  displayName: string;
+  provider: string;
+  supportsMultimodal: boolean;
+  textFiles: boolean;
+  reasoningEfforts: string[];
+}
+export interface ChatFile {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+}
+export interface SendOptions {
+  modelId: string;
+  modelVersion: string;
+  reasoningEffort?: string;
+  allowProviderChange?: boolean;
+  attachmentIds?: string[];
+}
+export interface ModelInfo {
+  modelId?: string;
+  modelName?: string;
+  provider?: string;
+  reasoningEffort?: string;
+}

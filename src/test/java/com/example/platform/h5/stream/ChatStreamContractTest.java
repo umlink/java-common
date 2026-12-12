@@ -22,7 +22,7 @@ class ChatStreamContractTest {
     @Test
     void terminalEventDoesNotEmitAnIdOrAnAdditionalTextBatch() {
         View view = new View("r1", "m1", ChatRunStatus.CANCELLED, ChatDeliveryMode.SNAPSHOT_ONLY,
-                "saved prefix", 8, "USER_CANCELLED");
+                "saved prefix", 8, "USER_CANCELLED", null, null, null, null);
         var pieces = ChatStream.terminal(view).build();
         assertThat(pieces).anyMatch(p -> p.getData() instanceof ChatStream.Terminal);
         assertThat(pieces).noneMatch(p -> p.getData() instanceof String value && value.contains("id:"));

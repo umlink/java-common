@@ -1,0 +1,50 @@
+package com.example.platform.admin.controller;
+
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatInputs.Model;
+import com.example.platform.chat.service.ChatModels;
+import com.example.platform.common.web.ApiError;
+import com.example.platform.common.web.ApiPaths;
+import com.example.platform.common.web.ApiResponse;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@Profile("chat & (agent | h5-auth)")
+@RequestMapping(ChatModelController.ROOT)
+public class ChatModelController {
+    public static final String ROOT = ApiPaths.ROOT + "/${platform.api.modules.chat:chat}/admin/models";
+    private final ChatModels models;
+
+    public ChatModelController(ChatModels models) { this.models = models; }
+
+    @GetMapping
+    public ApiResponse<List<Model>> list(HttpServletResponse response) {
+        return ApiResponse.success(models.registrations(), response.getHeader(ApiResponse.TRACE_HEADER));
+    }
+
+    public record Registration(String displayName, boolean supportsMultimodal, boolean textFiles,
+                               List<String> reasoningEfforts, boolean enabled) {}
+
+    @PutMapping("/{id}")
+    public ApiResponse<Void> save(@PathVariable String id, @RequestBody Registration body, HttpServletResponse response) {
+        models.register(id, body.displayName(), body.supportsMultimodal(), body.textFiles(),
+                body.reasoningEfforts(), body.enabled());
+        return ApiResponse.success(null, response.getHeader(ApiResponse.TRACE_HEADER));
+    }
+
+    @ExceptionHandler(ChatFailure.class)
+    ResponseEntity<ApiResponse<Void>> invalid(HttpServletResponse response) {
+        return ResponseEntity.badRequest().body(ApiResponse.error(ApiError.VALIDATION_FAILED,
+                response.getHeader(ApiResponse.TRACE_HEADER)));
+    }
+}

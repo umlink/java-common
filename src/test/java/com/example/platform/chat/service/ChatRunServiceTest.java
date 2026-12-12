@@ -20,6 +20,7 @@ import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Session;
 import com.example.platform.chat.mapper.ChatMapper;
+import com.example.platform.chat.domain.ChatInputs.Options;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -36,7 +37,7 @@ class ChatRunServiceTest {
     private Accepted send(ChatRunTransactions transactions) {
         var service = new ChatRunService(transactions, mock(ChatContextService.class), generation, redis,
                 mock(ChatReadBudget.class));
-        return service.send("owner", Instant.now().plusSeconds(60), "s", "key", "question");
+        return service.send("owner", Instant.now().plusSeconds(60), "s", "key", "question", new Options(null, null, null, null, false));
     }
 
     @Test
@@ -44,7 +45,7 @@ class ChatRunServiceTest {
         var mapper = mock(ChatMapper.class);
         when(mapper.session("s", "owner")).thenReturn(mock(Session.class));
         when(mapper.lockSession("s", "owner")).thenThrow(new BadSqlGrammarException("lock", "", null));
-        var transactions = spy(new ChatRunTransactions(mapper, mock(ChatSettings.class)));
+        var transactions = spy(new ChatRunTransactions(mapper, mock(ChatSettings.class), null, null, null));
         assertUnavailable(transactions);
         verify(transactions, never()).reconcile(anyString(), anyString(), anyString(), anyString(), eq(false));
         verify(redis).releaseRun(eq("owner"), anyString(), eq(true));
@@ -86,7 +87,7 @@ class ChatRunServiceTest {
     void duplicateKeyAfterRollbackReturnsWinnerAndReleasesUnusedReservation() {
         var winner = accepted("winner");
         when(tx.existing(anyString(), anyString(), anyString(), anyString(), eq(false))).thenReturn(null, winner);
-        when(tx.accept(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), isNull(), isNull()))
+        when(tx.accept(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), isNull(), isNull(), org.mockito.ArgumentMatchers.any(Options.class)))
                 .thenThrow(new DuplicateKeyException("duplicate"));
         assertThat(send(tx)).isEqualTo(winner);
         verify(redis).releaseRun(eq("owner"), anyString(), eq(true));
@@ -94,7 +95,7 @@ class ChatRunServiceTest {
     }
 
     private void failCommit() {
-        when(tx.accept(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), isNull(), isNull()))
+        when(tx.accept(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), isNull(), isNull(), org.mockito.ArgumentMatchers.any(Options.class)))
                 .thenThrow(new TransactionSystemException("commit not acknowledged"));
     }
 

@@ -8,14 +8,18 @@ import {
   MessageScrollerProvider, MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { ROLE } from "@/constants/chat";
-import type { Role } from "@/types/chat";
+import { Attachment } from "./Attachment";
+import type { AttachmentActions } from "./Attachment";
+import type { Role, ChatFile } from "@/types/chat";
 
 export interface DisplayMessage {
   id: string;
   role: Role;
   body: string;
+  attachments?: ChatFile[];
+  modelLabel?: string;
 }
-interface Props {
+interface Props extends AttachmentActions {
   items: DisplayMessage[];
   streamingId: string | null;
   earlier: boolean;
@@ -86,7 +90,8 @@ function Body({ item, streaming }: { item: DisplayMessage; streaming: boolean })
   return streaming ? <StreamingMarkdown text={item.body} /> : <AssistantMarkdown text={item.body} />;
 }
 
-const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowed }: DisplayMessage & {
+const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowed, attachments, modelLabel,
+  api, onReference }: DisplayMessage & AttachmentActions & {
   streaming: boolean;
   windowed: boolean;
 }) {
@@ -113,7 +118,11 @@ const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowe
         <Message align={role === ROLE.user ? "end" : "start"}>
           <MessageContent>
             <Bubble align={role === ROLE.user ? "end" : "start"} variant={role === ROLE.user ? "muted" : "ghost"}>
-              <BubbleContent><Body item={{ id, role, body }} streaming={streaming} /></BubbleContent>
+              <BubbleContent>
+                {modelLabel && <div className="mb-1 text-xs text-muted-foreground">{modelLabel}</div>}
+                {attachments?.map(file => <Attachment key={file.id} file={file} api={api} onReference={onReference} />)}
+                {body && <Body item={{ id, role, body }} streaming={streaming} />}
+              </BubbleContent>
             </Bubble>
           </MessageContent>
         </Message>
@@ -122,7 +131,7 @@ const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowe
   );
 });
 
-export function ChatMessageList({ items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
+export function ChatMessageList({ api, onReference, items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement | null>(null);
   const anchor = useRef<number | null>(null);
@@ -179,7 +188,7 @@ export function ChatMessageList({ items, streamingId, earlier, loadingEarlier, l
             {earlier && <Button variant="ghost" className="mx-auto min-h-11" disabled={loadingEarlier}
               onClick={() => void earlierMessages()}>加载更早消息</Button>}
             {items.map((item, index) => (
-              <MessageRow key={item.id} {...item} streaming={item.id === streamingId}
+              <MessageRow api={api} onReference={item.attachments?.length ? onReference : undefined} key={item.id} {...item} streaming={item.id === streamingId}
                 windowed={items.length > 40 && index < items.length - 1 && item.id !== streamingId} />
             ))}
           </MessageScrollerContent>

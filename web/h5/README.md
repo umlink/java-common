@@ -31,4 +31,5 @@ npm run package:jar
 - [通用前端开发规范](../AGENTS.md)
 - [H5 专项开发规范](AGENTS.md)
 - [H5 设计规范](design.md)
+- [模型、附件与思考档位](../../docs/chat-enhancements-implementation.md)
 - [V1.3 H5 技术实施方案](../../docs/chat-v1.3-h5-implementation.md)

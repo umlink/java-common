@@ -48,6 +48,7 @@ function active(value: unknown): ActiveRun {
 function message(value: unknown): ChatMessage {
   const x = object(value);
   return {
+    ...modelInfo(x), attachments: array(x.attachments ?? [], fileInfo),
     id: string(x.id), messageSeq: seq(x.messageSeq), role: member(x.role, Object.values(ROLE)),
     body: string(x.body), createdAt: string(x.createdAt), runId: nullable(x.runId, string),
     status: nullable(x.status, s => member(s, Object.values(RUN))), snapshotSeq: nullable(x.snapshotSeq, seq),
@@ -67,7 +68,39 @@ export function accepted(value: unknown): AcceptedRun {
 export function snapshot(value: unknown): RunSnapshot {
   const x = object(value);
   return {
-    ...active(value), deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
+    ...modelInfo(x), ...active(value), deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
     text: string(x.text), snapshotSeq: seq(x.snapshotSeq), errorCode: nullable(x.errorCode, string),
+  };
+}
+
+export function fileInfo(value: unknown) {
+  const x = object(value);
+  return { id: string(x.id), fileName: string(x.fileName), mimeType: string(x.mimeType), byteSize: seq(x.byteSize) };
+}
+
+export function choices(value: unknown) {
+  return array(value, item => {
+    const x = object(item);
+    return {
+      modelId: string(x.modelId), modelVersion: string(x.modelVersion), displayName: string(x.displayName),
+      provider: string(x.provider), supportsMultimodal: x.supportsMultimodal === true, textFiles: x.textFiles === true,
+      reasoningEfforts: array(x.reasoningEfforts, string),
+    };
+  });
+}
+
+export function access(value: unknown) {
+  const x = object(value);
+  const url = new URL(string(x.url));
+  if (url.protocol !== "https:") throw new Error("Invalid file origin");
+  return { url: url.href, expiresAt: Date.parse(string(x.expiresAt)) };
+}
+
+function modelInfo(x: Record<string, unknown>) {
+  return {
+    modelId: typeof x.modelId === "string" ? x.modelId : undefined,
+    modelName: typeof x.modelName === "string" ? x.modelName : undefined,
+    provider: typeof x.provider === "string" ? x.provider : undefined,
+    reasoningEffort: typeof x.reasoningEffort === "string" ? x.reasoningEffort : undefined,
   };
 }

@@ -61,6 +61,29 @@ chat:
   model-url: ""
   model: ""
   # api-key 通过 CHAT_MODEL_API_KEY 环境变量设置。
+  # 可选。启用步骤及模型登记见 docs/chat-enhancements-implementation.md。
+  # catalog:
+  #   default-provider: provider-a
+  #   allow-provider-switch: false
+  #   targets:
+  #     vision:
+  #       url: ${CHAT_VISION_URL}
+  #       api-key: ${CHAT_VISION_KEY}
+  #       model: ${CHAT_VISION_MODEL}
+  #       provider: provider-a
+  #       images: true
+  #       image-budget: 4096  # 示例，按实际单图 token 上限调整
+  #       text-files: true
+  #       efforts: [low, high]
+  #       completion-tokens: true
+  #   storage:
+  #     bucket: ${CHAT_OSS_BUCKET}
+  #     region: ${CHAT_OSS_REGION}
+  #     endpoint: ${CHAT_OSS_ENDPOINT}
+  #     domain: ${CHAT_OSS_DOMAIN}
+  #     prefix: chat
+  #     access-key-id: ${CHAT_OSS_KEY_ID}
+  #     access-key-secret: ${CHAT_OSS_SECRET}
   security:
     issuer: ${CHAT_JWT_ISSUER:}
     audience: ${CHAT_JWT_AUDIENCE:}

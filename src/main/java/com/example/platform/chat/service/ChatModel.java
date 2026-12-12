@@ -7,7 +7,7 @@ import java.time.Duration;
 import java.util.List;
 
 public interface ChatModel {
-    Call open(String runId, List<Input> input);
+    Call open(String runId, List<Input> input, ChatModels.Resolved resolved);
 
     interface Call extends AutoCloseable {
         Event next(Duration wait) throws InterruptedException;
@@ -16,7 +16,9 @@ public interface ChatModel {
         void close();
     }
 
-    sealed interface Event permits Delta, End {}
+    sealed interface Event permits Delta, End, Activity {}
+
+    enum Activity implements Event { REASONING }
 
     record Delta(String text) implements Event {}
 

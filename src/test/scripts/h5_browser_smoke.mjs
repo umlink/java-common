@@ -188,15 +188,28 @@ try {
   const input = page.getByRole("textbox", { name: "消息", exact: true });
   await input.waitFor();
   await page.getByText("今天想聊些什么？", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "添加附件" }).isDisabled(), true);
-  const modelPreview = page.getByRole("combobox", { name: "模型预览" });
-  const reasoningPreview = page.getByRole("combobox", { name: "推理强度预览" });
-  await modelPreview.click();
-  await page.getByRole("option", { name: "Pro", exact: true }).click();
-  await reasoningPreview.click();
-  await page.getByRole("option", { name: "推理 · 高", exact: true }).click();
-  assert.equal(await modelPreview.innerText(), "Pro");
-  assert.equal(await reasoningPreview.innerText(), "推理 · 高");
+  const modelPicker = page.getByRole("combobox", { name: "模型" });
+  await modelPicker.waitFor();
+  assert.equal(await modelPicker.innerText(), "controlled-fake");
+  assert.equal(await page.getByRole("button", { name: "添加附件" }).count(), 0);
+  if (process.env.CHAT_TEST_INPUTS === "1") {
+    await modelPicker.click();
+    await page.getByRole("option", { name: "视觉", exact: true }).click();
+    const reasoning = page.getByRole("combobox", { name: "思考等级" });
+    await reasoning.click();
+    await page.getByRole("option", { name: "高", exact: true }).click();
+    assert.equal(await reasoning.innerText(), "高");
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("browser sample"),
+    });
+    await page.getByRole("button", { name: "移除附件" }).waitFor();
+    assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+    await modelPicker.click();
+    await page.getByRole("option", { name: "controlled-fake", exact: true }).click();
+    assert.equal(await reasoning.count(), 0);
+    await page.getByText("当前模型不支持该附件，请移除或切换模型").waitFor();
+    await page.getByRole("button", { name: "移除附件" }).click();
+  }
   const footerStyle = await page.locator('[data-slot="chat-footer"]').evaluate(node => {
     const style = getComputedStyle(node);
     return [style.backgroundColor, style.backdropFilter];
