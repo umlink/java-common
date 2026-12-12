@@ -3,17 +3,6 @@ platform:
     modules:
       user: user
 
-spring:
-  flyway:
-    enabled: true
-
-management:
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,db,redis
-
 agent:
   security:
     issuer: ${AGENT_JWT_ISSUER:}

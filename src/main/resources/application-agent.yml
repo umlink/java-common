@@ -3,13 +3,6 @@ platform:
     modules:
       agent: agent
 
-management:
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,db
-
 spring:
   config:
     import: classpath:agent-persistence.yml

@@ -8,10 +8,37 @@ spring:
       h5-auth: [mysql, redis]
   flyway:
     enabled: false
-    locations: classpath:db/migration
   application:
     name: java-common
 
 springdoc:
   packages-to-scan: com.example.platform.admin,com.example.platform.h5
 
+---
+spring:
+  config:
+    activate:
+      on-profile: "agent | chat | h5-auth"
+  flyway:
+    enabled: true
+    out-of-order: true
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "h5-auth & !chat & !agent"
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db,redis

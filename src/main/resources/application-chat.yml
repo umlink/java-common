@@ -4,18 +4,9 @@ platform:
       chat: chat
 
 spring:
-  flyway:
-    enabled: true
   data:
     redis:
       timeout: 5s
-
-management:
-  endpoint:
-    health:
-      group:
-        readiness:
-          include: readinessState,db,redis
 
 chat:
   redis-namespace: ${CHAT_REDIS_NAMESPACE:}

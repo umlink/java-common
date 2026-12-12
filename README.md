@@ -49,7 +49,7 @@ java -jar target/java-common-0.1.0-SNAPSHOT.jar
 java -jar target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-默认端口为 8080。访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 和 `UP` 即启动成功。`/actuator/health/liveness` 检查进程；启用 Agent 后，`/actuator/health/readiness` 也检查数据库。健康端点允许匿名 GET，部署时限制访问范围。
+默认端口为 8080。访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 和 `UP` 即启动成功。`/actuator/health/liveness` 检查进程。启用 Agent 或 Chat 后，`/actuator/health/readiness` 检查应用和 MySQL。Redis 故障时，Chat 保留读取主库和取消任务的能力，新生成按接纳策略拒绝。只启用内置登录业务时，就绪检查同时依赖 MySQL 和 Redis。健康端点允许匿名 GET，部署时限制访问范围。
 
 <details>
 <summary>Windows 启动提示：Unable to establish loopback connection</summary>
@@ -103,7 +103,7 @@ Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用�
 
 创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动应用。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
 
-Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `mybatis/chat/`。共用一份 Flyway 迁移历史。
+Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `mybatis/chat/`。`agent`、`chat`、`h5-auth` 分别从 `db/migration/` 下的 `agent/`、`chat/`、`user/` 目录加载脚本，共用一份 Flyway 历史。增开模块时允许补跑较低版本。关闭模块后保留其表和历史。只加载部分模块时允许历史中存在未加载的版本，已加载的脚本仍校验已有校验和。全量校验使用三个业务 profile。
 
 | 环境变量 | 用途 |
 | --- | --- |
