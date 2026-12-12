@@ -2,6 +2,7 @@
 """Two-instance V1.3 smoke test against disposable loopback MySQL and Redis."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from datetime import datetime
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -321,6 +322,11 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
                 p.wait()
 
 
+def utc_time(value):
+    # Jackson omits trailing fractional zeros. Python 3.9 fromisoformat only accepts 3 or 6 digits.
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S" + (".%f" if "." in value else ""))
+
+
 def scenario(a, b, owner, stranger, stream_log):
     def state(base, rid, token=owner, status=200):
         return api(base, PREFIX + "/runs/" + rid, token, status)
@@ -356,6 +362,10 @@ def scenario(a, b, owner, stranger, stream_log):
         assert trace_id and not access_logs(trace_id)
     running = state(b, rid)
     assert running["status"] == "RUNNING"
+    history_path = PREFIX + "/sessions/" + session + "/messages"
+    assert api(b, history_path, stranger, 404) == "NOT_FOUND"
+    pending_rows = api(b, history_path, owner, 200)["messages"]
+    assert len(pending_rows) == 2 and all(row["finishedAt"] is None for row in pending_rows)
     assert api(a, PREFIX + "/sessions/" + session + "/delete", owner, 409, {}) == "SESSION_BUSY"
     Model.pause.set()
     with request(b, PREFIX + "/runs/" + rid + "/events", owner, accept="text/event-stream", cursor=1) as reader:
@@ -364,6 +374,10 @@ def scenario(a, b, owner, stranger, stream_log):
             second = frame(reader)
         assert second["event"] == "terminal" and "id" not in second
     done = until(lambda: state(a, rid), lambda v: v["status"] == "COMPLETED")
+    assert "finishedAt" not in done
+    first_reply = api(b, history_path + "?size=1", owner, 200)["messages"][0]
+    assert first_reply["runId"] == rid
+    assert utc_time(first_reply["finishedAt"]) >= utc_time(first_reply["createdAt"])
     assert done["text"] == "总价不是100元" and done["snapshotSeq"] == 2 and len(Model.requests) == 1
     logs = until(lambda: access_logs(trace_id), bool)
     assert len(logs) == 1 and logs[0]["endReason"] in {"completed", "disconnected"}
@@ -383,6 +397,9 @@ def scenario(a, b, owner, stranger, stream_log):
     until(lambda: state(a, retry["runId"]), lambda v: v["status"] == "COMPLETED")
     messages = api(b, PREFIX + "/sessions/" + session + "/messages", owner, 200)
     assert messages["activeRun"] is None and len(messages["messages"]) == 5
+    assert messages["messages"][1]["finishedAt"] == first_reply["finishedAt"]
+    for row in messages["messages"]:
+        assert (row["finishedAt"] is None) == (row["role"] == "user")
     assert len(Model.requests) == 3
     assert [m["content"] for m in Model.requests[-1]["messages"]] == ["总价测试", "总价不是100元", "停止测试"]
     print("Two real JARs: idempotent send, cross-instance SSE and resume, terminal GET, ownership, cancellation, retry, context.")
@@ -649,6 +666,13 @@ def exercise_inputs(a, b, key, owner, stranger):
         assert code in operation["responses"], operation
     history_fields = spec["components"]["schemas"]["MessageResult"]["properties"]
     assert "errorCode" in history_fields and "providerRequestId" not in history_fields
+    public_fields = {"id", "messageSeq", "role", "body", "createdAt", "runId", "status", "snapshotSeq",
+                     "errorCode", "modelId", "modelName", "provider", "reasoningEffort", "outputType",
+                     "attachments", "finishedAt"}
+    assert set(history_fields) == public_fields, set(history_fields)
+    finished = history_fields["finishedAt"]
+    assert set(finished["type"]) == {"string", "null"} or (
+        finished["type"] == "string" and finished.get("nullable") is True), finished
     admin = jwt(key, "models", ADMIN_ISSUER, ADMIN_AUD, "chat.model.write")
     path = "/api/chat/admin/models/vision"
     body = {"displayName": "视觉", "supportsMultimodal": True, "textFiles": True,
@@ -717,6 +741,9 @@ def exercise_inputs(a, b, key, owner, stranger):
     api(a, start, owner, 400, {**data, "clientRequestId": "another"})
     rows = until(lambda: api(a, history, owner, 200), lambda h: not h["activeRun"])["messages"]
     assert [f["id"] for f in rows[0]["attachments"]] == [text, image]
+    assert all(set(row) == public_fields for row in rows)
+    assert rows[0]["finishedAt"] is None and utc_time(rows[1]["finishedAt"]) >= utc_time(rows[1]["createdAt"])
+    assert all(set(f) == {"id", "fileName", "mimeType", "byteSize"} for f in rows[0]["attachments"])
     assert rows[1]["modelName"] == "视觉" and rows[1]["status"] == "COMPLETED", rows
     assert len(Model.requests) == calls + 1
     sent = Model.requests[-1]
@@ -834,6 +861,7 @@ def exercise_generation(a, b, key, owner, other):
         return until(lambda: api(b, history, owner, 200), lambda h: not h["activeRun"])["messages"][-1]
     row = last()
     assert row["status"] == "COMPLETED" and row["outputType"] == "image" and not row["body"], row
+    assert utc_time(row["finishedAt"]) >= utc_time(row["createdAt"])
     run = PREFIX + "/runs/" + row["runId"]
     assert Model.pictures[before:] == [(row["runId"], {"model": "test-image", "prompt": "studio-test", "n": 1})]
     result = api(b, run, owner, 200)

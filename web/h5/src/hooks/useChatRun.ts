@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CHAT_ERROR, OUTPUT, RUN, isActive } from "../constants/chat";
+import { CHAT_ERROR, CONNECTION, OUTPUT, RUN, isActive } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
 import { HttpError } from "../api/http";
-import { followChatRun } from "../state/followChatRun";
-import { initialRun, reduceRun } from "../state/chatRunReducer";
+import { followChatRun } from "./followChatRun";
+import { initialRun, matchesResult, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun, ChatFile, History, ModelChoice, RetryOptions, Session, SendOptions } from "../types/chat";
+import type { ActiveRun, AcceptedRun, ChatFile, History, ModelChoice, Provisional, RetryOptions, Session, SendOptions } from "../types/chat";
 
 type Operation =
   | { kind: "send"; key: string; text: string; files: ChatFile[]; options?: SendOptions }
   | { kind: "regenerate"; key: string; runId: string; continuation?: boolean; options?: RetryOptions };
-interface Provisional { value: AcceptedRun; text: string | null; files?: ChatFile[]; replaces?: string }
+
 
 function actionMessage(error: unknown) {
   if (!(error instanceof HttpError)) return "操作结果未确认，请使用原请求重试";
@@ -43,7 +43,14 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   const connection = useRef<AbortController | null>(null);
   const following = useRef<Promise<void>>(Promise.resolve());
   const working = useRef(false);
-  const canceling = useRef(false);
+  const canceling = useRef<string | null>(null);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const paint = useRef<number | null>(null);
+
+  function discardPaint() {
+    if (paint.current !== null) cancelAnimationFrame(paint.current);
+    paint.current = null;
+  }
   const previousTail = useRef<History["messages"][number] | undefined>(undefined);
   const [terminal, setTerminal] = useState<ReadonlyMap<string, RunState>>(new Map());
 
@@ -59,8 +66,10 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     if (current && (jumped || tail?.runId === current.runId) && !loaded.has(current.assistantMessageId)
         && history.activeRun?.runId !== current.runId) {
       connection.current?.abort();
+      discardPaint();
       live.current = null;
       setRun(null);
+      setReadBlocked(false);
     }
     setInserts(items => items.length === 0 ? items : items.filter(({ value }) =>
       !loaded.has(value.assistantMessageId) && (!jumped || history.activeRun?.runId === value.runId)));
@@ -68,8 +77,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       const kept = new Map(items);
       for (const [id, result] of items) {
         const saved = loaded.get(id);
-        if (jumped || (saved?.status === result.status && saved.body === result.text
-            && (!result.attachments?.length || saved.attachments[0]?.id === result.attachments[0].id))) kept.delete(id);
+        if (jumped || (saved && matchesResult(saved, result))) kept.delete(id);
       }
       return kept.size === items.size ? items : kept;
     });
@@ -77,11 +85,19 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
 
   const apply = useCallback((action: RunAction) => {
     const before = live.current;
-    if (!before) return;
+    if (!before || before.connection === CONNECTION.closed) return;
     const next = reduceRun(before, action);
     if (next === before) return;
     if (action.kind === "snapshot") setReadBlocked(false);
     live.current = next;
+    // Consume every sequence immediately. Only the visible prefix is frame-limited.
+    if (action.kind === "delta" && next.missing === null) {
+      if (paint.current !== null) return;
+      paint.current = requestAnimationFrame(() => {
+        paint.current = null;
+        if (live.current !== next) setRun(live.current);
+      });
+    } else discardPaint();
     setRun(next);
     if (!isActive(next.status)) {
       setTerminal(items => new Map(items).set(next.assistantMessageId, next));
@@ -96,6 +112,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     if (!ctl || ctl.signal.aborted || !item || !isActive(item.status)) return;
     const runId = item.runId;
     connection.current?.abort();
+    if (item.connection === CONNECTION.live) apply({ kind: "connection", value: CONNECTION.recovering });
     const attach = new AbortController();
     connection.current = attach;
     following.current = following.current.then(async () => {
@@ -134,6 +151,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       ctl.abort();
       pause();
       seen.clear();
+      discardPaint();
       live.current = null;
     };
   }, [refreshHistory, refreshSessions, startFollower]);
@@ -141,6 +159,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   const resume = useCallback((active: ActiveRun | null) => {
     if (!active || consumed.current.has(active.runId) || (live.current && isActive(live.current.status))) return;
     consumed.current.add(active.runId);
+    setReadBlocked(false);
     const next = initialRun(active);
     live.current = next;
     setRun(next);
@@ -173,6 +192,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       setInserts(items => [...items.filter(item => item.value.runId !== value.runId && item.value.runId !== replaces),
         { value, text: op.kind === "send" ? op.text : null, files: op.kind === "send" ? op.files : undefined, replaces }]);
       // The accepted status can already be terminal on an idempotent replay; fetch its authoritative body.
+      setReadBlocked(false);
       const next = initialRun({ ...value, status: RUN.pending });
       if (replaces) next.text = history?.messages.findLast(m => m.runId === replaces)?.body ?? "";
       consumed.current.add(value.runId);
@@ -228,8 +248,9 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   async function stop() {
     const ctl = scope.current;
     const current = live.current;
-    if (!ctl || !current || !isActive(current.status) || canceling.current) return;
-    canceling.current = true;
+    if (!ctl || !current || !isActive(current.status) || canceling.current === current.runId) return;
+    canceling.current = current.runId;
+    setStoppingId(current.runId);
     try {
       const result = await api.cancel(current.runId, ctl.signal);
       if (!ctl.signal.aborted && live.current?.runId === current.runId) {
@@ -238,8 +259,14 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       }
     } catch {
       if (!ctl.signal.aborted && live.current?.runId === current.runId) startFollower();
-    } finally { canceling.current = false; }
+    } finally {
+      if (canceling.current === current.runId) {
+        canceling.current = null;
+        if (!ctl.signal.aborted) setStoppingId(null);
+      }
+    }
   }
   const error = actionError ?? (readBlocked ? "暂时无法读取当前任务" : null);
-  return { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate };
+  const stopping = stoppingId === run?.runId && isActive(run.status);
+  return { run, terminal, stopping, readBlocked, error, pending, busy, inserts, resume, send, stop, regenerate };
 }

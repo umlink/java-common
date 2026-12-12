@@ -31,6 +31,8 @@ export async function checkStreamDisplay(page) {
 
   const viewport = page.getByRole("region", { name: "消息记录" });
   const reply = page.locator('[data-message-id="display-reply"]');
+  const markdown = reply.locator('[data-slot="assistant-markdown"]');
+  const footerActions = reply.locator('[data-slot="message-footer"]');
   let headReads = 0;
   const countHeadRead = request => {
     if (request.method() === "GET" && new URL(request.url()).pathname === "/api/chat/h5/sessions") headReads++;
@@ -64,7 +66,9 @@ export async function checkStreamDisplay(page) {
     return node.scrollHeight - node.clientHeight - node.scrollTop > 200;
   });
   const before = await viewport.evaluate(node => node.scrollTop);
-  await reply.evaluate(node => {
+  assert.equal(await markdown.getAttribute("data-streaming"), "true");
+  assert.equal(await footerActions.count(), 0);
+  await markdown.evaluate(node => {
     window.outputSizes = [];
     new MutationObserver(() => window.outputSizes.push(node.textContent.length))
       .observe(node, { subtree: true, childList: true, characterData: true });
@@ -108,7 +112,10 @@ export async function checkStreamDisplay(page) {
   finished = true;
   await sendFrame('event: terminal\ndata: {"runId":"display-run"}\n\n');
   await reply.getByText("最终正文", { exact: true }).waitFor();
-  assert.equal(await reply.innerText(), "最终正文");
+  assert.equal(await markdown.innerText(), "最终正文");
+  assert.equal(await markdown.getAttribute("data-streaming"), null);
+  await footerActions.getByRole("button", { name: "复制 Markdown 原文" }).waitFor();
+  assert.equal(await footerActions.locator("time").count(), 0, "No client-invented completion time");
   await page.emulateMedia({ reducedMotion: null });
 }
 

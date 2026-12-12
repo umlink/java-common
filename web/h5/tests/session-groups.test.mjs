@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupSessions } from "../src/components/chat/sessionGroups.ts";
+import { groupSessions, replyTime } from "../src/components/chat/sessionGroups.ts";
 
 const make = (id, updatedAt) => ({ id, updatedAt, createdAt: updatedAt, title: id });
 const labels = (items, now) => groupSessions(items, now).map(g => [g.label, ...g.items.map(v => v.id)]);
@@ -32,4 +32,17 @@ test("unreadable and future timestamps fall back to one honest list", () => {
       [[null, "real", "fallback"]]);
   }
   assert.deepEqual(groupSessions([], point), []);
+});
+
+test("reply time uses the device calendar, rejects impossible dates and reads old UTC values", () => {
+  const now = new Date(2026, 11, 12, 23, 15);
+  const iso = new Date(2026, 11, 12, 23, 13, 8).toISOString();
+  assert.equal(replyTime(iso.slice(0, -1), now).label, "23:13");
+  assert.equal(replyTime(iso, now).full, "2026-12-12 23:13:08");
+  assert.equal(replyTime(new Date(2026, 11, 11, 23, 13).toISOString(), now).label, "12-11 23:13");
+  assert.equal(replyTime(new Date(2025, 11, 11, 23, 13).toISOString(), now).label, "2025-12-11 23:13");
+  assert.equal(replyTime("2026-12-13T07:13:08+08:00").iso, "2026-12-12T23:13:08.000Z");
+  for (const bad of [undefined, null, "invalid", "2026-02-30T12:12:12", "2026-02-29T00:00:00Z", "2026-12-11T24:00:00"]) {
+    assert.equal(replyTime(bad), null);
+  }
 });

@@ -1,8 +1,8 @@
-import { DELIVERY, EVENT, OUTPUT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
+import { CONNECTION, DELIVERY, EVENT, OUTPUT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
 import { readEvents } from "../api/chatStream.ts";
 import { HttpError } from "../api/http.ts";
 import type { ChatApi } from "../api/chat.ts";
-import type { RunAction, RunState } from "./chatRunReducer.ts";
+import type { RunAction, RunState } from "../state/chatRunReducer.ts";
 
 interface RunReader {
   api: Pick<ChatApi, "events" | "state">;
@@ -47,7 +47,7 @@ async function consume(reader: RunReader) {
   try {
     const response = await reader.api.events(reader.state().runId, reader.state().snapshotSeq, signal);
     if (response.status === 204) return { snapshotOnly: true, progressed };
-    reader.apply({ kind: "connection", value: "live" });
+    reader.apply({ kind: "connection", value: CONNECTION.live });
     const image = reader.state().outputType === OUTPUT.image;
     let lastCheck = performance.now();
     for await (const event of readEvents(response, image)) {
@@ -85,25 +85,28 @@ async function consume(reader: RunReader) {
 export async function followChatRun(reader: RunReader) {
   let reconnectDelay = RECONNECT_MIN_MS;
   let pollDelay = POLL_MIN_MS;
-  let snapshotOnly = false;
   while (!reader.signal.aborted && isActive(reader.state().status)) {
     let delay: number;
+    let polling = false;
     try {
       await refreshSnapshot(reader, reader.signal);
       if (reader.signal.aborted) return;
       const active = reader.state();
       if (!isActive(active.status)) return;
-      snapshotOnly ||= active.deliveryMode === DELIVERY.snapshot;
-      if (snapshotOnly || active.missing !== null) {
+      if (active.deliveryMode === DELIVERY.snapshot || active.missing !== null) {
+        polling = active.missing === null;
         delay = pollDelay;
         pollDelay = Math.min(pollDelay * 2, RECOVERY_MAX_MS);
       } else {
         const result = await consume(reader);
         if (reader.signal.aborted || !isActive(reader.state().status)) return;
-        snapshotOnly ||= result.snapshotOnly;
-        if (result.terminal) continue; // A terminal event is a notification, never the final body.
+        if (result.terminal) {
+          reader.apply({ kind: "connection", value: CONNECTION.confirming });
+          continue;
+        }
+        polling = result.snapshotOnly;
         reconnectDelay = result.progressed ? RECONNECT_MIN_MS : Math.min(reconnectDelay * 2, RECOVERY_MAX_MS);
-        delay = snapshotOnly ? pollDelay : reconnectDelay;
+        delay = polling ? pollDelay : reconnectDelay;
       }
     } catch (error) {
       if (reader.signal.aborted) return;
@@ -111,7 +114,7 @@ export async function followChatRun(reader: RunReader) {
       delay = error instanceof HttpError && error.retryAfterMs !== null ? error.retryAfterMs : reconnectDelay;
       reconnectDelay = Math.min(reconnectDelay * 2, RECOVERY_MAX_MS);
     }
-    reader.apply({ kind: "connection", value: "recovering" });
+    reader.apply({ kind: "connection", value: polling ? CONNECTION.polling : CONNECTION.recovering });
     if (!reader.signal.aborted) await sleep(Math.min(delay, 2_147_483_000) + Math.random() * 250, reader.signal);
   }
 }

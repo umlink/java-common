@@ -49,7 +49,8 @@ public final class ChatState {
 
     public record Message(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
                           String runId, ChatRunStatus status, Long snapshotSeq, String attachmentIds,
-                          String modelId, String modelName, String provider, String effort, ChatOutputType outputType, String errorCode) {}
+                          String modelId, String modelName, String provider, String effort, ChatOutputType outputType,
+                          String errorCode, LocalDateTime finishedAt) {}
 
     public record ActiveRun(String runId, String assistantMessageId, ChatRunStatus status) {}
 

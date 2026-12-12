@@ -27,6 +27,7 @@ import com.example.platform.chat.service.PrivateObjects;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ErrorCode;
 import com.example.platform.h5.stream.ChatStream;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -299,14 +300,16 @@ public class ChatController {
 
     public record MessageResult(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
                                 String runId, String status, Long snapshotSeq, String errorCode, String modelId, String modelName,
-                                String provider, String reasoningEffort, String outputType, List<ChatInputs.FileInfo> attachments) {
+                                String provider, String reasoningEffort, String outputType, List<ChatInputs.FileInfo> attachments,
+                                @Schema(description = "助手生成结束时间（UTC，无偏移）。用户消息和进行中的回复为空",
+                                        types = {"string", "null"}) LocalDateTime finishedAt) {
         MessageResult(Message message, History history) {
             this(message.id(), message.messageSeq(), message.role(), message.body(), message.createdAt(),
                     message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq(), message.errorCode(),
                     message.modelId(), message.modelName(), message.provider(), message.effort(),
                     message.outputType() == null ? null : message.outputType().code(),
                     ChatInputs.ids(message.attachmentIds()).stream().map(id -> history.files().getOrDefault(id,
-                            new ChatInputs.FileInfo(id, "附件已失效", "", 0))).toList());
+                            new ChatInputs.FileInfo(id, "附件已失效", "", 0))).toList(), message.finishedAt());
         }
     }
 

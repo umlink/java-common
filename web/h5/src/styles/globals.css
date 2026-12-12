@@ -94,3 +94,35 @@
     transition: none;
   }
 }
+
+[data-slot="assistant-markdown"] table {
+  @apply block max-w-full overflow-x-auto overscroll-x-contain leading-normal;
+  container-type: inline-size;
+
+  /* The block scrolls independently. Size its inner table to at least the
+     available width while preserving content-based column sizing. */
+  &::before {
+    content: "";
+    display: table-caption;
+    min-inline-size: 100cqi;
+  }
+
+  tr { @apply border-b; }
+  th, td { @apply min-w-20 px-2.5 py-2 text-start; }
+  th { @apply bg-muted align-middle font-semibold text-balance; }
+  td { @apply align-top tabular-nums; }
+}
+
+[data-slot="assistant-markdown"][data-streaming] > :last-child:is(p, h1, h2, h3, h4, h5, h6)::after,
+[data-slot="assistant-markdown"][data-streaming]:not(:has(> :last-child:is(p, h1, h2, h3, h4, h5, h6)))::after {
+  content: "";
+  display: inline-block;
+  width: 0.35em;
+  height: 1em;
+  vertical-align: -0.1em;
+  margin-inline-start: 0.15em;
+  background: currentColor;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+}

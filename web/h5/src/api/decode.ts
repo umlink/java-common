@@ -89,6 +89,7 @@ function message(value: unknown): ChatMessage {
     id: string(x.id), messageSeq: seq(x.messageSeq), role: member(x.role, Object.values(ROLE)),
     errorCode: nullable(x.errorCode ?? null, string),
     body: string(x.body), createdAt: string(x.createdAt), runId: nullable(x.runId, string),
+    finishedAt: typeof x.finishedAt === "string" ? x.finishedAt : null,
     status: nullable(x.status, s => member(s, Object.values(RUN))), snapshotSeq: nullable(x.snapshotSeq, seq),
   };
 }
@@ -147,7 +148,7 @@ export function access(value: unknown) {
 
 function modelInfo(x: Record<string, unknown>) {
   return {
-    outputType: member(x.outputType ?? OUTPUT.text, Object.values(OUTPUT)),
+    outputType: x.outputType == null ? undefined : member(x.outputType, Object.values(OUTPUT)),
     modelId: typeof x.modelId === "string" ? x.modelId : undefined,
     modelName: typeof x.modelName === "string" ? x.modelName : undefined,
     provider: typeof x.provider === "string" ? x.provider : undefined,

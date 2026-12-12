@@ -36,6 +36,7 @@ export interface RunSnapshot extends ActiveRun, ModelInfo {
   errorCode: string | null;
 }
 export interface ChatMessage extends ModelInfo {
+  finishedAt?: string | null;
   attachments: ChatFile[];
   id: string;
   messageSeq: number;
@@ -97,3 +98,5 @@ export interface ModelInfo {
   provider?: string;
   reasoningEffort?: string;
 }
+
+export interface Provisional { value: AcceptedRun; text: string | null; files?: ChatFile[]; replaces?: string }

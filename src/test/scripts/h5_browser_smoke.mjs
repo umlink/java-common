@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { checkChatInputs, checkHistoryWindow, checkStreamDisplay } from "./h5_stream_display.mjs";
+import { checkReplies } from "./h5_reply_rendering.mjs";
 import { checkSessionOrdering } from "./h5_session_ordering.mjs";
 
 const require = createRequire(import.meta.url);
@@ -369,6 +370,11 @@ try {
   await page.getByRole("heading", { name: "登录" }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: "登录" }).waitFor();
+  const replies = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  replies.setDefaultTimeout(16000);
+  replies.on("pageerror", error => errors.push(error.message));
+  await checkReplies(replies, primary);
+  await replies.close();
   assert.deepEqual(errors, []);
   console.log("Browser: login, delayed list, circular send/stop, IME, ambiguous send replay, latest retry target, cross-JAR and idle-page resume, logout.");
 } finally {

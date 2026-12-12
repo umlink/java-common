@@ -14,6 +14,16 @@ export default defineConfig(({ command, isPreview, mode }) => {
   return {
     base: dev ? "/" : chatPageBase,
     plugins: [react(), tailwindcss()],
+    // Cache the parser independently of the conversation UI and keep it off the login path.
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [{ name: "markdown", test: /node_modules\/(?:parse5|marked|remark-gfm|remark-parse|remark-rehype)\// }],
+          },
+        },
+      },
+    },
     define: { __LOCAL_FILES__: Boolean(cert) },
     resolve: {
       alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

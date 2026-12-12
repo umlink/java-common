@@ -34,7 +34,7 @@
     </select>
     <select id="history" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT m.id, m.message_seq, m.`role`, m.body, m.created_at, r.id AS run_id, r.status, r.snapshot_seq,
-               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort, r.output_type, r.error_code
+               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort, r.output_type, r.error_code, r.finished_at
         FROM chat_message m LEFT JOIN chat_run r ON r.assistant_message_id=m.id
         LEFT JOIN chat_run continuation ON continuation.continued_from=r.id
         WHERE continuation.id IS NULL AND m.session_id=#{session} AND m.message_seq &lt; #{before}
@@ -42,7 +42,8 @@
     </select>
     <select id="message" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT id, message_seq, `role`, body, created_at, NULL AS run_id, NULL AS status, NULL AS snapshot_seq,
-               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort, NULL AS output_type, NULL AS error_code
+               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort,
+               NULL AS output_type, NULL AS error_code, NULL AS finished_at
         FROM chat_message WHERE id=#{id}
     </select>
     <select id="activeRun" resultType="com.example.platform.chat.domain.ChatState$ActiveRun">

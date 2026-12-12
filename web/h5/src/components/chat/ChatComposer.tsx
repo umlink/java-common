@@ -7,7 +7,7 @@ import { Attachment } from "./Attachment";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Select } from "@base-ui/react/select";
-import { ArrowUp, Check, ChevronDown, ImagePlus, Paperclip, Plus, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ImagePlus, LoaderCircle, Paperclip, Plus, Square, X } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 
 interface Props {
@@ -20,6 +20,7 @@ interface Props {
   onStop: () => void;
   sending: boolean;
   active: boolean;
+  stopping: boolean;
   retrySend: boolean;
   disabled: boolean;
 }
@@ -84,7 +85,7 @@ function ComposerActions({ inputs, locked, upload }: {
   );
 }
 
-export function ChatComposer({ api, sessionId, inputs, draft, onDraft, onSend, onStop, sending, active, retrySend, disabled }: Props) {
+export function ChatComposer({ api, sessionId, inputs, draft, onDraft, onSend, onStop, sending, active, stopping, retrySend, disabled }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const { model, files, uploading } = inputs;
   const locked = sending || active || disabled || retrySend || uploading;
@@ -156,8 +157,9 @@ export function ChatComposer({ api, sessionId, inputs, draft, onDraft, onSend, o
           )}
           {active
             ? <InputGroupButton type="button" variant="default" size="icon-sm"
-                aria-label="停止" className="size-11" onClick={onStop}>
-                <Square aria-hidden="true" />
+                aria-label={stopping ? "正在停止" : "停止"} aria-busy={stopping} disabled={stopping}
+                className="size-11" onClick={onStop}>
+                {stopping ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <Square aria-hidden="true" />}
               </InputGroupButton>
             : <InputGroupButton type="submit" variant="default" size={retrySend ? "sm" : "icon-sm"}
                 aria-label={retrySend ? "重试发送" : "发送"}

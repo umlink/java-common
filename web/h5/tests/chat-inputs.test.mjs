@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { acceptedFiles, checkFiles, documentNotice, hasPagedDocument, optionsFor } from "../src/state/chatInputs.ts";
-import { history, access } from "../src/api/decode.ts";
+import { history, access, choices, snapshot } from "../src/api/decode.ts";
 import { createChatApi } from "../src/api/chat.ts";
 
 const model = { modelId: "vision", modelVersion: "v1", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["high"] };
@@ -30,6 +30,13 @@ test("terminal history retains business error codes and accepts older responses"
   const decode = message => history({ messages: [message], activeRun: null, nextBeforeMessageSeq: null }).messages[0];
   assert.equal(decode({ ...item, errorCode: "DOCUMENT_TIMEOUT" }).errorCode, "DOCUMENT_TIMEOUT");
   assert.equal(decode(item).errorCode, null);
+  assert.equal(decode(item).outputType, undefined);
+  assert.equal(decode(item).finishedAt, null);
+  assert.equal(decode({ ...item, finishedAt: 123 }).finishedAt, null);
+  const finishedAt = "2026-12-12T15:13:08.123";
+  assert.equal(decode({ ...item, finishedAt }).finishedAt, finishedAt);
+  assert.equal(snapshot({ ...item, assistantMessageId: "a", text: "", deliveryMode: "STREAM", errorCode: null }).outputType, undefined);
+  assert.equal(choices([{ ...model, displayName: "旧模型", provider: "local" }])[0].outputType, "text");
   assert.throws(() => decode({ ...item, errorCode: 123 }));
 });
 

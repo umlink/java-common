@@ -4,7 +4,7 @@ import { createSseParser, readEvents } from "../src/api/chatStream.ts";
 import { createChatApi } from "../src/api/chat.ts";
 import { DELIVERY, EVENT, RUN } from "../src/constants/chat.ts";
 import { initialRun, reduceRun } from "../src/state/chatRunReducer.ts";
-import { followChatRun } from "../src/state/followChatRun.ts";
+import { followChatRun } from "../src/hooks/followChatRun.ts";
 
 const runId = "r7";
 const assistantMessageId = "m8";
@@ -207,4 +207,62 @@ test("image heartbeats keep one subscription and a bounded HTTP check recovers a
   assert.deepEqual(connections, ["live"]);
   assert.equal(state.status, RUN.completed);
   assert.deepEqual(state.attachments, [file]);
+});
+
+test("204 and SNAPSHOT_ONLY poll without a recovery notice and never reconnect after a poll failure", async t => {
+  const original = setTimeout;
+  t.mock.method(globalThis, "setTimeout", fn => original(fn, 0));
+  for (const mode of [DELIVERY.stream, DELIVERY.snapshot]) {
+    let state = running();
+    let streams = 0;
+    let reads = 0;
+    const connections = [];
+    await followChatRun({
+      api: {
+        state: async () => {
+          if (++reads === 2) throw new TypeError("offline");
+          assert.ok(reads <= 4);
+          return snapshot(1, "回答", reads === 4 ? RUN.completed : RUN.running, reads === 1 ? mode : DELIVERY.stream).value;
+        },
+        events: async () => {
+          streams++;
+          return new Response(null, { status: 204 });
+        },
+      },
+      signal: AbortSignal.timeout(2000), state: () => state, blocked: assert.fail,
+      apply: action => {
+        state = reduceRun(state, action);
+        if (action.kind === "connection") connections.push(state.connection);
+      },
+    });
+    assert.equal(streams, mode === DELIVERY.stream ? 1 : 0);
+    assert.deepEqual(connections, ["polling", "recovering", "polling"]);
+    assert.equal(state.status, RUN.completed);
+  }
+});
+
+test("terminal notice stops live rendering until the authoritative query resolves", async () => {
+  let state = running();
+  let reads = 0;
+  const connections = [];
+  await followChatRun({
+    api: {
+      state: async () => {
+        if (++reads === 1) return snapshot(2, "甲乙").value;
+        assert.equal(state.connection, "confirming");
+        assert.equal(state.status, RUN.running);
+        return snapshot(1, "甲", RUN.cancelled).value;
+      },
+      events: async () => new Response('event: terminal\ndata: {"runId":"r7"}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } }),
+    },
+    signal: AbortSignal.timeout(2000), state: () => state, blocked: assert.fail,
+    apply: action => {
+      state = reduceRun(state, action);
+      if (action.kind === "connection") connections.push(state.connection);
+    },
+  });
+  assert.deepEqual(connections, ["live", "confirming"]);
+  assert.equal(state.text, "甲");
+  assert.equal(state.connection, "closed");
 });

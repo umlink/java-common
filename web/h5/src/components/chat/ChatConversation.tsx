@@ -1,5 +1,5 @@
 import { useChatInputs } from "@/hooks/useChatInputs";
-import { hasPagedDocument, modelLabel } from "@/state/chatInputs";
+import { hasPagedDocument } from "@/state/chatInputs";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageCircle } from "lucide-react";
 import type { ChatApi } from "@/api/chat";
@@ -8,14 +8,10 @@ import { useChatHistory } from "@/hooks/useChatSessions";
 import { useChatRun } from "@/hooks/useChatRun";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import type { ChatFile, ChatMessage, OutputType, RunStatus, Session } from "@/types/chat";
+import type { Session } from "@/types/chat";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList } from "./ChatMessageList";
-import type { DisplayMessage } from "./ChatMessageList";
-
-function replyBody(text: string, files: ChatFile[] | undefined, type?: OutputType, status?: RunStatus | null) {
-  return type === OUTPUT.image && status === RUN.completed && !files?.length ? "图片暂不可用" : text;
-}
+import { displayMessages, runStatus, savedMessages } from "@/state/chatDisplay";
 
 export function ChatConversation({ api, sessionId, refreshSessions, onStarted, onUnconfirmed, onTokens }: {
   api: ChatApi;
@@ -32,7 +28,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
   const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
   const latestText = history?.messages.findLast(m => m.role === ROLE.assistant && m.outputType !== OUTPUT.image);
   const inputs = useChatInputs(api, latestText);
-  const { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate } =
+  const { run, terminal, readBlocked, stopping, error, pending, busy, inserts, resume, send, stop, regenerate } =
     useChatRun(api, sessionId, refresh, refreshSessions, onStarted, inputs.catalog, history);
 
   const unconfirmed = busy || !!pending;
@@ -72,63 +68,29 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
     return () => observer.disconnect();
   }, []);
 
-  const savedItems = useMemo(() => {
-    const messages = new Map<string, DisplayMessage>();
-    const loaded = history?.messages ?? [];
-    for (const message of loaded) {
-      const saved = terminal.get(message.id);
-      const attachments = message.attachments.length ? message.attachments : saved?.attachments;
-      messages.set(message.id, { id: message.id, role: message.role, attachments,
-        modelLabel: modelLabel(message),
-        body: replyBody(saved?.text ?? message.body, attachments, message.outputType, message.status) });
-    }
-    for (const { value, text, files, replaces } of inserts) {
-      if (replaces) {
-        const prior = loaded.find(m => m.runId === replaces);
-        if (prior) messages.delete(prior.id);
-      }
-      if (text !== null && !messages.has(value.userMessageId)) {
-        messages.set(value.userMessageId, { id: value.userMessageId, role: ROLE.user, body: text, attachments: files });
-      }
-      const result = terminal.get(value.assistantMessageId);
-      if (result && !messages.has(value.assistantMessageId)) {
-        messages.set(value.assistantMessageId, { id: value.assistantMessageId, role: ROLE.assistant, body: result.text,
-          attachments: result.attachments, modelLabel: modelLabel(result) });
-      }
-    }
-    return [...messages.values()].filter(message => message.body !== "" || message.attachments?.length);
-  }, [history?.messages, inserts, terminal]);
-
-  // Reuse history rows while new deltas change only the active reply.
-  const items = useMemo(() => {
-    if (!run) return savedItems;
-    const index = savedItems.findLastIndex(item => item.id === run.assistantMessageId);
-    const existing = savedItems[index];
-    if (isActive(run.status) && !run.text && existing?.body) return savedItems;
-    const attachments = run.attachments?.length ? run.attachments : existing?.attachments;
-    const body = replyBody(run.text, attachments, run.outputType, run.status);
-    if (!body && !attachments?.length) {
-      return index < 0 ? savedItems : savedItems.toSpliced(index, 1);
-    }
-    const reply = { id: run.assistantMessageId, role: ROLE.assistant, attachments, body,
-      modelLabel: modelLabel(run) ?? existing?.modelLabel };
-    return index < 0 ? [...savedItems, reply] : savedItems.with(index, reply);
-  }, [savedItems, run]);
+  const savedItems = useMemo(() => savedMessages(history?.messages ?? [], inserts, terminal),
+    [history?.messages, inserts, terminal]);
+  const display = useMemo(() => displayMessages(savedItems, run, readBlocked, stopping),
+    [savedItems, run, readBlocked, stopping]);
+  const { items, activeId, streamingId } = display;
 
   const active = Boolean(run && isActive(run.status))
     || Boolean(history?.activeRun && history.activeRun.runId !== run?.runId);
-  const latestRun = run && run.assistantMessageId === latestAssistant?.id ? run : null;
-  const retryRun = pending?.kind === "regenerate" ? pending.runId : latestAssistant?.runId;
-  const imageRetry = latestAssistant?.outputType === OUTPUT.image;
+  const latestRun = run && (inserts.some(item => item.value.runId === run.runId)
+    || (run.runId === latestAssistant?.runId && run.assistantMessageId === latestAssistant.id)) ? run : null;
+  const retryRun = pending?.kind === "regenerate" ? pending.runId : latestRun?.runId ?? latestAssistant?.runId;
+  const imageRetry = (latestRun?.outputType ?? latestAssistant?.outputType) === OUTPUT.image;
   const canRegenerate = !active && retryRun && (pending?.kind === "regenerate"
     || (!pending && isRetryable(latestRun?.status ?? latestAssistant?.status ?? null)
       && (imageRetry ? inputs.imageModels.length > 0 : !inputs.imageMode)));
   const retryBlocked = inputs.uploading || !!inputs.failed || inputs.files.length > 0 || (!imageRetry && !inputs.ready);
   const truncated = !active && !imageRetry && (latestRun?.status ?? latestAssistant?.status) === RUN.interrupted
     && (latestRun?.errorCode ?? latestAssistant?.errorCode) === CHAT_ERROR.outputLimit;
-  const status = error ?? historyError ?? (truncated ? null : runStatus(active ? run : latestRun, latestAssistant))
+  const resultId = latestRun?.assistantMessageId ?? latestAssistant?.id;
+  const resultStatus = activeId ? display.status : runStatus(latestRun, latestAssistant);
+  const status = error ?? historyError ?? (truncated ? null : resultStatus)
     ?? (sessionId && !history ? "正在加载对话" : null);
-  const showWelcome = !active && items.length === 0 && (!sessionId || history !== null);
+  const showWelcome = !active && !status && !latestAssistant && items.length === 0 && (!sessionId || history !== null);
 
   if (removed) return (
     <div className="m-auto max-w-full overflow-auto p-6">
@@ -172,7 +134,8 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
       <div className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0">
         <ChatMessageList api={api} replyActions={replyActions} canReferenceImage={!!inputs.model?.supportsMultimodal}
           onReference={busy || active || pending || inputs.uploading || inputs.imageMode ? undefined : inputs.reference}
-          items={items} streamingId={run?.connection === "live" ? run.assistantMessageId : null}
+          items={items} streamingId={streamingId} activeId={activeId}
+          coveredId={truncated || (!active && resultStatus && status === resultStatus) ? resultId : undefined}
           earlier={history?.nextBeforeMessageSeq != null}
           loadingEarlier={paging} loadEarlier={more} />
       </div>
@@ -195,7 +158,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
             {!truncated && retryButton}
           </div>
         )}
-        <ChatComposer api={api} sessionId={sessionId} inputs={inputs} draft={draft} onDraft={setDraft} active={active} sending={busy}
+        <ChatComposer api={api} sessionId={sessionId} inputs={inputs} draft={draft} onDraft={setDraft} active={active} stopping={stopping} sending={busy}
           disabled={(sessionId !== null && !history) || pending?.kind === "regenerate"}
           retrySend={pending?.kind === "send"}
           onSend={() => { void send(draft, inputs.files, inputs.sendOptions).then(ok => { if (ok) { setDraft(""); inputs.clear(); } }); }}
@@ -203,33 +166,4 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
       </div>
     </div>
   );
-}
-
-function runStatus(run: ReturnType<typeof useChatRun>["run"], historical?: ChatMessage) {
-  if (run?.connection === "recovering" && isActive(run.status)) return "正在恢复对话";
-  const status = run?.status ?? historical?.status;
-  const errorCode = run ? run.errorCode : historical?.errorCode;
-  const imageOutput = (run?.outputType ?? historical?.outputType) === OUTPUT.image;
-  if (imageOutput) {
-    if (errorCode === CHAT_ERROR.refused) return "图片请求未通过审核";
-    if (status === RUN.running) return "正在生成图片";
-    if (status === RUN.cancelled) return "已停止生图";
-    if (status === RUN.interrupted) return "生图中断";
-    if (status === RUN.failed) return "生图失败";
-  }
-  switch (status) {
-    case RUN.pending: return "排队中";
-    case RUN.running: return "正在生成";
-    case RUN.cancelled: return "已停止";
-    case RUN.failed: return "生成失败";
-    case RUN.interrupted:
-      if (errorCode === CHAT_ERROR.documentTimeout) return "文档处理超时，请减少文档或页数";
-      if (errorCode === CHAT_ERROR.modelTimeout) return "模型响应超时";
-      if (errorCode === CHAT_ERROR.modelChanged) return "模型或档位已变更，请重新选择";
-      if (errorCode === CHAT_ERROR.unsupportedFile) return "文档解析失败，请检查文件格式或加密状态";
-      if (errorCode === CHAT_ERROR.contextLimit) return "内容超出模型输入上限，请精简问题或附件";
-      if (errorCode === CHAT_ERROR.queueTimeout) return "排队超时";
-      return "生成中断";
-    default: return null;
-  }
 }
