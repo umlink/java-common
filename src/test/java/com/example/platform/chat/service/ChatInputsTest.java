@@ -53,6 +53,24 @@ class ChatInputsTest {
     }
 
     @Test
+    void advertisedBudgetMatchesTheServerForMixedAttachmentsAndUtf8Prompts() {
+        var settings = mock(ChatSettings.class);
+        when(settings.contextTokens()).thenReturn(16384);
+        when(settings.maxOutputTokens()).thenReturn(2048);
+        when(settings.systemPrompt()).thenReturn("系统说明");
+        var image = new Stored("a", "owner", null, "key", "a.png", "image/png", 12, "READY", null);
+        var text = new Stored("b", "owner", null, "key", "b.txt", "text/plain", 32, "READY", null);
+        var budget = ChatContextService.inputBudget(settings, 4096);
+        int free = budget.available() - budget.imageCost() - text.byteSize() - budget.textFileOverhead();
+        var files = List.of(image, text);
+        assertThat(ChatContextService.remaining(settings, "", files, 4096)).isEqualTo(free - budget.defaultPromptBytes());
+        assertThat(ChatContextService.remaining(settings, "猫", files, 4096)).isEqualTo(free - 3);
+        assertThat(ChatContextService.remaining(settings, "a".repeat(free), files, 4096)).isZero();
+        assertThatThrownBy(() -> ChatContextService.remaining(settings, "a".repeat(free + 1), files, 4096))
+                .isInstanceOf(ChatFailure.class).hasMessage("CONTEXT_LIMIT");
+    }
+
+    @Test
     void reservesBudgetForTheWholeCurrentTurnBeforeAcceptance() {
         var settings = mock(ChatSettings.class);
         when(settings.contextTokens()).thenReturn(16384);

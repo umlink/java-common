@@ -60,7 +60,7 @@ export interface Terminal {
   kind: typeof EVENT.terminal;
   runId: string;
 }
-export type ChatEvent = Delta | Terminal;
+export type ChatEvent = Delta | Terminal | { kind: typeof EVENT.heartbeat };
 
 export interface ModelChoice {
   outputType: OutputType;
@@ -71,6 +71,7 @@ export interface ModelChoice {
   supportsMultimodal: boolean;
   textFiles: boolean;
   reasoningEfforts: string[];
+  inputBudget?: { available: number; imageCost: number; textFileOverhead: number; defaultPromptBytes: number };
 }
 export interface ChatFile {
   id: string;

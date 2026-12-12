@@ -3,7 +3,7 @@ import type { ChatEvent } from "../types/chat.ts";
 import { object, seq, string } from "./decode.ts";
 import { httpError } from "./http.ts";
 
-export function createSseParser() {
+export function createSseParser(includeHeartbeat = false) {
   let tail = "";
   let event = "";
   let id: string | null = null;
@@ -32,7 +32,9 @@ export function createSseParser() {
 
   function line(value: string): ChatEvent | null {
     if (value === "") return dispatch();
-    if (value.startsWith(":")) return null;
+    if (value.startsWith(":")) {
+      return includeHeartbeat && value.slice(1).trim() === EVENT.heartbeat ? { kind: EVENT.heartbeat } : null;
+    }
     const colon = value.indexOf(":");
     const name = colon === -1 ? value : value.slice(0, colon);
     const raw = colon === -1 ? "" : value.slice(colon + 1);
@@ -64,13 +66,13 @@ export function createSseParser() {
   };
 }
 
-export async function* readEvents(response: Response): AsyncGenerator<ChatEvent> {
+export async function* readEvents(response: Response, includeHeartbeat = false): AsyncGenerator<ChatEvent> {
   if (!response.ok) throw await httpError(response);
   if (response.status === 204) return;
   if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/event-stream")) {
     throw new Error("Not an SSE response");
   }
-  const parser = createSseParser();
+  const parser = createSseParser(includeHeartbeat);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const reader = response.body.getReader();
   try {

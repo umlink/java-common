@@ -82,7 +82,12 @@ export function fileInfo(value: unknown) {
 export function choices(value: unknown) {
   return array(value, item => {
     const x = object(item);
+    const budget = x.inputBudget == null ? null : object(x.inputBudget);
     return {
+      inputBudget: budget ? {
+        available: seq(budget.available), imageCost: seq(budget.imageCost),
+        textFileOverhead: seq(budget.textFileOverhead), defaultPromptBytes: seq(budget.defaultPromptBytes),
+      } : undefined,
       outputType: member(x.outputType ?? OUTPUT.text, Object.values(OUTPUT)),
       modelId: string(x.modelId), modelVersion: string(x.modelVersion), displayName: string(x.displayName),
       provider: string(x.provider), supportsMultimodal: x.supportsMultimodal === true, textFiles: x.textFiles === true,

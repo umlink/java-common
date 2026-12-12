@@ -163,6 +163,15 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
+            prompt = payload["messages"][-1]["content"]
+            if isinstance(prompt, str) and prompt.startswith("empty-case-"):
+                delta = {"empty-case-role": {"role": "assistant"},
+                         "empty-case-reasoning": {"reasoning_content": "activity"},
+                         "empty-case-space": {"content": " \n\t"}}[prompt]
+                self.emit({"choices": [{"delta": delta}]})
+                self.emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
             self.emit({"choices": [{"delta": {"content": "总价"}}]})
             self.pause.wait(15)
             self.emit({"choices": [{"delta": {"content": "不是100元"}, "finish_reason": "stop"}]})
@@ -338,6 +347,25 @@ def exercise_first_message(a, b, owner, stranger):
     print("First message: validation and closed admission leave no session, atomic cross-JAR replay, title, ownership.")
 
 
+def exercise_empty_answers(a, b, owner):
+    session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
+    endpoint = PREFIX + "/sessions/" + session + "/runs"
+    before = len(Model.requests)
+    for case in ("role", "reasoning", "space"):
+        prompt = "empty-case-" + case
+        run = api(a, endpoint, owner, 202, {"text": prompt, "clientRequestId": case})
+        path = PREFIX + "/runs/" + run["runId"]
+        state = until(lambda: api(b, path, owner, 200), lambda r: r["status"] not in ("PENDING", "RUNNING"))
+        assert (state["status"], state["errorCode"]) == ("FAILED", "MODEL_ERROR"), state
+        assert [m["content"] for m in Model.requests[-1]["messages"]] == [prompt]
+    assert len(Model.requests) == before + 3
+    retry = api(b, path + "/regenerate", owner, 202, {"clientRequestId": "manual"})
+    assert retry["userMessageId"] == run["userMessageId"]
+    until(lambda: api(a, PREFIX + "/runs/" + retry["runId"], owner, 200), lambda r: r["status"] == "FAILED")
+    assert len(Model.requests) == before + 4
+    print("Empty text: role-only, reasoning-only and whitespace fail without automatic replay or context pollution.")
+
+
 def exercise_degraded_readiness(healthy, degraded, owner):
     with request(degraded, "/actuator/health/readiness", None) as response:
         assert response.status == 200 and json.load(response)["status"] == "UP"
@@ -370,6 +398,9 @@ def exercise_inputs(a, b, key, owner, stranger):
     model = next(m for m in api(b, PREFIX + "/models", owner, 200) if m["modelId"] == "vision")
     assert model["supportsMultimodal"] and model["reasoningEfforts"] == ["low", "high"]
     assert "url" not in model and "apiKey" not in model
+    budget = model["inputBudget"]
+    assert budget["imageCost"] == 1024 and 0 < budget["available"] < 16384
+    assert budget["textFileOverhead"] == 64 and budget["defaultPromptBytes"] > 0
 
     def upload(name, mime, data):
         payload = (f'--fixture\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
@@ -623,6 +654,7 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                     stranger = jwt(key, "stranger")
                     scenario(a, b, owner, stranger, stream_log)
                     exercise_first_message(a, b, owner, stranger)
+                    exercise_empty_answers(a, b, jwt(key, "empty-answers"))
                     with packaged(root, "degraded", url, redis_port=1) as degraded:
                         exercise_degraded_readiness(a, degraded, owner)
         finally:

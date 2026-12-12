@@ -240,7 +240,7 @@ SSE 发送 `delta` 与 `terminal`。增量有十进制 id；终态通知没有 i
 
 ### 可选模型与附件
 
-原配置保留默认文本模型。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位。[私有 S3 存储](docs/chat-storage.md)配置完成后才能启用 JPEG、PNG、UTF-8 TXT 和 Markdown 输入。默认仅回复文字。[单张文生图](docs/chat-image-generation-plan.md)须另配并启用图片输出模型，生成结果复用私有存储，可预览和下载。
+原配置保留默认文本模型。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位，翻页时保留手选值。支持附件的模型会提供输入预算，H5 在上传和发送前分别校验。[私有 S3 存储](docs/chat-storage.md)配置完成后才能启用 JPEG、PNG、UTF-8 TXT 和 Markdown 输入。默认仅回复文字。[单张文生图](docs/chat-image-generation-plan.md)须另配并启用图片输出模型，生成结果复用私有存储，可预览和下载。
 
 ### 双实例联调
 

@@ -5,14 +5,14 @@ import { HttpError } from "../api/http";
 import { checkFiles, optionsFor } from "../state/chatInputs";
 import type { ChatFile, ChatMessage, ModelChoice } from "../types/chat";
 
-export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
+export function useChatInputs(api: ChatApi, draft: string, latest?: ChatMessage) {
   const [catalog, setModels] = useState<ModelChoice[]>([]);
   const [imageId, setImageId] = useState<string | null>(null);
   const imageMode = imageId !== null;
   const imageModels = catalog.filter(m => m.outputType === OUTPUT.image);
   const models = imageMode ? imageModels : catalog.filter(m => m.outputType === OUTPUT.text);
-  const [selected, setChoice] = useState<{ id: string; effort: string; runId?: string | null } | null>(null);
-  const choice = selected?.runId === latest?.runId ? selected : null;
+  // A draft owns its explicit choice. Paging or refreshing history only updates the fallback.
+  const [choice, setChoice] = useState<{ id: string; effort: string } | null>(null);
   const [files, setFiles] = useState<ChatFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -23,7 +23,7 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
   const model = models.find(m => m.modelId === id);
   const effort = imageMode ? "" : (choice?.effort ?? latest?.reasoningEffort ?? "");
   const effortUnavailable = Boolean(effort && model && !model.reasoningEfforts.includes(effort));
-  const invalid = model ? checkFiles(model, files) : null;
+  const invalid = model ? checkFiles(model, files, draft) : null;
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -78,7 +78,7 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
     if (imageMode) { setImageId(next); setIssue(null); return; }
     const supported = models.find(m => m.modelId === next)?.reasoningEfforts.includes(level);
     setIssue(level && !supported ? "所选模型不支持原档位，已恢复模型默认" : null);
-    setChoice({ runId: latest?.runId, id: next, effort: supported ? level : "" });
+    setChoice({ id: next, effort: supported ? level : "" });
   }
 
   function reference(file: ChatFile) {
@@ -99,7 +99,12 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
     sendOptions: model && !effortUnavailable ? optionsFor(model, effort, files) : undefined,
     retryOptions: model && choice ? optionsFor(model, effort) : undefined,
     remove: (id: string) => { setFiles(items => items.filter(item => item.id !== id)); setIssue(null); },
-    clear: () => { setFiles([]); setImageId(null); setIssue(null); },
+    clear: () => {
+      if (!imageMode) setChoice(null);
+      setFiles([]);
+      setImageId(null);
+      setIssue(null);
+    },
   };
 }
 

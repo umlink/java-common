@@ -153,6 +153,9 @@ export async function checkChatInputs(page) {
   await page.route("**/h5/models?includeImage=true", route => ok(route, [{
     modelId: "vision", displayName: "长模型名称-Vision-Example-2026", modelVersion: "v2",
     provider: "provider-a", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["low"],
+    inputBudget: { available: 14312, imageCost: 4096, textFileOverhead: 64, defaultPromptBytes: 36 },
+  }, {
+    modelId: "default", displayName: "默认模型", modelVersion: "v1", provider: "provider-a", reasoningEfforts: [],
   }]));
   await page.route("**/sessions/*/messages?*", route => {
     const before = new URL(route.request().url()).searchParams.get("beforeMessageSeq");
@@ -178,6 +181,13 @@ export async function checkChatInputs(page) {
     ? ok(route, { id: "first", fileName: "A.txt", mimeType: "text/plain", byteSize: 1 }, 201)
     : route.fulfill({ status: 503, json: { code: "DEPENDENCY_UNAVAILABLE" } }));
   const send = page.getByRole("button", { name: "发送", exact: true });
+  await page.locator('input[type=file]').setInputFiles({
+    name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(16384, "x"),
+  });
+  await page.getByText(/附件超过模型输入上限/).waitFor();
+  assert.equal(uploads, 0);
+  assert.ok(await send.isDisabled());
+  await page.getByRole("button", { name: "移除未上传项" }).click();
   await page.locator('input[type=file]').setInputFiles(["A", "B", "C"].map(text => ({
     name: text + ".txt", mimeType: "text/plain", buffer: Buffer.from(text),
   })));
@@ -224,4 +234,34 @@ export async function checkChatInputs(page) {
   await retry.click();
   const body = (await override).postDataJSON();
   assert.deepEqual(body, { clientRequestId: body.clientRequestId, modelId: "vision", modelVersion: "v2" });
+
+  // The first page contains only image turns. Fetching an older text turn cannot override the draft.
+  rows = Array.from({ length: 22 }, (_, i) => {
+    const message = row(i + 1);
+    if (message.role === "user") return message;
+    return i === 1 ? { ...message, modelId: "default" }
+      : { ...message, outputType: "image", modelId: "studio", body: "", snapshotSeq: 0 };
+  });
+  await page.reload();
+  await page.getByText("消息第21条", { exact: true }).waitFor();
+  const picker = page.getByRole("combobox", { name: "模型", exact: true });
+  await picker.click();
+  await page.getByRole("option", { name: /长模型名称/ }).click();
+  await page.getByRole("combobox", { name: "思考等级" }).click();
+  await page.getByRole("option", { name: "低", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("保留本轮选择");
+  await page.getByRole("button", { name: "加载更早消息" }).click();
+  await page.locator('[data-message-id="msg-2"]').waitFor({ state: "attached" });
+  assert.match(await picker.innerText(), /长模型名称/);
+  assert.equal(await input.inputValue(), "保留本轮选择");
+  await page.route("**/sessions/*/runs", route => route.fulfill({ status: 400, json: { code: "MODEL_CHANGED" } }));
+  const submitted = page.waitForRequest("**/sessions/*/runs");
+  await send.click();
+  const sent = (await submitted).postDataJSON();
+  assert.equal(sent.modelId, "vision");
+  assert.equal(sent.modelVersion, "v2");
+  assert.equal(sent.reasoningEffort, "low");
+  assert.equal(sent.text, "保留本轮选择");
+  console.log("Browser: pre-upload budget and explicit model/effort survive history paging.");
 }

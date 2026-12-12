@@ -20,6 +20,8 @@ import org.springframework.stereotype.Service;
 @Profile(ChatSettings.PROFILE)
 public class ChatContextService {
     private static final int MESSAGE_OVERHEAD = 8;
+    private static final int TEXT_FILE_OVERHEAD = 64;
+    private static final String ATTACHMENT_PROMPT = "请概述这些附件的主要内容";
     private final ChatMapper mapper;
     private final ChatSettings settings;
     private final ChatFiles files;
@@ -38,13 +40,21 @@ public class ChatContextService {
     }
 
     private static String prompt(String text) {
-        return text.isBlank() ? "请概述这些附件的主要内容" : text;
+        return text.isBlank() ? ATTACHMENT_PROMPT : text;
+    }
+
+    /** Current turn after reserving the system prompt, the output and message framing. */
+    public record InputBudget(int available, int imageCost, int textFileOverhead, int defaultPromptBytes) {}
+
+    static InputBudget inputBudget(ChatSettings settings, int imageCost) {
+        return new InputBudget(Math.max(0, capacity(settings) - MESSAGE_OVERHEAD), imageCost,
+                TEXT_FILE_OVERHEAD, bytes(ATTACHMENT_PROMPT));
     }
 
     static int remaining(ChatSettings settings, String text, List<ChatInputs.Stored> attachments, int imageBudget) {
         long budget = (long) capacity(settings) - weight(prompt(text));
         for (var file : attachments) {
-            budget -= file.mimeType().startsWith("image/") ? imageBudget : file.byteSize() + 64;
+            budget -= file.mimeType().startsWith("image/") ? imageBudget : file.byteSize() + TEXT_FILE_OVERHEAD;
         }
         if (budget < 0) throw new ChatFailure(ChatError.CONTEXT_LIMIT);
         return (int) budget;

@@ -29,7 +29,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   const { history, error: historyError, paging, more, refresh } = useChatHistory(api, sessionId);
   const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
   const latestText = history?.messages.findLast(m => m.role === ROLE.assistant && m.outputType !== OUTPUT.image);
-  const inputs = useChatInputs(api, latestText);
+  const inputs = useChatInputs(api, draft, latestText);
   const { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate } =
     useChatRun(api, sessionId, refresh, refreshSessions, onStarted, inputs.catalog, history);
 

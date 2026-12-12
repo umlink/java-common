@@ -23,17 +23,19 @@ public class ChatModels {
     private final ChatInputMapper mapper;
     private final ChatCatalog catalog;
     private final Target fallback;
+    private final ChatSettings settings;
 
     public ChatModels(ChatInputMapper mapper, ChatCatalog catalog, ChatSettings settings) {
         this.mapper = mapper;
         this.catalog = catalog;
+        this.settings = settings;
         fallback = new Target(settings.modelUrl(), settings.apiKey(), settings.model(), catalog.defaultProvider(),
                 List.of(), false, false, false, 0, ChatOutputType.TEXT);
     }
 
     public record Choice(String modelId, String displayName, String provider, String modelVersion,
                          boolean supportsMultimodal, boolean textFiles, List<String> reasoningEfforts,
-                         String outputType) {}
+                         String outputType, ChatContextService.InputBudget inputBudget) {}
 
     public List<Choice> list(boolean includeImage) {
         List<Choice> result = new ArrayList<>();
@@ -85,7 +87,9 @@ public class ChatModels {
         if (model.outputType() == ChatOutputType.IMAGE) {
             version = ChatIdentity.digest("image-v1", version, "n=1");
         }
-        return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts, model.outputType().code());
+        var budget = images || files ? ChatContextService.inputBudget(settings, images ? target.imageBudget() : 0) : null;
+        return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts,
+                model.outputType().code(), budget);
     }
 
     public record Resolved(Selection selection, Target target, Choice choice) {}

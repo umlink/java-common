@@ -1,4 +1,4 @@
-import { DELIVERY, EVENT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
+import { DELIVERY, EVENT, OUTPUT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
 import { readEvents } from "../api/chatStream.ts";
 import { HttpError } from "../api/http.ts";
 import type { ChatApi } from "../api/chat.ts";
@@ -32,6 +32,13 @@ function canRetryRead(error: unknown) {
     || (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
 }
 
+async function refreshSnapshot(reader: RunReader, signal: AbortSignal) {
+  const snapshot = await reader.api.state(reader.state().runId, signal);
+  if (signal.aborted) return;
+  if (snapshot.runId !== reader.state().runId) throw new Error("Unexpected run snapshot");
+  reader.apply({ kind: "snapshot", value: snapshot });
+}
+
 async function consume(reader: RunReader) {
   const local = new AbortController();
   const signal = AbortSignal.any([reader.signal, local.signal]);
@@ -41,8 +48,22 @@ async function consume(reader: RunReader) {
     const response = await reader.api.events(reader.state().runId, reader.state().snapshotSeq, signal);
     if (response.status === 204) return { snapshotOnly: true, progressed };
     reader.apply({ kind: "connection", value: "live" });
-    for await (const event of readEvents(response)) {
+    const image = reader.state().outputType === OUTPUT.image;
+    let lastCheck = performance.now();
+    for await (const event of readEvents(response, image)) {
       if (signal.aborted) break;
+      if (event.kind === EVENT.heartbeat) {
+        // Images have no text deltas. Keep a healthy stream, but still reconcile lost notifications.
+        clearTimeout(timer);
+        if (performance.now() - lastCheck >= SILENCE_MS) {
+          await refreshSnapshot(reader, signal);
+          if (signal.aborted || !isActive(reader.state().status)) break;
+          if (reader.state().deliveryMode === DELIVERY.snapshot) return { snapshotOnly: true, progressed };
+          lastCheck = performance.now();
+        }
+        timer = setTimeout(() => local.abort(), SILENCE_MS);
+        continue;
+      }
       if (event.runId !== reader.state().runId) throw new Error("Unexpected run event");
       if (event.kind === EVENT.terminal) return { snapshotOnly: false, progressed, terminal: true };
       const before = reader.state().snapshotSeq;
@@ -68,10 +89,8 @@ export async function followChatRun(reader: RunReader) {
   while (!reader.signal.aborted && isActive(reader.state().status)) {
     let delay: number;
     try {
-      const snapshot = await reader.api.state(reader.state().runId, reader.signal);
+      await refreshSnapshot(reader, reader.signal);
       if (reader.signal.aborted) return;
-      if (snapshot.runId !== reader.state().runId) throw new Error("Unexpected run snapshot");
-      reader.apply({ kind: "snapshot", value: snapshot });
       const active = reader.state();
       if (!isActive(active.status)) return;
       snapshotOnly ||= active.deliveryMode === DELIVERY.snapshot;
@@ -80,6 +99,7 @@ export async function followChatRun(reader: RunReader) {
         pollDelay = Math.min(pollDelay * 2, RECOVERY_MAX_MS);
       } else {
         const result = await consume(reader);
+        if (reader.signal.aborted || !isActive(reader.state().status)) return;
         snapshotOnly ||= result.snapshotOnly;
         if (result.terminal) continue; // A terminal event is a notification, never the final body.
         reconnectDelay = result.progressed ? RECONNECT_MIN_MS : Math.min(reconnectDelay * 2, RECOVERY_MAX_MS);

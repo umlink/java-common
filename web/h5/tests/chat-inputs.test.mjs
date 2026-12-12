@@ -66,3 +66,18 @@ test("legacy models stay text-only and image requests omit files and chat effort
   assert.deepEqual(requests[0], { modelId: "studio", modelVersion: "v1", outputType: "image", text: "小屋", clientRequestId: "key" });
   assert.deepEqual(requests[1], { clientRequestId: "retry", outputType: "image" });
 });
+
+test("file admission uses the catalog budget before upload and counts the UTF-8 draft before sending", async t => {
+  const inputBudget = { available: 14312, imageCost: 4096, textFileOverhead: 64, defaultPromptBytes: 36 };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "OK",
+    data: [{ ...model, displayName: "视觉", provider: "fixture", inputBudget }] }));
+  const [current] = await createChatApi(async () => "fixture").models();
+  assert.match(checkFiles(current, [{ ...txt, byteSize: 16384 }]), /精简文件/);
+  assert.match(checkFiles(current, Array(4).fill(image)), /减少图片/);
+  const files = [image, { ...txt, byteSize: 14312 - 4096 - 64 - 3 }];
+  assert.equal(checkFiles(current, files), null);
+  assert.equal(checkFiles(current, files, "猫"), null);
+  assert.match(checkFiles(current, files, "猫a"), /缩短问题/);
+  assert.match(checkFiles(current, files, ""), /减少附件/);
+  assert.equal(checkFiles(model, files, "猫a"), null);
+});

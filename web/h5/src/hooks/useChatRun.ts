@@ -19,7 +19,7 @@ function actionMessage(error: unknown) {
     case "PROVIDER_BLOCKED": return "当前策略禁止跨服务商发送，请另开会话";
     case "ATTACHMENT_UNAVAILABLE": return "附件不可用，请重新上传并发送新消息";
     case "UNSUPPORTED_FILE": return "附件格式、大小或模型能力不匹配";
-    case "CONTEXT_LIMIT": return "附件与问题超出模型预算，请缩短输入";
+    case "CONTEXT_LIMIT": return "超出模型输入上限，请缩短问题、精简文件或减少图片";
     case CHAT_ERROR.busy: return "该会话已有生成任务";
     case CHAT_ERROR.conflict: return "请求内容发生冲突";
     case CHAT_ERROR.retryNotAllowed: return "当前回复不能重新生成";

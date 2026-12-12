@@ -10,7 +10,7 @@ export const RUN = {
   cancelled: "CANCELLED",
 } as const;
 export const DELIVERY = { stream: "STREAM", snapshot: "SNAPSHOT_ONLY" } as const;
-export const EVENT = { delta: "delta", terminal: "terminal" } as const;
+export const EVENT = { delta: "delta", terminal: "terminal", heartbeat: "heartbeat" } as const;
 export const ROLE = { user: "user", assistant: "assistant" } as const;
 export const CHAT_ERROR = {
   refused: "MODEL_REFUSED",

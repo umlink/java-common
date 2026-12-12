@@ -219,8 +219,12 @@ public class ChatGenerationService {
                 if (preserve) {
                     output.flush();
                 }
-                finish(output.id, end.status(), end.error(), preserve ? output.snapshot() : null,
-                        end.usage(), end.providerId());
+                Snapshot snapshot = preserve ? output.snapshot() : null;
+                if (end.status() == ChatRunStatus.COMPLETED && snapshot.text().isBlank()) {
+                    finish(output.id, ChatRunStatus.FAILED, ChatError.MODEL_ERROR, null, end.usage(), end.providerId());
+                } else {
+                    finish(output.id, end.status(), end.error(), snapshot, end.usage(), end.providerId());
+                }
                 return;
             }
             long now = System.nanoTime();

@@ -168,3 +168,43 @@ test("a sequence-zero image snapshot survives an empty body and stale refresh", 
   assert.deepEqual(done.attachments, [file]);
   assert.equal(reduceRun(done, snapshot(0, "")), done);
 });
+
+test("image heartbeats keep one subscription and a bounded HTTP check recovers a missing terminal", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  let state = running();
+  let reads = 0;
+  let streams = 0;
+  const connections = [];
+  const file = { id: "image", fileName: "image.png", mimeType: "image/png", byteSize: 100 };
+  await followChatRun({
+    api: {
+      state: async () => {
+        const done = ++reads === 3;
+        return { ...snapshot(0, "", done ? RUN.completed : RUN.running).value,
+          outputType: "image", attachments: done ? [file] : [] };
+      },
+      events: async () => {
+        assert.equal(++streams, 1);
+        return new Response(new ReadableStream({
+          pull(controller) {
+            now += 15000;
+            if (now > 60000) return controller.close();
+            controller.enqueue(new TextEncoder().encode(":heartbeat\n\n"));
+          },
+        }, { highWaterMark: 0 }), { headers: { "Content-Type": "text/event-stream" } });
+      },
+    },
+    signal: AbortSignal.timeout(2000), state: () => state, blocked: assert.fail,
+    apply: action => {
+      if (action.kind === "connection") connections.push(action.value);
+      state = reduceRun(state, action);
+    },
+  });
+  assert.equal(reads, 3);
+  assert.equal(streams, 1);
+  assert.equal(now, 60000);
+  assert.deepEqual(connections, ["live"]);
+  assert.equal(state.status, RUN.completed);
+  assert.deepEqual(state.attachments, [file]);
+});
