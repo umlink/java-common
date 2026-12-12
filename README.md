@@ -1,6 +1,6 @@
 # Java Common
 
-Java Common 是一个基于 Java 21 和 Spring Boot 4 的模块化单体后端模板。项目用一个 Maven 模块构建一个可执行 JAR，管理端和将来的用户端接口按包区分。默认启动只需 JDK，数据库、缓存和搜索按需启用。
+Java Common 是基于 Java 21 和 Spring Boot 4 的模块化单体后端模板。根目录一个 `pom.xml`，产出一个可执行 JAR。MySQL、Redis 和 Elasticsearch 按需启用。
 
 [快速开始](#构建与启动) · [Docker 部署](#docker-部署) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
 
@@ -21,19 +21,19 @@ src/
 └── test/java/                          按对应源码包组织测试
 ```
 
-创建 Agent 的管理路由和令牌校验归 `admin`，写入和幂等判断归 `agent`。两者在同一进程运行。当前没有用户端业务接口；添加第一条时再建 `h5` 包，不另开应用。[模块接入指南](docs/rule/modules.md#模块接入清单)
+Agent 管理接口的路由和鉴权归 `admin`，写入和幂等判断归 `agent`。[模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
 - **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
 - **持久化与分页**。MyBatis-Plus 提供单表 CRUD，启用 Agent 业务时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
-- **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。原先读取 `success` 的客户端应按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
+- **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
 - **可执行的开发约束**。ArchUnit 检查公共包的依赖方向和 Controller、Service、领域分层。[开发约定](AGENTS.md)
 
 ## 构建与启动
 
-准备 JDK 21，在仓库根目录用 Maven Wrapper 构建。首次构建需要下载 Maven 和依赖。
+安装 JDK 21，在仓库根目录构建并启动：
 
 ```sh
 # macOS / Linux
@@ -47,7 +47,7 @@ java -jar target/java-common-0.1.0-SNAPSHOT.jar
 java -jar target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 且 `status` 为 `UP` 即启动成功。应用默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在启用 Agent 时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
+默认端口为 8080。访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 和 `UP` 即启动成功。`/actuator/health/liveness` 检查进程；启用 Agent 后，`/actuator/health/readiness` 也检查数据库。健康端点允许匿名 GET，部署时限制访问范围。
 
 <details>
 <summary>Windows 启动提示：Unable to establish loopback connection</summary>
@@ -68,24 +68,11 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path target)" -jar target/java-commo
 docker compose up -d --build
 ```
 
-[Compose](compose.yaml) 启动一个应用容器，默认宿主机端口为 8080，可通过 `APP_PORT` 覆盖。容器内保留 8080，供端口映射和就绪探针使用。只构建镜像可运行 `docker build -t java-common .`。
+[Compose](compose.yaml) 启动 `app` 容器。`APP_PORT` 设置宿主机端口（默认 8080），容器内端口固定为 8080。只构建镜像可运行 `docker build -t java-common .`。
 
-默认无需外部配置。需要中间件时，将[配置示例](config/application.example.yml)复制到 `config/application.yml` 并填写端点。Compose 将 `config/` 只读挂载到 `/app/config`；配置需允许容器用户（UID 10001）读取。连接地址填写容器可达的主机名；容器内的 `localhost` 指容器自身。
+Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用户（UID 10001）读取；中间件地址填写容器能访问的主机名。
 
 `docker compose ps` 查看健康状态，`docker compose down` 停止本次部署。镜像构建不替代测试；发布前按下文运行 `clean verify`。
-
-### 从旧版多模块和双应用迁移
-
-| 旧版 | 单体分支 |
-| --- | --- |
-| 根 POM 聚合 `platform-admin`、`platform-h5`、`platform-agent` 和 `shared/` 下的 Maven 模块 | 根目录一个 `pom.xml`，源码归入 `src/`，通过 Java 包划分职责 |
-| Admin、H5 分别打包和部署 | 只构建和部署 `target/java-common-0.1.0-SNAPSHOT.jar`；不再分别启动 Admin、H5 |
-| `config/admin/application.yml` 和 `config/h5/application.yml` | 以 Admin 配置为基准，将仍需使用的 H5 设置按需合入 `config/application.yml`；同名配置核对后保留一个值 |
-| 两个 Compose 服务，分别用 `ADMIN_PORT` 和 `H5_PORT` | 一个 `app` 服务，用 `APP_PORT` 设置主机端口；网关将原有 API 路径原样转发到同一个应用端口 |
-
-原有 Agent 路由、鉴权和 Flyway 迁移保持不变。使用旧库时保留现有迁移历史，不重建库。
-
-已有 Compose 环境先用不同的项目名（`docker compose -p`）和空闲的 `APP_PORT` 启动新应用，避免旧容器占用 8080。确认健康、启用 Agent 时的数据库就绪和网关路由后再切流量。保留原配置和镜像用于回退；退役时用原项目名和旧 Compose 配置停旧容器，不删除数据库或卷。
 
 ## 按需启用基础设施
 
@@ -113,7 +100,7 @@ docker compose up -d --build
 
 创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动应用。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
 
-已有部署若覆盖了旧键 `mybatis.mapper-locations`，请迁移到 `mybatis-plus.mapper-locations` 并更新 XML 路径。Agent 默认路径为 `classpath*:mybatis/agent/*.xml`。
+Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.xml`。
 
 | 环境变量 | 用途 |
 | --- | --- |

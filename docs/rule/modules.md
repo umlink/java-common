@@ -1,6 +1,6 @@
 # 模块与目录
 
-项目通过[根 POM](../../pom.xml) 构建一个可执行 JAR。以下是 Java 包边界，不是 Maven 子模块。Java 路径相对 `src/main/java/com/example/platform/`，资源路径相对 `src/main/resources/`。
+[根 POM](../../pom.xml) 构建一个可执行 JAR。Java 包位于 `src/main/java/com/example/platform/`，资源位于 `src/main/resources/`。
 
 | 包 | 职责 |
 | --- | --- |
@@ -28,7 +28,7 @@ Admin 和 H5 各自处理 HTTP 和权限校验，共用公开业务用例。用�
 
 ## 部署与验证
 
-应用从运行目录加载 `config/application.yml`。业务按 profile 启用，使用同一进程、配置入口和端口。Admin、H5 只区分访问端，不是单独的部署模式；需要多实例时，部署同一个 JAR 或镜像的多个副本。旧部署调整见 [从旧版多模块和双应用迁移](../../README.md#从旧版多模块和双应用迁移)。配置归属、同库多业务的扫描路径与版本号见[基础设施](infrastructure.md#配置与迁移)。
+应用从工作目录加载 `config/application.yml`。业务按 profile 启用，各访问端共用进程和端口。多实例部署使用同一个 JAR 或镜像。配置与数据库规则见[基础设施](infrastructure.md#配置与迁移)。
 
 ### 模块接入清单
 
