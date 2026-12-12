@@ -74,7 +74,18 @@ docker compose up -d --build
 
 `docker compose ps` 查看健康状态，`docker compose down` 停止本次部署。镜像构建不替代测试；发布前按下文运行 `clean verify`。
 
-从双应用部署迁移时，将仍需使用的旧 `config/admin/application.yml` 配置并入 `config/application.yml`，用 `APP_PORT` 替代旧的端口变量，网关将原有 API 路径转发到新应用端口。原有 Agent 路径和 Flyway 迁移保持不变。已有环境先保留旧镜像和网关配置，确认新应用就绪后再切流量。
+### 从旧版多模块和双应用迁移
+
+| 旧版 | 单体分支 |
+| --- | --- |
+| 根 POM 聚合 `platform-admin`、`platform-h5`、`platform-agent` 和 `shared/` 下的 Maven 模块 | 根目录一个 `pom.xml`，源码归入 `src/`，通过 Java 包划分职责 |
+| Admin、H5 分别打包和部署 | 只构建和部署 `target/java-common-0.1.0-SNAPSHOT.jar`；不再分别启动 Admin、H5 |
+| `config/admin/application.yml` 和 `config/h5/application.yml` | 以 Admin 配置为基准，将仍需使用的 H5 设置按需合入 `config/application.yml`；同名配置核对后保留一个值 |
+| 两个 Compose 服务，分别用 `ADMIN_PORT` 和 `H5_PORT` | 一个 `app` 服务，用 `APP_PORT` 设置主机端口；网关将原有 API 路径原样转发到同一个应用端口 |
+
+原有 Agent 路由、鉴权和 Flyway 迁移保持不变。使用旧库时保留现有迁移历史，不重建库。
+
+已有 Compose 环境先用不同的项目名（`docker compose -p`）和空闲的 `APP_PORT` 启动新应用，避免旧容器占用 8080。确认健康、启用 Agent 时的数据库就绪和网关路由后再切流量。保留原配置和镜像用于回退；退役时用原项目名和旧 Compose 配置停旧容器，不删除数据库或卷。
 
 ## 按需启用基础设施
 

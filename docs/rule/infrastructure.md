@@ -4,8 +4,8 @@
 
 - 驱动、starter 和客户端在[根 POM](../../pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../config/application.example.yml)。业务专用适配放在对应业务包。
 - 应用选择业务 profile；业务包维护 SQL、Mapper XML 和业务参数。例如 [Agent 入口配置](../../src/main/resources/application-agent.yml)导入 [Agent 持久化配置](../../src/main/resources/agent-persistence.yml)。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
-- 同进程共享连接由部署配置统一绑定。多个业务模块共用数据源时，应用按启用组合汇总 `spring.flyway.locations` 和 `mybatis-plus.mapper-locations`，共用迁移历史表时统一分配版本号。已发布迁移保留版本和校验和。
-- 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
+- 同进程共享连接由部署配置统一绑定。多个业务包共用数据源时，应用按启用组合汇总 `spring.flyway.locations` 和 `mybatis-plus.mapper-locations`，共用迁移历史表时统一分配版本号。已发布迁移保留版本和校验和。
+- 优先复用 Spring 管理的连接池和客户端。确需多个连接池或客户端时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
 - 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## MyBatis-Plus 与分页
@@ -24,7 +24,7 @@ Java 路径相对业务根包，资源路径相对 `src/main/resources/`。Redis
 
 | 组件 | 归属与约束 | 接入验收 |
 | --- | --- | --- |
-| MySQL | `mapper/` 放接口，`mybatis/<业务>/` 放自定义 XML，`db/migration/<业务>/` 放迁移。业务拥有表、索引和 SQL，Service 界定事务。 | 用目标引擎验证迁移、映射、过滤、唯一约束及写竞争；多模块同库验证各自迁移与查询。 |
+| MySQL | `mapper/` 放接口，`mybatis/<业务>/` 放自定义 XML，`db/migration/<业务>/` 放迁移。业务拥有表、索引和 SQL，Service 界定事务。 | 用目标引擎验证迁移、映射、过滤、唯一约束及写竞争；多个业务共用一个库时，验证各自迁移与查询。 |
 | Redis | `cache/` 定义键空间、值格式、序列化版本、TTL 和权威数据源。说明提交后失效、可容忍陈旧时间、回源并发与故障策略。用于幂等或限流时另定原子性及失效行为。 | 验证命中、过期、回源和不可用时的用例结果。 |
 | Elasticsearch | Java `search/` 放文档模型及读写适配，资源 `search/<业务>/` 放版本化 mapping、settings。定义文档 ID、别名、权威数据源、允许延迟及重复或乱序处理。 | 验证更新、重建、追平、别名切换与回退。 |
 | MQ | `messaging/producer/` 发布，`messaging/consumer/` 调用用例，公开事件归发布方 `api/event/`。定义目的地、消费组、事件 ID、载荷版本、确认时机、重试上限和死信重放。 | 验证重复投递、提交后重试与死信恢复；可靠投递见[事务与并发](consistency.md)。 |
