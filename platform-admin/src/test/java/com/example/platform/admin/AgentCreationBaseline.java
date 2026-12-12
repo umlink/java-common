@@ -14,7 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Optional local measurements against the same packaged server and isolated database as AgentCreationIT. */
+/** Optional local measurements against the same packaged server and isolated database as PackagedAdminIT. */
 final class AgentCreationBaseline {
     private static final int CONCURRENCY = 8;
 

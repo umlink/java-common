@@ -1,12 +1,14 @@
 package com.example.platform.admin;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.example.platform.agent.AgentModule;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Controller;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
@@ -46,6 +48,22 @@ class ModuleBoundariesTest {
     void domainUsesOnlyDomainAndJavaTypes() {
         classes().that().resideInAPackage("..domain..")
                 .should().onlyDependOnClassesThat().resideInAnyPackage("java..", "..domain..")
+                .check(PRODUCTION);
+    }
+
+    @Test
+    void agentPersistenceIsInternalToTheModuleAndItsUseCases() {
+        classes().that().resideInAPackage("com.example.platform.agent.mapper..")
+                .should().onlyHaveDependentClassesThat(resideInAnyPackage(
+                        "com.example.platform.agent.mapper..", "com.example.platform.agent.service..")
+                        .or(equivalentTo(AgentModule.class)))
+                .check(PRODUCTION);
+    }
+
+    @Test
+    void mappersDoNotCallBackIntoUseCases() {
+        noClasses().that().resideInAPackage("com.example.platform..mapper..")
+                .should().dependOnClassesThat().resideInAPackage("com.example.platform..service..")
                 .check(PRODUCTION);
     }
 
