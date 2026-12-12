@@ -10,8 +10,7 @@ public interface ChatInputMapper {
     Model model(String id);
     List<Model> models();
     void saveModel(Model model);
-    boolean otherProvider(@Param("session") String session, @Param("provider") String provider,
-                          @Param("legacy") String legacy);
+    boolean otherProvider(@Param("session") String session, @Param("provider") String provider);
     Selection selection(String run);
     void selectModel(@Param("run") String run, @Param("m") Selection selection);
     int setFiles(@Param("message") String message, @Param("ids") String ids);

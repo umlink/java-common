@@ -137,7 +137,10 @@ public class ChatModels {
 
     public Resolved forRun(String run) {
         Selection s = mapper.selection(run);
-        return s == null ? resolve(null, null, null) : resolve(s.modelId(), s.modelVersion(), s.effort());
+        if (s == null) throw new ChatFailure(ChatError.MODEL_CHANGED);
+        Resolved selected = resolve(s.modelId(), s.modelVersion(), s.effort());
+        if (!selected.target().provider().equals(s.provider())) throw new ChatFailure(ChatError.PROVIDER_BLOCKED);
+        return selected;
     }
 
     public Resolved select(String session, Options options, String retry) {
@@ -150,9 +153,9 @@ public class ChatModels {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
         String recipient = result.target().provider();
-        boolean changed = retry != null && !Objects.equals(recipient,
-                old == null ? fallback.provider() : old.provider());
-        if (changed || mapper.otherProvider(session, recipient, fallback.provider())) {
+        // Pre-V4 runs can lack a model or recipient. The current default cannot establish their origin.
+        boolean changed = retry != null && (old == null || !recipient.equals(old.provider()));
+        if (changed || mapper.otherProvider(session, recipient)) {
             checkProviderChange(options.allowProviderChange());
         }
         return result;

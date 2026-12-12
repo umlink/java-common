@@ -10,6 +10,7 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatInputs.Selection;
 import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.mapper.ChatInputMapper;
@@ -17,6 +18,27 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ChatInputsTest {
+    @Test
+    void legacyRetryUsesTheOriginalRecipientEvenWithoutAModelId() {
+        var settings = mock(ChatSettings.class);
+        when(settings.modelUrl()).thenReturn("https://example.com/chat/completions");
+        when(settings.model()).thenReturn("flash");
+        when(settings.contextTokens()).thenReturn(16384);
+        when(settings.maxOutputTokens()).thenReturn(2048);
+        var mapper = mock(ChatInputMapper.class);
+        var models = new ChatModels(mapper, new ChatCatalog(null, "B", false, null), settings);
+        var request = new Options(null, null, null, null, false);
+        when(mapper.selection("old")).thenReturn(new Selection(null, null, "A", null, null, ChatOutputType.TEXT));
+        assertThatThrownBy(() -> models.select("s", request, "old")).hasMessage("PROVIDER_BLOCKED");
+        assertThatThrownBy(() -> models.forRun("old")).hasMessage("PROVIDER_BLOCKED");
+        when(mapper.selection("old")).thenReturn(new Selection(null, null, null, null, null, ChatOutputType.TEXT));
+        var allowed = new ChatModels(mapper, new ChatCatalog(null, "B", true, null), settings);
+        assertThatThrownBy(() -> allowed.select("s", request, "old")).hasMessage("CONFIRM_PROVIDER");
+        assertThat(allowed.select("s", new Options(null, null, null, null, true), "old").target().provider()).isEqualTo("B");
+        when(mapper.selection("old")).thenReturn(new Selection(null, null, "B", null, null, ChatOutputType.TEXT));
+        assertThat(models.select("s", request, "old").target().provider()).isEqualTo("B");
+    }
+
     @Test
     void defaultModelRequiresBothConfiguredInputsAndPrivateStorage() {
         var settings = mock(ChatSettings.class);

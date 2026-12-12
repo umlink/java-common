@@ -15,10 +15,10 @@
     </insert>
     <select id="otherProvider" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM chat_run WHERE session_id=#{session} AND status='COMPLETED' AND output_type='text'
-            AND BINARY COALESCE(provider, #{legacy}) != BINARY #{provider})
+            AND (provider IS NULL OR BINARY provider != BINARY #{provider}))
     </select>
     <select id="selection" resultType="com.example.platform.chat.domain.ChatInputs$Selection">
-        SELECT model_id, model_name, provider, model_version, effort, output_type FROM chat_run WHERE id=#{run} AND model_id IS NOT NULL
+        SELECT model_id, model_name, provider, model_version, effort, output_type FROM chat_run WHERE id=#{run}
     </select>
     <update id="selectModel">
         UPDATE chat_run SET model_id=#{m.modelId}, model_name=#{m.modelName}, provider=#{m.provider},

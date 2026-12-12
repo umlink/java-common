@@ -6,7 +6,8 @@
 
 - 部署配置决定可用目标、实际模型、地址、密钥、接收方、预算和已核实的能力。管理员只能登记已配置的别名、设置显示名、收窄能力或停用。[模型目录](../src/main/java/com/example/platform/chat/service/ChatModels.java)按部署、登记与存储配置的交集向已认证的 H5 用户开放能力。
 - [V4](../src/main/resources/db/migration/chat/V4__chat_inputs.sql) 用 `chat_model` 保存登记，`chat_attachment` 管理归属、私有对象键、状态和过期时间，`chat_message` 按顺序引用附件 ID。[V6](../src/main/resources/db/migration/chat/V6__chat_attachment_mime_type.sql) 扩展 Office 文件的 MIME 字段。
-- `chat_run` 固定受理时的模型 ID、显示名、接收方、版本指纹和思考档位。指纹不含密钥。更换目标、模型、接收方、有效能力或上下文与输出限制后，旧选择可能返回 `MODEL_CHANGED`，须刷新并重选。旧记录按原默认接收方处理。
+- `chat_run` 固定受理时的模型 ID、显示名、接收方、版本指纹和思考档位。指纹不含密钥。更换目标、模型、接收方、有效能力或上下文与输出限制后，旧选择可能返回 `MODEL_CHANGED`，须刷新并重选。
+- **升级旧库。** V4 之前的任务可能没有 `provider` 或 `model_id`。升级不会自动补录历史接收方，只能依据可核实的历史归属补录 `provider`。续聊、重试及压缩均使用已记录的接收方，缺失时按[跨接收方规则](#3-发送与外发确认)处理，不能用当前默认值推断。
 
 ## 2. HTTP 契约
 
