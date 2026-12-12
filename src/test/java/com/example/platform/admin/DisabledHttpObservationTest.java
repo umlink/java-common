@@ -1,14 +1,13 @@
 package com.example.platform.admin;
 
+import com.example.platform.PlatformWebTest;
 import com.example.platform.common.web.ApiResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -18,8 +17,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "management.observations.enable.http.server.requests=false")
-@AutoConfigureMockMvc
+@PlatformWebTest(properties = "management.observations.enable.http.server.requests=false")
 @ExtendWith(OutputCaptureExtension.class)
 class DisabledHttpObservationTest {
     @Autowired MockMvc mvc;

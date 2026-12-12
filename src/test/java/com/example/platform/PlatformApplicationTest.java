@@ -4,19 +4,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-@AutoConfigureMockMvc
+@PlatformWebTest
 class PlatformApplicationTest {
 
     @Autowired
@@ -33,17 +34,25 @@ class PlatformApplicationTest {
     }
 
     @Test
+    void adminCreationRouteIsAbsentWithAgentDisabled(
+            @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings) {
+        assertThat(mappings.getHandlerMethods().keySet())
+                .flatExtracting(mapping -> mapping.getPatternValues())
+                .doesNotContain("/api/agent/admin/agents");
+    }
+
+    @Test
     void publicTraceHeadersCannotChooseTheLocalTraceOrBypassSecurity() throws Exception {
         String externalTrace = "11111111111111111111111111111111";
         var result = mockMvc.perform(post("/api/agent/admin/agents")
                         .header("traceparent", "00-" + externalTrace + "-2222222222222222-01"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer")))
+                .andExpect(header().string("WWW-Authenticate", startsWith("Bearer")))
                 .andExpect(jsonPath("$.success").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
                 .andReturn();
         String traceId = result.getResponse().getHeader("X-Trace-Id");
-        org.assertj.core.api.Assertions.assertThat(traceId).matches("[a-f0-9]{32}").isNotEqualTo(externalTrace);
+        assertThat(traceId).matches("[a-f0-9]{32}").isNotEqualTo(externalTrace);
         jsonPath("$.traceId").value(traceId).match(result);
     }
 

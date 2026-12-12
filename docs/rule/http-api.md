@@ -31,7 +31,7 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 创建用 201，普通成功用 200，无正文可用 204。按实际失败原因返回 400、401、403、404、409、412（`If-Match`）、429 或 503；适用时保留 `Retry-After`、`WWW-Authenticate`、`Allow` 等协议头。保留 MVC 和安全层已确定的状态；未细分的框架 4xx 用 `REQUEST_REJECTED`，未知故障用 500 和 `INTERNAL_ERROR`，仅在转换边界记录一次堆栈。[HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110)
 
-有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。受保护入口先执行安全链；例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
+有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。仅返回 JSON 的写接口可用 [JsonResponseNegotiation](../../src/main/java/com/example/platform/framework/web/JsonResponseNegotiation.java) 检查 `Accept`，明确拒绝 JSON 的 `application/json;q=0` 优先于通配符。协商失败时返回空正文的 406，保留原协商头和 `X-Trace-Id`。受保护入口先执行安全链。例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
 
 ## 响应字段
 

@@ -1,13 +1,14 @@
 package com.example.platform.framework.security;
 
-import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ApiError;
+import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.logging.ApiResultLoggingAdvice;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
 import org.springframework.security.oauth2.server.resource.web.access.BearerTokenAccessDeniedHandler;
@@ -30,6 +31,11 @@ public final class BearerErrorHandler implements AuthenticationEntryPoint, Acces
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response, AuthenticationException error)
             throws IOException {
+        if (error instanceof AuthenticationServiceException) {
+            response.setStatus(ApiError.SERVICE_UNAVAILABLE.status());
+            write(request, response, ApiError.SERVICE_UNAVAILABLE);
+            return;
+        }
         challenge.commence(request, response, error);
         write(request, response, ApiError.UNAUTHENTICATED);
     }

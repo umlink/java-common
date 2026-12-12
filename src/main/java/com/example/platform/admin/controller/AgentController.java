@@ -4,10 +4,12 @@ import com.example.platform.admin.dto.request.CreateAgentRequest;
 import com.example.platform.admin.dto.response.ApiFailureSchema;
 import com.example.platform.admin.dto.response.CreatedAgent;
 import com.example.platform.agent.AgentModule;
+import com.example.platform.agent.domain.AgentCreationKey;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
+import com.example.platform.framework.web.JsonResponseNegotiation;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
@@ -16,7 +18,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import jakarta.servlet.http.HttpServletResponse;
-import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,7 +25,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
-import org.springframework.web.accept.HeaderContentNegotiationStrategy;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -41,7 +41,6 @@ import org.springframework.web.context.request.NativeWebRequest;
         scheme = "bearer", bearerFormat = "JWT")
 public class AgentController {
     static final String BEARER_AUTH = "bearerAuth";
-    private static final HeaderContentNegotiationStrategy ACCEPT_HEADER = new HeaderContentNegotiationStrategy();
     private final AgentCreationService service;
 
     public AgentController(AgentCreationService service) {
@@ -72,42 +71,30 @@ public class AgentController {
                         content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
                 @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415",
                         description = "UNSUPPORTED_MEDIA_TYPE，请求内容类型不受支持",
+                        content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+                @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503",
+                        description = "SERVICE_UNAVAILABLE，认证公钥服务暂时不可用",
                         content = @Content(schema = @Schema(implementation = ApiFailureSchema.class)))
             })
     public ApiResponse<CreatedAgent> create(
-                                            @Parameter(description = "1 至 100 个 ASCII 字母、数字或 ._:-")
-                                            @RequestHeader("Idempotency-Key") String key,
-                                            @RequestBody CreateAgentRequest request,
-                                            @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-                                            NativeWebRequest webRequest, HttpServletResponse response)
+            @Parameter(description = "1 至 " + AgentCreationKey.MAX_LENGTH + " 个 ASCII 字母、数字或 ._:-")
+            @RequestHeader("Idempotency-Key") String key,
+            @RequestBody CreateAgentRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
+            NativeWebRequest webRequest, HttpServletResponse response)
             throws HttpMediaTypeNotAcceptableException {
-        requireJsonAccepted(webRequest);
+        JsonResponseNegotiation.requireAccepted(webRequest);
         String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), key, new AgentName(request.name()));
         return ApiResponse.success(new CreatedAgent(id), response.getHeader(ApiResponse.TRACE_HEADER));
     }
 
-    private static void requireJsonAccepted(NativeWebRequest request) throws HttpMediaTypeNotAcceptableException {
-        // Spring's mapping checks media type compatibility. A more specific q=0 still excludes JSON.
-        MediaType best = null;
-        for (MediaType range : ACCEPT_HEADER.resolveMediaTypes(request)) {
-            if (!range.includes(MediaType.APPLICATION_JSON)) {
-                continue;
-            }
-            MediaType mediaRange = range.removeQualityValue();
-            if (best == null || mediaRange.isMoreSpecific(best.removeQualityValue())
-                    || (mediaRange.equals(best.removeQualityValue()) && range.getQualityValue() > best.getQualityValue())) {
-                best = range;
-            }
-        }
-        if (best == null || best.getQualityValue() == 0.0) {
-            throw new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON));
-        }
-    }
-
-    @ExceptionHandler({AgentName.InvalidAgentName.class, AgentCreationService.InvalidKey.class})
+    @ExceptionHandler({AgentName.InvalidAgentName.class, AgentCreationKey.InvalidKey.class})
     public ResponseEntity<ApiResponse<Void>> invalidInput(IllegalArgumentException error, HttpServletResponse response) {
+        String message = error instanceof AgentCreationKey.InvalidKey
+                ? "Idempotency-Key 应为 1 至 " + AgentCreationKey.MAX_LENGTH + " 个字母、数字、点、下划线、冒号或连字符"
+                : error.getMessage();
         return ResponseEntity.status(ApiError.VALIDATION_FAILED.status()).body(ApiResponse.error(
-                ApiError.VALIDATION_FAILED, error.getMessage(), response.getHeader(ApiResponse.TRACE_HEADER)));
+                ApiError.VALIDATION_FAILED, message, response.getHeader(ApiResponse.TRACE_HEADER)));
     }
 
     @ExceptionHandler(AgentCreationService.KeyReused.class)

@@ -1,8 +1,9 @@
 package com.example.platform.admin;
 
-import com.example.platform.PlatformApplication;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.example.platform.IsolatedTestContextLoader;
+import com.example.platform.PlatformApplication;
 import com.example.platform.agent.mapper.AgentMapper;
 import javax.sql.DataSource;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
@@ -21,12 +21,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class InfrastructureProfilesTest {
     private static final String AGENT_MAPPER = AgentMapper.class.getName();
+    // Exercise each client with only the supplied properties, without application or deployment YAML.
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
-            .withInitializer(new ConfigDataApplicationContextInitializer())
-            .withPropertyValues("spring.config.name=profile-test")
+            .withInitializer(context -> IsolatedTestContextLoader.isolate(context.getEnvironment()))
             .withUserConfiguration(TestApplication.class);
     private final WebApplicationContextRunner admin = new WebApplicationContextRunner()
-            .withInitializer(new ConfigDataApplicationContextInitializer())
+            .withInitializer(IsolatedTestContextLoader::loadConfig)
             .withUserConfiguration(PlatformApplication.class);
 
     @TestConfiguration(proxyBeanMethods = false)

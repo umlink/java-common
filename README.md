@@ -21,7 +21,7 @@ src/
 └── test/java/                          按对应源码包组织测试
 ```
 
-Agent 管理接口的路由和鉴权归 `admin`，写入和幂等判断归 `agent`。[模块接入指南](docs/rule/modules.md#模块接入清单)
+Agent 管理接口的路由和鉴权归 `admin`。`agent` 内部由领域对象维护名称和创建键规则，创建用例负责事务、写入和幂等判断。[模块内部职责划分](docs/rule/modules.md#模块化与可插拔设计) · [模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
@@ -29,7 +29,7 @@ Agent 管理接口的路由和鉴权归 `admin`，写入和幂等判断归 `agen
 - **持久化与分页**。MyBatis-Plus 提供单表 CRUD，启用 Agent 业务时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
 - **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
-- **可执行的开发约束**。ArchUnit 检查公共包的依赖方向和 Controller、Service、领域分层。[开发约定](AGENTS.md)
+- **可执行的开发约束**。ArchUnit 检查分层依赖、领域隔离以及一级包和业务内部能力之间的循环引用。[开发约定](AGENTS.md)
 
 ## 构建与启动
 
@@ -106,7 +106,7 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 | --- | --- |
 | `AGENT_DB_URL`、`AGENT_DB_USERNAME`、`AGENT_DB_PASSWORD` | JDBC 地址及凭据，如 `jdbc:mysql://localhost:3306/agent_platform` |
 | `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE` | 受信签发方、资源受众 |
-| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，资源服务仅验签 RS256 访问令牌 |
+| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，资源服务仅验签 RS256 访问令牌。启用时检查[地址格式](docs/rule/security.md#jwks-地址)。 |
 
 ### 接口前缀
 
@@ -116,7 +116,9 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 
 `POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 Accept，应允许 JSON。
 
-名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
+`name` 必须是 JSON 字符串。去除首尾空白后为 1–120 个 Unicode 码点，不能包含控制字符或未配对的代理码元。例如 `"123"` 是有效名称，传入数字 `123`、布尔值或 `"\uD800"` 会返回 400 且不写入。
+
+幂等键为 1–100 个 ASCII 字母、数字或 `._:-`。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
 
 | HTTP | 结果 |
 | --- | --- |
@@ -127,6 +129,7 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 | 406 | Accept 不兼容，空正文、带 `X-Trace-Id`，无写入 |
 | 409 | `IDEMPOTENCY_KEY_REUSED`，同键不同名称 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE`，请求的 `Content-Type` 不受支持，无写入 |
+| 503 | `SERVICE_UNAVAILABLE`，验证令牌所需的公钥暂时无法获取。服务恢复后可用相同的键和名称重试 |
 
 响应字段、错误码及媒体协商见 [HTTP 契约](docs/rule/http-api.md)。
 
@@ -134,10 +137,16 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 
 默认构建覆盖领域和响应契约、包边界、基础设施按需装配、BaseMapper 语句生成与参数绑定、鉴权与追踪，以及无中间件时的健康状态和默认不注册 Agent 路由。
 
-数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，然后运行：
+数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。测试上下文和打包后的 JAR 使用同一组测试连接参数。请给测试账号仅授予该库的迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后运行以下命令。
+
+```sh
+sh ./mvnw -Pmysql-it clean verify
+```
 
 ```powershell
 .\mvnw.cmd -Pmysql-it clean verify
 ```
 
-测试会迁移并写入样本记录，使用本地临时签名密钥和公钥服务，验证 JWT、事务、同键同参及异参并发、幂等重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建及跨实例重放。合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。
+测试会迁移并写入样本记录。验证范围包括 JWT、写入后回读失败时的事务回滚、独立连接的同键并发与重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建及跨实例重放。测试用本地公钥服务模拟故障和恢复，核对实际 HTTP 响应、访问日志及写入结果。
+
+合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。

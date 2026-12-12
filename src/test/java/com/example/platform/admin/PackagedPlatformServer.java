@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -15,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Owns the child JVM and its output pipe for the packaged-JAR integration test. */
 final class PackagedPlatformServer implements AutoCloseable {
     private final Process app;
+    private final CompletableFuture<String> firstPostLog = new CompletableFuture<>();
 
     PackagedPlatformServer(Path workingDirectory, Map<String, String> environment) throws IOException {
         Path jar = Path.of(System.getProperty("app.jar")).toAbsolutePath();
@@ -33,8 +35,14 @@ final class PackagedPlatformServer implements AutoCloseable {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var builder = new ProcessBuilder(java, "-jar", jar.toString(), "--server.address=127.0.0.1", "--server.port=0")
                 .directory(workingDirectory.toFile());
-        builder.environment().putAll(environment);
+        configureEnvironment(builder.environment(), environment);
         app = builder.redirectErrorStream(true).start();
+    }
+
+    static void configureEnvironment(Map<String, String> inherited, Map<String, String> settings) {
+        // Keep OS paths for the child JVM. Spring and JVM overrides could redirect migrations or writes.
+        inherited.keySet().retainAll(Set.of("SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"));
+        inherited.putAll(settings);
     }
 
     URI awaitAddress() throws Exception {
@@ -47,6 +55,9 @@ final class PackagedPlatformServer implements AutoCloseable {
                 String lastLine = "";
                 while ((line = output.readLine()) != null) {
                     lastLine = line;
+                    if (line.contains("HTTP request completed") && line.contains("\"method\":\"POST\"")) {
+                        firstPostLog.complete(line);
+                    }
                     var match = port.matcher(line);
                     if (match.find()) {
                         address.complete(URI.create("http://127.0.0.1:" + match.group(1)));
@@ -58,6 +69,10 @@ final class PackagedPlatformServer implements AutoCloseable {
             }
         });
         return address.get(60, TimeUnit.SECONDS);
+    }
+
+    String awaitFirstPostLog() throws Exception {
+        return firstPostLog.get(5, TimeUnit.SECONDS);
     }
 
     @Override

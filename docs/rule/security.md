@@ -1,9 +1,16 @@
 # 认证与授权
 
-`framework.security` 包 提供无状态安全链及统一 401/403 响应。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配访问规则的请求由兜底链拒绝。文档读取权限随 OpenAPI 和 Swagger UI 的开关生效。`admin/config/` 装配 Agent 管理路由和写权限；新增 H5 接口时单独定义 H5 路由权限，不能沿用管理权限。[文档端点范围](http-api.md#openapi)
+`framework.security` 包提供无状态安全链及统一的认证和授权错误响应。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配访问规则的请求由兜底链拒绝。文档读取权限随 OpenAPI 和 Swagger UI 的开关生效。`admin/config/` 装配 Agent 管理路由和写权限。新增 H5 接口时单独定义 H5 路由权限，不能沿用管理权限。[文档端点范围](http-api.md#openapi)
 
 - JWT 经 HTTPS Bearer 传递。资源服务校验允许的签名算法、签名、精确 issuer、目标 audience、必需的 exp 和主体，按有界时钟偏差检查有效期及可选 nbf。按发行方契约核对令牌用途；仅从受信配置获取公钥或 JWKS，按 kid 支持缓存与轮换。[JWT 安全实践](https://www.rfc-editor.org/rfc/rfc8725)
 - 安全链按已验证的 scope/role 判断能否调用接口，以 issuer 与 subject 识别主体。用例按业务数据检查能否访问目标记录；有租户隔离时从可信上下文取租户。路径和正文中的资源 ID 只标识目标。契约要求隐藏资源存在性时，缺失和不可见均返回 404。
-- 认证失败由 `AuthenticationEntryPoint` 输出 401，权限不足由 `AccessDeniedHandler` 输出 403，保留协议头、业务错误码和 traceId。发行、刷新、撤销、轮换按身份提供方契约处理；要求即时撤权时明确传播方式和生效时限。
+- 令牌缺失或无效由 `AuthenticationEntryPoint` 输出 401，权限不足由 `AccessDeniedHandler` 输出 403，保留 Bearer 协议头、业务错误码和 traceId。发行、刷新、撤销、轮换按身份提供方契约处理。要求即时撤权时明确传播方式和生效时限。
+- Agent 的 Bearer 过滤器将认证服务故障交给 [BearerErrorHandler](../../src/main/java/com/example/platform/framework/security/BearerErrorHandler.java)。验签需要拉取公钥但 JWKS 服务不可用时，返回 `503 / SERVICE_UNAVAILABLE`，不发送 `WWW-Authenticate`。公钥服务正常且找不到令牌指定的密钥时仍返回 401。
 
-**验证**：经实际过滤链验证有效令牌、过期、错误签名或 issuer/audience、缺少权限。资源存在归属差异时覆盖跨主体访问；断言状态、协议头、错误体及 traceId。[Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html)
+经实际过滤链验证有效令牌、过期、错误签名或 issuer/audience、缺少权限，断言状态、协议头、错误体及 traceId。资源存在归属差异时覆盖跨主体访问。验证公钥服务故障时排除已有公钥缓存的影响，核对响应与访问日志一致、无业务写入，并在服务恢复后重试。[Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html)
+
+## JWKS 地址
+
+启用 Agent 时，[`AgentJwtProperties`](../../src/main/java/com/example/platform/admin/config/AgentJwtProperties.java) 检查 `agent.security.jwk-set-uri`。使用受信发行方的 HTTPS 地址，必须包含主机，不能包含用户信息或片段。指定端口时范围为 1–65535。
+
+为兼容集成测试的临时公钥服务，HTTP 仅允许字面地址 `127.0.0.1` 且必须显式指定端口。该限制按地址生效，部署时仍应使用 HTTPS。

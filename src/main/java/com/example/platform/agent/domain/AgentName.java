@@ -2,7 +2,7 @@ package com.example.platform.agent.domain;
 
 /** Canonical display name used for creation and idempotent request comparison. */
 public record AgentName(String value) {
-    private static final int MAX_CODE_POINTS = 120;
+    public static final int MAX_CODE_POINTS = 120;
 
     public AgentName {
         if (value == null) {
@@ -10,9 +10,14 @@ public record AgentName(String value) {
         }
         value = value.strip();
         if (value.isEmpty() || value.codePointCount(0, value.length()) > MAX_CODE_POINTS
-                || value.codePoints().anyMatch(Character::isISOControl)) {
+                || value.codePoints().anyMatch(AgentName::isInvalidCodePoint)) {
             throw new InvalidAgentName();
         }
+    }
+
+    private static boolean isInvalidCodePoint(int codePoint) {
+        // codePoints() combines valid pairs. A remaining surrogate cannot round-trip through UTF-8.
+        return Character.isISOControl(codePoint) || Character.getType(codePoint) == Character.SURROGATE;
     }
 
     public static final class InvalidAgentName extends IllegalArgumentException {

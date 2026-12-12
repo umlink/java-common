@@ -12,9 +12,10 @@
 
 | 位置 | 决定什么 |
 | --- | --- |
-| Admin Controller | 绑定必需的 `Idempotency-Key`，从认证主体取得创建者。 |
-| `AgentName` | 规范化名称并校验长度和控制字符。 |
-| `AgentCreationService` | 校验键格式，按不可变的初始名称判断重放或冲突。 |
+| Admin Controller | 绑定必需的 `Idempotency-Key`，从认证主体取得创建者，负责请求头提示和 HTTP 错误映射。 |
+| [`AgentName`](../../src/main/java/com/example/platform/agent/domain/AgentName.java) | 规范化名称，按 Unicode 码点检查长度，拒绝控制字符和未配对的代理码元。 |
+| [`AgentCreationKey`](../../src/main/java/com/example/platform/agent/domain/AgentCreationKey.java) | 校验创建键的字符和长度，保留原值和大小写。 |
+| [`AgentCreationService`](../../src/main/java/com/example/platform/agent/service/management/AgentCreationService.java) | 构造创建键，编排事务内的写入和回读，按不可变的初始名称判断重放或冲突。 |
 | 数据库 | `uk_agent_creation` 对签发方、主体和创建键保证唯一。事务与外部重试见[事务与并发](consistency.md)。 |
 
 ## 状态与验证

@@ -8,6 +8,12 @@
 - 优先复用 Spring 管理的连接池和客户端。确需多个连接池或客户端时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
 - 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
+## 测试配置隔离
+
+启动完整 Web 上下文时使用 [`@PlatformWebTest`](../../src/test/java/com/example/platform/PlatformWebTest.java)。使用 Context Runner 加载配置时复用 [`IsolatedTestContextLoader.loadConfig`](../../src/test/java/com/example/platform/IsolatedTestContextLoader.java)。两者在加载配置前移除宿主环境变量和 JVM 系统属性来源，限定从 classpath 读取配置，避免工作目录的部署配置触发迁移。
+
+真实数据库连接由 [MySQL 集成测试](../../README.md#mysql-集成测试)显式注入。验证打包 JAR 的外部配置时，使用临时工作目录和测试专用环境变量。
+
 ## MyBatis-Plus 与分页
 
 - [根 POM](../../pom.xml) 同版管理 Boot 4 Starter 和 `mybatis-plus-jsqlparser`。应用使用一套 MyBatis-Plus 自动配置，通过业务 profile 注册 Mapper 和分页配置。
