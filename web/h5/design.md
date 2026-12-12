@@ -10,12 +10,12 @@
 | 消息区 | 组合 [MessageScroller、Message 与 Bubble](https://ui.shadcn.com/docs/ai-elements/base/chat)。新对话居中显示图标和输入引导。用户消息靠右，助手靠左 |
 | 输入区 | 组合 [InputGroup、InputGroupTextarea 与 InputGroupButton](https://ui.shadcn.com/docs/ai-elements/base/prompt-input)。面板外围透明，右侧显示发送、停止或重试发送。底部留白随输入区高度调整，末条消息和操作栏完整可见 |
 | 会话历史 | 窄屏用左侧 [Sheet](https://ui.shadcn.com/docs/components/base/sheet)，关闭按钮、外部点击和 Escape 均可关闭并归还焦点。宽屏默认并列，左上角按钮切换侧栏。选中用 `Button secondary`，其余用 `ghost`，退出登录在底部 |
-| 登录 | 用 [Login Block](https://ui.shadcn.com/blocks/login) 的 `Card`、`Field`、`Input` 和默认 `Button`。只保留用户名、密码、登录和必要错误。密码显隐用 `InputGroupAddon` 的按钮 |
-| 触控与圆角 | 主要操作至少 44 × 44 CSS px。按钮和单行输入用 `rounded-full`，等宽高图标按钮为正圆。多行输入、用户气泡、登录卡片及抽屉外露侧用 `rounded-xl`，由 `--radius: 1.25rem` 派生，默认字号下为 28 CSS px |
+| 登录 | 手机端直接在白底上展示插画和表单，无外层卡片。竖屏插画在上，横屏空间足够时并排显示，空间不足时隐藏插画。桌面端用 [Login Block](https://ui.shadcn.com/blocks/login) 的 `Card`，左侧插画，右侧表单。用户名和密码用 `Field` 和 `InputGroup`，密码显隐按钮放在末端的 `InputGroupAddon`，登录用默认 `Button` |
+| 触控与圆角 | 主要操作至少 44 × 44 CSS px。按钮和单行输入用 `rounded-full`，等宽高图标按钮为正圆。多行输入、用户气泡、桌面登录卡片及抽屉外露侧用 `rounded-xl`，由 `--radius: 1.25rem` 派生，默认字号下为 28 CSS px |
 
 ## 交互约束
 
-- **登录**　[管理员开通账号](../../docs/h5-user-auth.md)，保留自动填充和原生键盘提示。密码默认遮蔽，提交时恢复遮蔽。防止重复提交，失败只显示一处错误。
+- **登录**　[管理员开通账号](../../docs/h5-user-auth.md)，只保留用户名、密码、登录和必要错误。保留自动填充和原生键盘提示。密码默认遮蔽，提交时恢复遮蔽。密码框聚焦或明文可见时，插画中的小猫闭眼。防止重复提交，失败只在登录按钮上方显示一处错误。
 - **会话**　新建先打开本地草稿，首发受理后切换到服务端会话。沿用[服务端标题](../../docs/chat-v1.3.md#对话-http-接口)，纯附件首发为「附件对话」。按 `updatedAt` 的设备当地日期分组。侧栏可改名或确认删除，活动任务结束后才能删除，保留原文和已绑定附件。
 - **离开保护**　发送中或结果不明时，新建、切换、删除当前会话或退出登录前确认离开，浏览器支持时提示刷新风险。留在当前会话可用原参数和原键重试，离开只关闭本地读取，不取消后台任务。
 - **输入**　手机 Enter 换行，桌面 Enter 发送、Shift+Enter 换行，中文选字不发送。按[服务端能力](../../docs/chat-enhancements-implementation.md#2-http-契约)展示模型、思考等级和附件入口。长模型名省略，展开可见全名。软键盘打开时仍可输入、发送和停止。
