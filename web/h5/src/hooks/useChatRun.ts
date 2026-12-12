@@ -5,26 +5,28 @@ import { HttpError } from "../api/http";
 import { followChatRun } from "../state/followChatRun";
 import { initialRun, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun } from "../types/chat";
+import type { ActiveRun, AcceptedRun, Session } from "../types/chat";
 
 type Operation = { kind: "send"; key: string; text: string } | { kind: "regenerate"; key: string; runId: string };
 interface Provisional { value: AcceptedRun; text: string | null }
 
 function actionMessage(error: unknown) {
-  if (!(error instanceof HttpError)) return "连接中断，发送结果未确认";
+  if (!(error instanceof HttpError)) return "操作结果未确认，请使用原请求重试";
   switch (error.code) {
     case CHAT_ERROR.busy: return "该会话已有生成任务";
     case CHAT_ERROR.conflict: return "请求内容发生冲突";
     case CHAT_ERROR.retryNotAllowed: return "当前回复不能重新生成";
     case CHAT_ERROR.throttled: return "操作太频繁，请稍后再试";
-    default: return error.status >= 500 ? "服务暂不可用，操作结果未确认" : "当前操作未成功";
+    default: return error.status === 408 || error.status >= 500 ? "服务暂不可用，操作结果未确认" : "当前操作未成功";
   }
 }
 
-export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () => Promise<void>) {
+export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistory: () => Promise<void>,
+                           refreshSessions: () => Promise<void>, onStarted: (session: Session) => void) {
   const [run, setRun] = useState<RunState | null>(null);
   const [inserts, setInserts] = useState<Provisional[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [readBlocked, setReadBlocked] = useState(false);
   const [pending, setPending] = useState<Operation | null>(null);
   const [busy, setBusy] = useState(false);
   const live = useRef<RunState | null>(null);
@@ -42,14 +44,16 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
     if (!before) return;
     const next = reduceRun(before, action);
     if (next === before) return;
+    if (action.kind === "snapshot") setReadBlocked(false);
     live.current = next;
     setRun(next);
     if (!isActive(next.status)) {
       terminalChats.current.set(next.assistantMessageId, next);
       setTerminal(new Map(terminalChats.current));
       void refreshHistory();
+      void refreshSessions();
     }
-  }, [refreshHistory]);
+  }, [refreshHistory, refreshSessions]);
 
   const startFollower = useCallback(() => {
     const ctl = scope.current;
@@ -66,9 +70,9 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
         signal: AbortSignal.any([attach.signal, ctl.signal]),
         state: () => live.current ?? item,
         apply,
-        blocked: () => setError("暂时无法读取当前任务"),
+        blocked: () => setReadBlocked(true),
       });
-    }).catch(() => { if (!attach.signal.aborted && !ctl.signal.aborted) setError("暂时无法读取当前任务"); });
+    }).catch(() => { if (!attach.signal.aborted && !ctl.signal.aborted) setReadBlocked(true); });
   }, [api, apply]);
 
   useEffect(() => {
@@ -79,6 +83,7 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
       if (document.visibilityState !== "visible") return;
       // A different tab may have started or finished a run while this one was idle.
       void refreshHistory();
+      void refreshSessions();
       startFollower();
     }
     function pause() { connection.current?.abort(); }
@@ -96,7 +101,7 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
       seen.clear();
       live.current = null;
     };
-  }, [refreshHistory, startFollower]);
+  }, [refreshHistory, refreshSessions, startFollower]);
 
   const resume = useCallback((active: ActiveRun | null) => {
     if (!active || consumed.current.has(active.runId) || (live.current && isActive(live.current.status))) return;
@@ -112,11 +117,19 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
     if (!ctl || ctl.signal.aborted || working.current) return false;
     working.current = true;
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
-      const value = op.kind === "send"
-        ? await api.send(sessionId, op.text, op.key, ctl.signal)
-        : await api.regenerate(op.runId, op.key, ctl.signal);
+      let value: AcceptedRun;
+      if (op.kind === "regenerate") {
+        value = await api.regenerate(op.runId, op.key, ctl.signal);
+      } else if (sessionId) {
+        value = await api.send(sessionId, op.text, op.key, ctl.signal);
+      } else {
+        const session = await api.start(op.text, op.key, ctl.signal);
+        if (ctl.signal.aborted) return false;
+        onStarted(session);
+        return true;
+      }
       if (ctl.signal.aborted) return false;
       setPending(null);
       setInserts(items => [...items.filter(item => item.value.runId !== value.runId),
@@ -128,12 +141,14 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
       setRun(next);
       startFollower();
       void refreshHistory();
+      void refreshSessions();
       return true;
     } catch (error) {
       if (!ctl.signal.aborted) {
-        const ambiguous = !(error instanceof HttpError) || error.status >= 500;
+        const ambiguous = !(error instanceof HttpError) || error.status >= 500 || error.status === 408
+          || (pending === op && error.status === 429);
         setPending(ambiguous ? op : null);
-        setError(actionMessage(error));
+        setActionError(actionMessage(error));
         if (error instanceof HttpError && error.status === 409) void refreshHistory();
       }
       return false;
@@ -155,13 +170,14 @@ export function useChatRun(api: ChatApi, sessionId: string, refreshHistory: () =
     canceling.current = true;
     try {
       const result = await api.cancel(current.runId, ctl.signal);
-      if (!ctl.signal.aborted) {
+      if (!ctl.signal.aborted && live.current?.runId === current.runId) {
         apply({ kind: "snapshot", value: result });
         if (live.current && !isActive(live.current.status)) connection.current?.abort();
       }
     } catch {
-      if (!ctl.signal.aborted) startFollower();
+      if (!ctl.signal.aborted && live.current?.runId === current.runId) startFollower();
     } finally { canceling.current = false; }
   }
+  const error = actionError ?? (readBlocked ? "暂时无法读取当前任务" : null);
   return { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate };
 }

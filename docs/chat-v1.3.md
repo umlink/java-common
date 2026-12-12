@@ -116,6 +116,7 @@ Bearer 认证。创建会话返回 201，任务受理返回 202，查询和幂�
 | **方法与路径** | **输入和返回约定** |
 | --- | --- |
 | POST /sessions<br>GET /sessions | 创建会话。列表只返回本人会话，用 (updatedAt, id) 倒序分页，限页大小，不带正文。 |
+| POST /sessions/start | H5 提交首条消息。请求含 text 和 clientRequestId。会话、消息和任务在同一事务中写入，返回会话 ID、标题及时间。同键同参重放返回原会话，同键异参返回 409。 |
 | GET /sessions/{id}/messages | 按 beforeMessageSeq 获取更早记录。返回 messages、nextBeforeMessageSeq 和 activeRun。无活跃任务时为 null。 |
 | POST /sessions/{id}/runs | 提交 text、clientRequestId。返回 runId、状态、用户和助手消息 ID。同键同请求返回原任务。 |
 | GET /runs/{id} | 查主库，返回状态、模式、正文、序号及错误码。恢复快照和校正终态统一用此接口。 |

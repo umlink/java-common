@@ -78,6 +78,13 @@ public class ChatController {
         return result(HttpStatus.OK, new HistoryResult(reads.read(() -> sessions.history(owner(actor), id, beforeMessageSeq, size))), response);
     }
 
+    @PostMapping(value = "/sessions/start", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<SessionItem>> start(@AuthenticationPrincipal Jwt actor,
+            @RequestBody Send request, HttpServletResponse response) {
+        var value = runs.start(owner(actor), actor.getExpiresAt(), request.clientRequestId(), request.text());
+        return result(value.replayed() ? HttpStatus.OK : HttpStatus.ACCEPTED, value.session(), response);
+    }
+
     @PostMapping(value = "/sessions/{id}/runs", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<RunAccepted>> send(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Send request, HttpServletResponse response) {

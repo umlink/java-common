@@ -154,7 +154,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def packaged(root, label, upstream):
+def packaged(root, label, upstream, redis_port=REDIS_PORT):
     work = root / label
     work.mkdir()
     env = os.environ | {
@@ -163,7 +163,7 @@ def packaged(root, label, upstream):
         "SPRING_DATASOURCE_USERNAME": os.environ["AGENT_TEST_DB_USERNAME"],
         "SPRING_DATASOURCE_PASSWORD": os.environ["AGENT_TEST_DB_PASSWORD"],
         "SPRING_DATA_REDIS_HOST": "127.0.0.1",
-        "SPRING_DATA_REDIS_PORT": str(REDIS_PORT),
+        "SPRING_DATA_REDIS_PORT": str(redis_port),
         "CHAT_REDIS_NAMESPACE": NAMESPACE,
         "CHAT_MODEL": "controlled-fake",
         "CHAT_MODEL_URL": upstream + "/v1/chat/completions",
@@ -204,9 +204,14 @@ def packaged(root, label, upstream):
                 p.wait()
 
 
-def scenario(a, b, owner, stranger):
+def scenario(a, b, owner, stranger, stream_log):
     def state(base, rid, token=owner, status=200):
         return api(base, PREFIX + "/runs/" + rid, token, status)
+
+    def access_logs(trace_id):
+        return [json.loads(line) for line in stream_log.read_text().splitlines()
+                if line.startswith("{") and trace_id in line and '"HTTP request completed"' in line]
+
     session = api(a, PREFIX + "/sessions", owner, 201, {"title": "测试"})["id"]
     run_endpoint = PREFIX + "/sessions/" + session + "/runs"
     question = {"text": "总价测试", "clientRequestId": "one"}
@@ -230,6 +235,8 @@ def scenario(a, b, owner, stranger):
         assert reader.status == 200
         initial = frame(reader)
         assert initial["event"] == "delta" and initial["id"] == "1" and initial["data"]["text"] == "总价"
+        trace_id = reader.headers["X-Trace-Id"]
+        assert trace_id and not access_logs(trace_id)
     running = state(b, rid)
     assert running["status"] == "RUNNING"
     Model.pause.set()
@@ -240,6 +247,8 @@ def scenario(a, b, owner, stranger):
         assert second["event"] == "terminal" and "id" not in second
     done = until(lambda: state(a, rid), lambda v: v["status"] == "COMPLETED")
     assert done["text"] == "总价不是100元" and done["snapshotSeq"] == 2 and len(Model.requests) == 1
+    logs = until(lambda: access_logs(trace_id), bool)
+    assert len(logs) == 1 and logs[0]["endReason"] in {"completed", "disconnected"}
 
     Model.pause.clear()
     question = {"text": "停止测试", "clientRequestId": "two"}
@@ -260,7 +269,66 @@ def scenario(a, b, owner, stranger):
     print("Two real JARs: idempotent send, cross-instance SSE and resume, terminal GET, ownership, cancellation, retry, context.")
 
 
-def exercise_native_auth(a, b, key):
+def exercise_first_message(a, b, owner, stranger):
+    path = PREFIX + "/sessions/start"
+    key = uuid.uuid4().hex
+    before = api(a, PREFIX + "/sessions", owner, 200)["sessions"]
+    assert api(a, path, owner, 400, {"text": " ", "clientRequestId": key}) == "VALIDATION_FAILED"
+    assert api(a, PREFIX + "/sessions", owner, 200)["sessions"] == before
+    question = {"text": "一二三四五六七八九十甲乙丙丁\n正文", "clientRequestId": key}
+    calls = len(Model.requests)
+    assert redis("SET", GATE, "PAUSED", "EX", "300") == b"+OK\r\n"
+    try:
+        assert api(a, path, owner, 503, question) == "SERVICE_UNAVAILABLE"
+        assert api(a, PREFIX + "/sessions", owner, 200)["sessions"] == before
+    finally:
+        redis("SET", GATE, "OPEN", "EX", "300")
+
+    def start(base):
+        with request(base, path, owner, question) as response:
+            return response.status, json.load(response)["data"]
+
+    with ThreadPoolExecutor(max_workers=2) as both:
+        results = list(both.map(start, [a, b]))
+    assert sorted(code for code, _ in results) == [200, 202]
+    session = results[0][1]
+    assert session["id"] == results[1][1]["id"]
+    assert session["title"] == "一二三四五六七八九十甲乙..."
+    assert api(b, path, owner, 409, {**question, "text": "changed"}) == "KEY_CONFLICT"
+    history = PREFIX + "/sessions/" + session["id"] + "/messages"
+    assert api(b, history, stranger, 404) == "NOT_FOUND"
+    rows = until(lambda: api(b, history, owner, 200), lambda value: value["activeRun"] is None)
+    assert len(rows["messages"]) == 2 and rows["messages"][0]["body"] == question["text"]
+    assert len(Model.requests) == calls + 1
+    for text, title in [("普通标题", "普通标题"), ("a" + "\u0301" * 120, "...")]:
+        created = api(a, path, owner, 202, {"text": text, "clientRequestId": uuid.uuid4().hex})
+        assert created["title"] == title and len(created["title"]) <= 120
+        history = PREFIX + "/sessions/" + created["id"] + "/messages"
+        rows = until(lambda: api(b, history, owner, 200), lambda value: value["activeRun"] is None)
+        assert rows["messages"][0]["body"] == text
+    print("First message: validation and closed admission leave no session, atomic cross-JAR replay, title, ownership.")
+
+
+def exercise_degraded_readiness(healthy, degraded, owner):
+    with request(degraded, "/actuator/health/readiness", None) as response:
+        assert response.status == 200 and json.load(response)["status"] == "UP"
+    sid = api(healthy, PREFIX + "/sessions", owner, 201, {})["id"]
+    send = PREFIX + "/sessions/" + sid + "/runs"
+    Model.pause.clear()
+    calls = len(Model.requests)
+    try:
+        run = api(healthy, send, owner, 202, {"text": "降级验收", "clientRequestId": "accepted"})
+        path = PREFIX + "/runs/" + run["runId"]
+        until(lambda: api(degraded, path, owner, 200), lambda state: state["snapshotSeq"] == 1)
+        assert api(degraded, path + "/cancel", owner, 200, method="POST")["status"] == "CANCELLED"
+        assert api(degraded, send, owner, 503, {"text": "新请求", "clientRequestId": "new"}) == "SERVICE_UNAVAILABLE"
+        assert len(Model.requests) == calls + 1
+        print("Redis unavailable on serving node: ready, reads and cancels active run, rejects new generation.")
+    finally:
+        Model.pause.set()
+
+
+def exercise_native_auth(a, b, key, stream_log):
     base = "/api/user/h5"
     admin = "/api/user/admin/users"
     privileged = jwt(key, "root", ADMIN_ISSUER, ADMIN_AUD, "user.write")
@@ -304,7 +372,8 @@ def exercise_native_auth(a, b, key):
     with request(a, PREFIX + "/not-a-route", owner["accessToken"]) as missing:
         assert missing.status == 404, missing.status
     assert api(a, admin, owner["accessToken"], 401, creds[0]) == "UNAUTHENTICATED"
-    scenario(a, b, restored["accessToken"], stranger["accessToken"])
+    scenario(a, b, restored["accessToken"], stranger["accessToken"], stream_log)
+    exercise_first_message(a, b, restored["accessToken"], stranger["accessToken"])
     _, cleared = access(b, "/logout", raw)
     assert cleared and "Max-Age=0" in cleared
     access(a, "/session", raw, status=401)
@@ -356,10 +425,16 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                 url = f"http://127.0.0.1:{provider.server_port}"
                 a = stack.enter_context(packaged(root, "a", url))
                 b = stack.enter_context(packaged(root, "b", url))
+                stream_log = root / "b" / "app.log"
                 if AUTH:
-                    exercise_native_auth(a, b, key)
+                    exercise_native_auth(a, b, key, stream_log)
                 else:
-                    scenario(a, b, jwt(key, "owner"), jwt(key, "stranger"))
+                    owner = jwt(key, "owner")
+                    stranger = jwt(key, "stranger")
+                    scenario(a, b, owner, stranger, stream_log)
+                    exercise_first_message(a, b, owner, stranger)
+                    with packaged(root, "degraded", url, redis_port=1) as degraded:
+                        exercise_degraded_readiness(a, degraded, owner)
         finally:
             Model.pause.set()
             provider.shutdown()

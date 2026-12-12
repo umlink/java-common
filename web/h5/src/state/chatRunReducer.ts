@@ -32,6 +32,7 @@ export function reduceRun(state: RunState, action: RunAction): RunState {
       snapshotSeq: action.value.seq, connection: "live" };
   }
   const snapshot = action.value;
+  if (snapshot.assistantMessageId !== state.assistantMessageId) throw new Error("Unexpected snapshot message");
   if (!isActive(snapshot.status)) return { ...snapshot, missing: null, connection: "closed" };
 
   const mode = state.deliveryMode === DELIVERY.snapshot ? state.deliveryMode : snapshot.deliveryMode;

@@ -28,6 +28,7 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
     public static final int BUFFER_BYTES = 256 * 1024;
     public static final int REAP_BATCH = 100;
     public static final int MAX_PAGE = 100;
+    public static final int MAX_TITLE_CODE_POINTS = 120;
 
     public ChatSettings {
         if (redisNamespace == null || !redisNamespace.matches("[a-zA-Z0-9._:-]{1,64}")) {

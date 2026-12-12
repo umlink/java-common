@@ -1,4 +1,4 @@
-import { object, string } from "./decode.ts";
+import { object } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 
 export const REQUEST_TIMEOUT_MS = 12_000;
@@ -40,7 +40,7 @@ export async function httpError(response: Response): Promise<HttpError> {
 export async function jsonResponse<T>(response: Response, decode: Decoder<T>): Promise<T> {
   if (!response.ok) throw await httpError(response);
   const data = object(await response.json());
-  if (string(data.code) !== "OK") throw new HttpError(response.status, string(data.code), null);
+  if (data.code !== "OK") throw new Error("Unexpected success response");
   return decode(data.data);
 }
 

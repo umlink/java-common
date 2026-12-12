@@ -30,7 +30,8 @@ public class ChatSessionService {
     @Transactional(timeout = 3)
     public SessionItem create(String owner, String title) {
         String value = title == null ? "" : title;
-        if (value.codePointCount(0, value.length()) > 120 || value.codePoints().anyMatch(Character::isISOControl)) {
+        if (value.codePointCount(0, value.length()) > ChatSettings.MAX_TITLE_CODE_POINTS
+                || value.codePoints().anyMatch(Character::isISOControl)) {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
         String id = ChatIdentity.id();

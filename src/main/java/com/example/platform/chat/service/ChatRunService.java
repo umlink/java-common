@@ -6,19 +6,31 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
+import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.View;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.TransactionException;
 
 @Service
 @Profile(ChatSettings.PROFILE)
 public class ChatRunService {
+    private static final Logger LOG = LoggerFactory.getLogger(ChatRunService.class);
     private static final Pattern REQUEST_KEY = Pattern.compile("[a-zA-Z0-9._:-]{1,100}");
+    private static final Pattern GRAPHEME = Pattern.compile("\\X");
+    private static final int TITLE_LENGTH = 12;
+    private static final String TITLE_ELLIPSIS = "...";
     private final ChatRunTransactions tx;
     private final ChatContextService context;
     private final ChatGenerationService generation;
@@ -36,19 +48,51 @@ public class ChatRunService {
 
     public Accepted send(String owner, Instant expires, String sessionId, String key, String text) {
         context.validateQuestion(text);
-        return submit(owner, expires, sessionId, key, text, null);
+        return submit(owner, expires, sessionId, key, text, null, null);
+    }
+
+    public Started start(String owner, Instant expires, String key, String text) {
+        validateKey(key);
+        context.validateQuestion(text);
+        String seed = ChatIdentity.digest("chat-start", owner, key);
+        String sessionId = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
+        Accepted run = submit(owner, expires, sessionId, key, text, null, title(text));
+        return new Started(tx.sessionItem(owner, sessionId), run.replayed());
     }
 
     public Accepted regenerate(String owner, Instant expires, String oldRun, String key) {
-        return submit(owner, expires, tx.sessionOf(oldRun, owner), key, null, oldRun);
+        return submit(owner, expires, tx.sessionOf(oldRun, owner), key, null, oldRun, null);
     }
 
-    private Accepted submit(String owner, Instant expires, String sessionId, String key, String text, String retry) {
+    private static void validateKey(String key) {
         if (key == null || !REQUEST_KEY.matcher(key).matches()) {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
+    }
+
+    private static String title(String text) {
+        String line = text.replaceAll("[\\p{Z}\\p{Cc}]+", " ").strip();
+        var graphemes = GRAPHEME.matcher(line);
+        int codePoints = 0;
+        int prefixEnd = 0;
+        for (int count = 0; graphemes.find(); count++) {
+            codePoints += line.codePointCount(graphemes.start(), graphemes.end());
+            if (count == TITLE_LENGTH || codePoints > ChatSettings.MAX_TITLE_CODE_POINTS) {
+                return line.substring(0, prefixEnd) + TITLE_ELLIPSIS;
+            }
+            if (codePoints <= ChatSettings.MAX_TITLE_CODE_POINTS - TITLE_ELLIPSIS.length()) {
+                prefixEnd = graphemes.end();
+            }
+        }
+        return line;
+    }
+
+    private Accepted submit(String owner, Instant expires, String sessionId, String key, String text, String retry,
+                            String firstTitle) {
+        validateKey(key);
+        boolean starting = firstTitle != null;
         String hash = ChatIdentity.digest(retry == null ? "send" : "regenerate", sessionId, retry == null ? text : retry);
-        Accepted prior = tx.existing(owner, sessionId, key, hash);
+        Accepted prior = tx.existing(owner, sessionId, key, hash, starting);
         if (prior != null) {
             return prior;
         }
@@ -56,7 +100,7 @@ public class ChatRunService {
         try {
             redis.reserveRun(owner, candidate);
         } catch (ChatFailure ex) {
-            prior = tx.existing(owner, sessionId, key, hash);
+            prior = tx.existing(owner, sessionId, key, hash, starting);
             if (prior != null) {
                 return prior;
             }
@@ -64,20 +108,23 @@ public class ChatRunService {
         }
         Accepted result;
         try {
-            result = tx.accept(owner, sessionId, candidate, key, hash, text, retry);
+            result = tx.accept(owner, sessionId, candidate, key, hash, text, retry, firstTitle);
         } catch (ChatFailure ex) {
             redis.releaseRun(owner, candidate, true);
             throw ex;
-        } catch (DataAccessException | TransactionException ex) {
-            // Fresh transaction reconciles commit ambiguity. An accepted run is not dispatched again.
-            prior = tx.existing(owner, sessionId, key, hash);
-            if (prior == null || !candidate.equals(prior.runId())) {
-                redis.releaseRun(owner, candidate, true);
-            }
-            if (prior == null) {
-                throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
-            }
-            return prior;
+        } catch (DuplicateKeyException conflict) {
+            redis.releaseRun(owner, candidate, true);
+            prior = tx.existing(owner, sessionId, key, hash, starting);
+            if (prior != null) return prior;
+            LOG.warn("chat_accept_unrelated_duplicate runId={}", candidate);
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        } catch (CannotCreateTransactionException | UnexpectedRollbackException failure) {
+            redis.releaseRun(owner, candidate, true);
+            LOG.warn("chat_accept_not_committed runId={} error={}", candidate, failure.getClass().getSimpleName());
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        } catch (DataAccessException | TransactionException failure) {
+            LOG.warn("chat_accept_unconfirmed runId={} error={}", candidate, failure.getClass().getSimpleName());
+            return reconcile(owner, sessionId, key, hash, candidate, starting);
         }
         if (result.replayed()) {
             redis.releaseRun(owner, candidate, true);
@@ -98,9 +145,28 @@ public class ChatRunService {
         return result;
     }
 
+    private Accepted reconcile(String owner, String sessionId, String key, String hash, String candidate,
+                               boolean starting) {
+        Accepted prior;
+        try {
+            prior = tx.reconcile(owner, sessionId, key, hash, starting);
+        } catch (ChatFailure conflict) {
+            if (conflict.error() == ChatError.KEY_CONFLICT) redis.releaseRun(owner, candidate, true);
+            throw conflict;
+        } catch (DataAccessException | TransactionException failure) {
+            LOG.warn("chat_accept_reconcile_failed runId={} error={}", candidate, failure.getClass().getSimpleName());
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
+        if (prior == null || !candidate.equals(prior.runId())) redis.releaseRun(owner, candidate, true);
+        if (prior == null) throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        return prior;
+    }
+
     public View view(String owner, String id) {
         return readers.read(() -> tx.view(id, owner));
     }
+
+    public record Started(SessionItem session, boolean replayed) {}
 
     private void publishCancellation(Finalized result) {
         if (result != null && result.status().terminal()) {

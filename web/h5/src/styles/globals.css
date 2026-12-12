@@ -85,6 +85,10 @@
   @apply rounded-xl;
 }
 
+[data-slot="chat-composer"] > [data-slot="input-group"] {
+  @apply bg-muted shadow-none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-overlay"] {
     transition: none;

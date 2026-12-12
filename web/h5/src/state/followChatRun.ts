@@ -9,7 +9,7 @@ interface RunReader {
   signal: AbortSignal;
   state: () => RunState;
   apply: (action: RunAction) => void;
-  blocked: (error: HttpError) => void;
+  blocked: () => void;
 }
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -25,8 +25,11 @@ function sleep(ms: number, signal: AbortSignal) {
   });
 }
 
-function isBlocked(error: unknown): error is HttpError {
-  return error instanceof HttpError && [400, 401, 403, 404].includes(error.status);
+function canRetryRead(error: unknown) {
+  if (error instanceof HttpError) return error.status === 408 || error.status === 429 || error.status >= 500;
+  // Fetch reports network failures as TypeError. The silence timer aborts only the local stream.
+  return error instanceof TypeError
+    || (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
 }
 
 async function consume(reader: RunReader) {
@@ -39,7 +42,8 @@ async function consume(reader: RunReader) {
     if (response.status === 204) return { snapshotOnly: true, progressed };
     reader.apply({ kind: "connection", value: "live" });
     for await (const event of readEvents(response)) {
-      if (event.runId !== reader.state().runId || signal.aborted) break;
+      if (signal.aborted) break;
+      if (event.runId !== reader.state().runId) throw new Error("Unexpected run event");
       if (event.kind === EVENT.terminal) return { snapshotOnly: false, progressed, terminal: true };
       const before = reader.state().snapshotSeq;
       reader.apply({ kind: "delta", value: event });
@@ -83,7 +87,7 @@ export async function followChatRun(reader: RunReader) {
       }
     } catch (error) {
       if (reader.signal.aborted) return;
-      if (isBlocked(error)) { reader.blocked(error); return; }
+      if (!canRetryRead(error)) { reader.blocked(); return; }
       delay = error instanceof HttpError && error.retryAfterMs !== null ? error.retryAfterMs : reconnectDelay;
       reconnectDelay = Math.min(reconnectDelay * 2, RECOVERY_MAX_MS);
     }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { checkHistoryWindow, checkStreamDisplay } from "./h5_stream_display.mjs";
+import { checkSessionOrdering } from "./h5_session_ordering.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.CHAT_H5_PLAYWRIGHT);
@@ -16,13 +18,97 @@ const browser = await chromium.launch(runtime
   : { headless: true });
 
 async function roundAction(button) {
-  await button.waitFor();
+  await button.click({ trial: true }); // Wait for the button to settle after the retry label changes.
   const { width, height, radius } = await button.evaluate(element => {
     const { width, height } = element.getBoundingClientRect();
     return { width, height, radius: getComputedStyle(element).borderTopLeftRadius };
   });
   assert.equal(width, height, "The action must remain a circle in both run states");
   assert.ok(width >= 44 && (/infinity/i.test(radius) || parseFloat(radius) >= width / 2), radius);
+}
+
+async function checkRetryAcrossDevices(page) {
+  const turns = [{ runId: "remote-run", status: "INTERRUPTED", body: "另一设备中断" }];
+  await page.route("**/sessions/*/messages?*", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const turn of turns) {
+      const previous = body.data.messages.at(-1);
+      body.data.messages.push({ ...previous, ...turn, id: turn.runId + "-reply", messageSeq: previous.messageSeq + 1 });
+    }
+    await route.fulfill({ response, json: body });
+  });
+  const restore = () => page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  const retry = page.getByRole("button", { name: "重新生成", exact: true });
+  await restore();
+  await page.getByText("另一设备中断", { exact: true }).waitFor();
+  assert.equal((await retry.boundingBox())?.height, 32, "Regenerate uses the compact action size");
+
+  const local = { runId: "local-retry", assistantMessageId: "local-retry-reply", status: "INTERRUPTED" };
+  let validSnapshot = false;
+  await page.route("**/runs/local-retry", route => route.fulfill({ json: { code: "OK", data: validSnapshot
+    ? { ...local, text: "本次重试中断", deliveryMode: "STREAM", snapshotSeq: 1, errorCode: "STREAM_BROKEN" }
+    : { runId: local.runId } } }));
+  await page.route("**/runs/*/regenerate", async route => {
+    assert.ok(route.request().url().endsWith("/runs/remote-run/regenerate"));
+    turns.push({ ...local, body: "本次重试前缀" });
+    await route.fulfill({ status: 202, json: { code: "OK", data: { ...local, status: "PENDING", userMessageId: "user" } } });
+  });
+  await retry.click();
+  const readError = page.getByText("暂时无法读取当前任务", { exact: true });
+  await readError.waitFor();
+  await page.route("**/runs/local-retry/cancel", route => route.fulfill({ json: { code: "OK", data: {
+    ...local, assistantMessageId: "remote-run-reply", status: "CANCELLED", text: "错配的停止正文",
+    deliveryMode: "STREAM", snapshotSeq: 2, errorCode: null,
+  } } }));
+  const reread = page.waitForResponse(res => res.url().endsWith("/runs/local-retry"));
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await reread;
+  await page.getByText("本次重试前缀", { exact: true }).waitFor();
+  await page.getByText("另一设备中断", { exact: true }).waitFor();
+  assert.equal(await page.getByText("错配的停止正文", { exact: true }).count(), 0);
+  validSnapshot = true;
+  await restore();
+  await page.getByText("本次重试中断", { exact: true }).waitFor();
+  assert.equal(await readError.count(), 0, "A valid snapshot clears the previous read error");
+  await page.getByText("生成中断", { exact: true }).waitFor();
+  await retry.waitFor();
+
+  turns.push({ runId: "remote-complete", status: "COMPLETED", body: "另一设备已完成" });
+  await restore();
+  await page.getByText("另一设备已完成", { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0, "A locally interrupted turn is superseded by a newer completed reply");
+}
+
+async function checkUnconfirmedSendAfterRestore(page) {
+  const attempts = [];
+  await page.route("**/sessions/*/runs", route => {
+    attempts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { code: "INVALID_ENVELOPE" } });
+  });
+  await page.getByRole("textbox", { name: "消息" }).fill("原键恢复");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const unconfirmed = page.getByText("操作结果未确认，请使用原请求重试", { exact: true });
+  await unconfirmed.waitFor();
+
+  const activeRun = { runId: "restored-send", assistantMessageId: "restored-reply", status: "RUNNING" };
+  await page.route("**/sessions/*/messages?*", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.activeRun = activeRun;
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  await page.route("**/runs/restored-send", route => route.fulfill({ json: { code: "OK", data: {
+    ...activeRun, status: "COMPLETED", text: "恢复的回复", snapshotSeq: 1, errorCode: null, deliveryMode: "STREAM",
+  } } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.getByText("恢复的回复", { exact: true }).waitFor();
+  assert.equal(await unconfirmed.count(), 1);
+  await page.getByRole("button", { name: "重试发送", exact: true }).click();
+  await unconfirmed.waitFor();
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].clientRequestId);
+  assert.deepEqual(attempts[0], attempts[1]);
 }
 
 try {
@@ -32,6 +118,7 @@ try {
   const operations = [];
   const errors = [];
   const sessionsPath = "/api/chat/h5/sessions";
+  const startPath = sessionsPath + "/start";
   const firstList = Promise.withResolvers();
   const releaseList = Promise.withResolvers();
   let delayFirstList = true;
@@ -52,7 +139,8 @@ try {
   });
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", req => {
-    if (req.method() === "POST" && /\/sessions\/[^/]+\/runs$/.test(new URL(req.url()).pathname)) {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && (path === sessionsPath || path === startPath || /\/sessions\/[^/]+\/runs$/.test(path))) {
       operations.push(req.postDataJSON());
     }
   });
@@ -71,22 +159,57 @@ try {
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await listRequested;
   await firstList.promise;
-  const menu = page.getByRole("button", { name: "会话", exact: true });
+  const toolbar = page.locator("main > header");
+  const menu = toolbar.getByRole("button", { name: "会话", exact: true });
+  const newChat = toolbar.getByRole("button", { name: "新建会话", exact: true });
+  assert.deepEqual(await toolbar.getByRole("button").evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label"))),
+    ["会话", "新建会话"]);
+  assert.equal(await toolbar.evaluate(node => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
+  await roundAction(menu);
+  await roundAction(newChat);
+  const title = await toolbar.getByRole("heading", { level: 1 }).boundingBox();
+  assert.ok(title && title.width <= 1 && title.height <= 1, "The top-bar title is screen-reader only");
+  await page.setViewportSize({ width: 1024, height: 844 });
+  const sidebar = page.getByRole("complementary", { name: "会话历史" });
+  await sidebar.waitFor();
+  assert.equal(await toolbar.getByRole("button").count(), 2);
+  await menu.click();
+  await sidebar.waitFor({ state: "hidden" });
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  await menu.click();
+  await sidebar.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
   const drawer = page.getByRole("dialog");
   await menu.click();
-  await drawer.getByRole("button", { name: "新建会话", exact: true }).click();
-  const input = page.getByRole("textbox", { name: "消息", exact: true });
-  await input.waitFor();
-  await menu.click();
-  const delivered = page.waitForResponse(res => res.request().method() === "GET"
-    && new URL(res.url()).pathname === sessionsPath);
-  releaseList.resolve();
-  await delivered;
-  await drawer.getByText("正在加载会话", { exact: true }).waitFor({ state: "hidden" });
-  await drawer.getByRole("button", { name: "新会话", exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "新建会话", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
-  await input.fill("你好");
+  await newChat.click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.waitFor();
+  await page.getByText("今天想聊些什么？", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "添加附件" }).isDisabled(), true);
+  const modelPreview = page.getByRole("combobox", { name: "模型预览" });
+  const reasoningPreview = page.getByRole("combobox", { name: "推理强度预览" });
+  await modelPreview.click();
+  await page.getByRole("option", { name: "Pro", exact: true }).click();
+  await reasoningPreview.click();
+  await page.getByRole("option", { name: "推理 · 高", exact: true }).click();
+  assert.equal(await modelPreview.innerText(), "Pro");
+  assert.equal(await reasoningPreview.innerText(), "推理 · 高");
+  const footerStyle = await page.locator('[data-slot="chat-footer"]').evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.backdropFilter];
+  });
+  assert.deepEqual(footerStyle, ["rgba(0, 0, 0, 0)", "none"]);
+  const toolbarBox = await toolbar.boundingBox();
+  const messagesBox = await page.getByRole("region", { name: "消息记录" }).boundingBox();
+  assert.equal(messagesBox.y, toolbarBox.y, "Messages should scroll behind the transparent toolbar");
+  await menu.click();
+  assert.equal(await drawer.getByRole("button", { name: "新会话", exact: true }).count(), 0);
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  await input.fill("一二三四五六七八九十甲乙丙丁");
   await input.dispatchEvent("keydown", { key: "Enter", isComposing: true, keyCode: 229 });
   await input.press("End");
   await input.press("Enter");
@@ -94,11 +217,35 @@ try {
   assert.equal(operations.length, 0, "IME and native newline must not submit");
   const send = page.getByRole("button", { name: "发送", exact: true });
   await roundAction(send);
+  // The server accepted the write, but the success envelope reaching the browser is invalid.
+  await page.route("**/sessions/start", async route => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 202);
+    await route.fulfill({ response, json: { code: "INVALID_ENVELOPE", data: null } });
+  }, { times: 1 });
   await send.click();
+  await page.getByText("操作结果未确认，请使用原请求重试", { exact: true }).waitFor();
+  const retrySend = page.getByRole("button", { name: "重试发送", exact: true });
+  await page.route("**/sessions/start", route => route.fulfill({
+    status: 429, json: { code: "TOO_MANY_REQUESTS", data: null },
+  }), { times: 1 });
+  await retrySend.click();
+  await page.getByText("操作太频繁，请稍后再试", { exact: true }).waitFor();
+  await retrySend.click();
   await roundAction(page.getByRole("button", { name: "停止", exact: true }));
   await page.getByText("总价", { exact: true }).waitFor();
-  assert.equal(operations.length, 1);
+  assert.equal(operations.length, 3);
+  assert.deepEqual(operations, Array(3).fill(operations[0]));
   assert.ok(operations[0].clientRequestId);
+  await menu.click();
+  const delivered = page.waitForResponse(res => res.request().method() === "GET"
+    && new URL(res.url()).pathname === sessionsPath);
+  releaseList.resolve();
+  await delivered;
+  await drawer.getByText("正在加载会话", { exact: true }).waitFor({ state: "hidden" });
+  await drawer.getByRole("button", { name: "一二三四五六七八九十甲乙...", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
 
   await page.goto(secondary + "/chat/");
   await page.getByText("总价", { exact: true }).waitFor();
@@ -110,7 +257,12 @@ try {
   const resumedHistory = page.waitForResponse(isHistory);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   assert.equal((await resumedHistory).status(), 200, "An idle restored page must re-read server history");
-  assert.equal(operations.length, 1, "switching JARs resumes, never resubmits");
+  assert.equal(operations.length, 3, "switching JARs resumes, never resubmits");
+  await checkRetryAcrossDevices(page);
+  await checkStreamDisplay(page);
+  await checkUnconfirmedSendAfterRestore(page);
+  await checkHistoryWindow(page);
+  await checkSessionOrdering(page);
   await menu.click();
   await drawer.waitFor();
   await drawer.getByRole("button", { name: "退出登录", exact: true }).click();
@@ -118,7 +270,7 @@ try {
   await page.reload();
   await page.getByRole("heading", { name: "登录" }).waitFor();
   assert.deepEqual(errors, []);
-  console.log("Browser: login, delayed list, circular send/stop, IME, one tap/one run, cross-JAR and idle-page resume, logout.");
+  console.log("Browser: login, delayed list, circular send/stop, IME, ambiguous send replay, latest retry target, cross-JAR and idle-page resume, logout.");
 } finally {
   await browser.close();
 }

@@ -51,6 +51,8 @@ test("terminal response may shorten the body and permanently rejects stale updat
   s = reduceRun(s, snapshot(0, "", RUN.cancelled));
   assert.equal(s.text, "");
   assert.equal(s.connection, "closed");
+  assert.equal(reduceRun(s, { kind: "snapshot", value: { ...snapshot(2, "迟到的停止", RUN.cancelled).value,
+    assistantMessageId: "m9" } }), s);
   assert.equal(reduceRun(s, snapshot(1, "旧快照")), s);
   assert.equal(reduceRun(s, delta(2, "迟到")), s);
 });
@@ -109,4 +111,47 @@ test("401 reauthentication retries the exact same mutation and request key once"
   assert.deepEqual(observed.map(x => x.auth), ["Bearer old-token", "Bearer new-token"]);
   assert.equal(observed[0].body, observed[1].body);
   assert.equal(JSON.parse(observed[1].body).clientRequestId, "same-key");
+});
+
+test("invalid successful reads stop recovery and preserve the continuous prefix", async t => {
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (response of [
+    Response.json({ code: "OK", data: { runId } }),
+    Response.json({ code: "OK", data: { ...snapshot(3, "wrong").value, runId: "other" } }),
+    Response.json({ code: "OK", data: { ...snapshot(3, "错配正文", RUN.completed).value, assistantMessageId: "m9" } }),
+    Response.json({ code: "UNEXPECTED", data: null }),
+    new Response("{"),
+  ]) {
+    let state = reduceRun(running(), delta(1, "原文"));
+    let reads = 0;
+    let blocked = 0;
+    const api = createChatApi(async () => "fixture");
+    await followChatRun({
+      api: { events: assert.fail, state: (...args) => { assert.equal(++reads, 1); return api.state(...args); } },
+      state: () => state, apply: action => { state = reduceRun(state, action); },
+      signal: AbortSignal.timeout(1500), blocked: () => { blocked++; },
+    });
+    assert.equal(reads, 1);
+    assert.equal(blocked, 1);
+    assert.equal(state.text, "原文");
+    assert.equal(state.snapshotSeq, 1);
+    assert.equal(state.assistantMessageId, assistantMessageId);
+    assert.equal(state.status, RUN.running);
+  }
+});
+
+test("network and throttled reads recover using the same run", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("network interrupted");
+    if (calls === 2) return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+    return Response.json({ code: "OK", data: snapshot(1, "完成", RUN.completed).value });
+  });
+  let state = running();
+  await followChatRun({ api: createChatApi(async () => "fixture"), signal: AbortSignal.timeout(6000),
+    state: () => state, apply: action => { state = reduceRun(state, action); }, blocked: assert.fail });
+  assert.equal(calls, 3);
+  assert.equal(state.text, "完成");
 });

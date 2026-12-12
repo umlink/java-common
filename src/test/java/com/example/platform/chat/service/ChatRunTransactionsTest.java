@@ -69,8 +69,8 @@ class ChatRunTransactionsTest {
     void admissionReturnsExistingTaskBeforeCheckingOccupancy() {
         when(mapper.lockSession("s", "owner")).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
         when(mapper.request("s", "key", true)).thenReturn(run(ChatRunStatus.RUNNING, 8, NOW.plusSeconds(20)));
-        assertThat(tx.accept("owner", "s", "new", "key", "hash", "text", null).runId()).isEqualTo("r");
-        assertThatThrownBy(() -> tx.accept("owner", "s", "new", "key", "different", "changed", null))
+        assertThat(tx.accept("owner", "s", "new", "key", "hash", "text", null, null).runId()).isEqualTo("r");
+        assertThatThrownBy(() -> tx.accept("owner", "s", "new", "key", "different", "changed", null, null))
                 .isInstanceOfSatisfying(ChatFailure.class, f -> assertThat(f.error()).isEqualTo(ChatError.KEY_CONFLICT));
         verify(mapper, never()).insertRun(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyInt());

@@ -46,7 +46,8 @@ export function createChatApi(token: Token) {
       }
       return read("/sessions?" + params, sessionPage, signal);
     },
-    createSession: (signal?: AbortSignal) => post("/sessions", {}, session, signal),
+    start: (text: string, clientRequestId: string, signal?: AbortSignal) =>
+      post("/sessions/start", { text, clientRequestId }, session, signal),
     history(id: string, cursor: number | null, signal?: AbortSignal) {
       const params = new URLSearchParams({ size: String(PAGE_SIZE) });
       if (cursor !== null) params.set("beforeMessageSeq", String(cursor));

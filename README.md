@@ -156,6 +156,7 @@ Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `myba
 | 方法和路径 | 契约 |
 | --- | --- |
 | `POST /sessions` | 可选 `title`，返回 201。 |
+| `POST /sessions/start` | H5 首发 `text` 和 `clientRequestId`。受理时原子创建会话与首轮任务并返回会话，首次 202，同键同参 200，同键异参 409。标题最多取首条消息的前 12 个显示字符，受 120 个 Unicode 码点的存储上限约束，截断时追加 `...`。 |
 | `GET /sessions` | `size`、`beforeUpdatedAt`、`beforeId`，不带正文。 |
 | `GET /sessions/{id}/messages` | `size`、`beforeMessageSeq`，返回消息、下一页游标及同快照的 `activeRun`。 |
 | `POST /sessions/{id}/runs` | `text`、`clientRequestId`；首次 202，同键同参 200，同键异参 409。 |
@@ -177,7 +178,9 @@ sh ./mvnw -Pmysql-it clean verify
 python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-测试启动两份 JAR，使用临时 JWKS 和可控假模型，覆盖幂等、跨实例推流、续读、终态查询、归属隔离、取消、手动重试和上下文。不调用真实供应商。V1.3 的主从切换、慢连接和容量故障演练在专用环境执行。
+测试启动两份 JAR，使用临时 JWKS 和可控假模型，覆盖幂等、跨实例推流、续读、终态查询、归属隔离、取消、手动重试和上下文。不调用真实供应商。外部 JWT 冒烟会再启动一个连不上 Redis 的节点，验证其就绪状态、快照查询、取消和新请求拒绝。V1.3 的主从切换、慢连接和容量故障演练在专用环境执行。
+
+模块迁移回归使用一个临时 MySQL 8.4 容器和后端镜像，覆盖独立启用、增开低版本模块和旧库切换。运行 `docker build -t java-common:it .` 后执行 `sh src/test/scripts/module_profiles_smoke.sh java-common:it`。
 
 ## H5 用户端
 

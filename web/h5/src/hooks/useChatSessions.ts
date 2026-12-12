@@ -8,6 +8,8 @@ function merge<T extends { id: string }>(list: T[], more: T[]) {
   return [...entries.values()];
 }
 
+const byRecent = (a: Session, b: Session) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
+
 export function useSessionList(api: ChatApi) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [cursor, setCursor] = useState<SessionCursor | null>(null);
@@ -15,20 +17,33 @@ export function useSessionList(api: ChatApi) {
   const [loading, setLoading] = useState(true);
   const scope = useRef<AbortController | null>(null);
   const paging = useRef(false);
+  const paged = useRef(false);
+  const revision = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const ctl = scope.current;
+    if (!ctl || ctl.signal.aborted) return;
+    const request = ++revision.current;
+    const isCurrent = () => !ctl.signal.aborted && request === revision.current;
+    try {
+      const result = await api.sessions(null, ctl.signal);
+      if (!isCurrent()) return;
+      setSessions(list => merge(result.sessions, list).sort(byRecent));
+      if (!paged.current) setCursor(result.next);
+      setError(null);
+    } catch {
+      if (isCurrent()) setError("暂时无法加载会话");
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  }, [api]);
 
   useEffect(() => {
     const ctl = new AbortController();
     scope.current = ctl;
-    api.sessions(null, ctl.signal).then(result => {
-      if (!ctl.signal.aborted) {
-        // A session created from the drawer may arrive before the initial list.
-        setSessions(list => merge(list, result.sessions));
-        setCursor(result.next);
-      }
-    }).catch(() => { if (!ctl.signal.aborted) setError("暂时无法加载会话"); })
-      .finally(() => { if (!ctl.signal.aborted) setLoading(false); });
+    void refresh();
     return () => ctl.abort();
-  }, [api]);
+  }, [refresh]);
 
   const more = async () => {
     const ctl = scope.current;
@@ -37,7 +52,8 @@ export function useSessionList(api: ChatApi) {
     try {
       const result = await api.sessions(cursor, ctl.signal);
       if (!ctl.signal.aborted) {
-        setSessions(list => merge(list, result.sessions));
+        paged.current = true;
+        setSessions(list => merge(list, result.sessions).sort(byRecent));
         setCursor(result.next);
       }
     } catch {
@@ -45,24 +61,14 @@ export function useSessionList(api: ChatApi) {
     } finally { paging.current = false; }
   };
 
-  const create = async () => {
-    const ctl = scope.current;
-    if (!ctl) return null;
-    try {
-      const value = await api.createSession(ctl.signal);
-      if (ctl.signal.aborted) return null;
-      setSessions(list => merge([value], list));
-      setError(null);
-      return value;
-    } catch {
-      if (!ctl.signal.aborted) setError("暂时无法新建会话");
-      return null;
-    }
+  const addSession = (value: Session) => {
+    setSessions(list => merge([value], list).sort(byRecent));
+    setError(null);
   };
-  return { sessions, cursor, error, loading, more, create };
+  return { sessions, cursor, error, loading, more, addSession, refresh };
 }
 
-export function useChatHistory(api: ChatApi, sessionId: string) {
+export function useChatHistory(api: ChatApi, sessionId: string | null) {
   const [history, setHistory] = useState<History | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paging, setPaging] = useState(false);
@@ -71,7 +77,7 @@ export function useChatHistory(api: ChatApi, sessionId: string) {
   const firstPageRequest = useRef(0);
 
   const refresh = useCallback(async (ctl = scope.current) => {
-    if (!ctl || ctl.signal.aborted) return;
+    if (!sessionId || !ctl || ctl.signal.aborted) return;
     const revision = ++firstPageRequest.current;
     const current = () => !ctl.signal.aborted && revision === firstPageRequest.current;
     try {
@@ -102,7 +108,7 @@ export function useChatHistory(api: ChatApi, sessionId: string) {
   async function more() {
     const cursor = history?.nextBeforeMessageSeq;
     const ctl = scope.current;
-    if (cursor === null || cursor === undefined || !ctl || flight.current) return;
+    if (!sessionId || cursor === null || cursor === undefined || !ctl || flight.current) return;
     const revision = firstPageRequest.current;
     flight.current = true;
     setPaging(true);

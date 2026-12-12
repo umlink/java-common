@@ -76,7 +76,12 @@ export async function* readEvents(response: Response): AsyncGenerator<ChatEvent>
   try {
     for (;;) {
       const chunk = await reader.read();
-      const text = chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      let text: string;
+      try {
+        text = decoder.decode(chunk.value, { stream: !chunk.done });
+      } catch {
+        throw new Error("Invalid UTF-8 in SSE response");
+      }
       yield* parser(text, chunk.done);
       if (chunk.done) return;
     }

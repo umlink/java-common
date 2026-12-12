@@ -10,6 +10,7 @@ import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Lease;
 import com.example.platform.chat.domain.ChatState.Run;
+import com.example.platform.chat.domain.ChatState.SessionItem;
 import com.example.platform.chat.domain.ChatState.Snapshot;
 import com.example.platform.chat.domain.ChatState.View;
 import com.example.platform.chat.mapper.ChatMapper;
@@ -17,14 +18,21 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.IncorrectUpdateSemanticsDataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Profile(ChatSettings.PROFILE)
 public class ChatRunTransactions {
+    private static final Logger LOG = LoggerFactory.getLogger(ChatRunTransactions.class);
     private final ChatMapper mapper;
     private final ChatSettings settings;
 
@@ -34,8 +42,9 @@ public class ChatRunTransactions {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true, timeout = 3)
-    public Accepted existing(String owner, String session, String key, String hash) {
+    public Accepted existing(String owner, String session, String key, String hash, boolean starting) {
         if (mapper.session(session, owner) == null) {
+            if (starting) return null;
             throw new ChatFailure(ChatError.NOT_FOUND);
         }
         Run run = mapper.request(session, key, false);
@@ -44,7 +53,38 @@ public class ChatRunTransactions {
 
     @Transactional(timeout = 3)
     public Accepted accept(String owner, String sessionId, String id, String key, String hash,
-                           String text, String retryId) {
+                           String text, String retryId, String firstTitle) {
+        // SQL failures here precede commit. The proxy rolls back before the caller releases quota.
+        try {
+            if (firstTitle != null) mapper.insertSession(sessionId, owner, firstTitle);
+            return insertAccepted(owner, sessionId, id, key, hash, text, retryId);
+        } catch (DuplicateKeyException conflict) {
+            throw conflict;
+        } catch (DataAccessException | TransactionException failure) {
+            LOG.warn("chat_accept_rollback runId={} error={}", id, failure.getClass().getSimpleName());
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 3)
+    public Accepted reconcile(String owner, String sessionId, String key, String hash, boolean starting) {
+        // Wait for the original writer before interpreting an absent request as uncommitted.
+        if (mapper.lockSession(sessionId, owner) == null) {
+            if (starting) return null;
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        Run run = mapper.request(sessionId, key, true);
+        return run == null ? null : replay(run, hash);
+    }
+
+    public SessionItem sessionItem(String owner, String id) {
+        var session = mapper.session(id, owner);
+        if (session == null) throw new ChatFailure(ChatError.NOT_FOUND);
+        return new SessionItem(id, session.title(), session.createdAt(), session.updatedAt());
+    }
+
+    private Accepted insertAccepted(String owner, String sessionId, String id, String key, String hash,
+                                    String text, String retryId) {
         var session = mapper.lockSession(sessionId, owner);
         if (session == null) {
             throw new ChatFailure(ChatError.NOT_FOUND);
@@ -73,7 +113,7 @@ public class ChatRunTransactions {
         mapper.insertMessage(assistant, sessionId, seq, "assistant", "");
         mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS);
         if (mapper.occupy(sessionId, id, seq + 1) != 1) {
-            throw new IllegalStateException("Locked chat session could not be occupied");
+            throw new IncorrectUpdateSemanticsDataAccessException("Locked chat session could not be occupied");
         }
         return new Accepted(id, ChatRunStatus.PENDING, userId, assistant, false);
     }

@@ -1,20 +1,42 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MessageCircle } from "lucide-react";
 import type { ChatApi } from "@/api/chat";
 import { CHAT_ERROR, ROLE, RUN, isActive, isRetryable } from "@/constants/chat";
 import { useChatHistory } from "@/hooks/useChatSessions";
 import { useChatRun } from "@/hooks/useChatRun";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import type { Session } from "@/types/chat";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList } from "./ChatMessageList";
 import type { DisplayMessage } from "./ChatMessageList";
 
-export function ChatConversation({ api, sessionId }: { api: ChatApi; sessionId: string }) {
+export function ChatConversation({ api, sessionId, refreshSessions, onStarted }: {
+  api: ChatApi;
+  sessionId: string | null;
+  refreshSessions: () => Promise<void>;
+  onStarted: (session: Session) => void;
+}) {
   const [draft, setDraft] = useState("");
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
   const { history, error: historyError, paging, more, refresh } = useChatHistory(api, sessionId);
   const { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate } =
-    useChatRun(api, sessionId, refresh);
+    useChatRun(api, sessionId, refresh, refreshSessions, onStarted);
 
   useEffect(() => { if (history?.activeRun) resume(history.activeRun); }, [history?.activeRun, resume]);
+
+  useLayoutEffect(() => {
+    const layout = layoutRef.current;
+    const footer = footerRef.current;
+    if (!layout || !footer) return;
+    // Leave room for the composer when the scroll position reaches the latest reply.
+    const reserveFooter = () => layout.style.setProperty("--chat-footer-height", footer.offsetHeight + "px");
+    reserveFooter();
+    const observer = new ResizeObserver(reserveFooter);
+    observer.observe(footer);
+    return () => observer.disconnect();
+  }, []);
 
   const items = useMemo(() => {
     const messages = new Map<string, DisplayMessage>();
@@ -42,36 +64,51 @@ export function ChatConversation({ api, sessionId }: { api: ChatApi; sessionId: 
     return [...messages.values()].filter(message => message.body !== "");
   }, [history?.messages, inserts, run, terminal]);
 
-  const active = run ? isActive(run.status) : Boolean(history?.activeRun);
+  const active = Boolean(run && isActive(run.status))
+    || Boolean(history?.activeRun && history.activeRun.runId !== run?.runId);
   const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
-  const retryRun = run?.runId ?? latestAssistant?.runId ?? null;
-  const canRegenerate = !active && retryRun !== null
-    && isRetryable(run?.status ?? latestAssistant?.status ?? null)
-    && (pending === null || pending.kind === "regenerate");
-  const status = error ?? historyError ?? runStatus(run) ?? (!history ? "正在加载对话" : null);
+  const latestRun = run && run.assistantMessageId === latestAssistant?.id ? run : null;
+  const retryRun = pending?.kind === "regenerate" ? pending.runId : latestAssistant?.runId;
+  const canRegenerate = !active && retryRun && (pending?.kind === "regenerate"
+    || (!pending && isRetryable(latestRun?.status ?? latestAssistant?.status ?? null)));
+  const status = error ?? historyError ?? runStatus(active ? run : latestRun)
+    ?? (sessionId && !history ? "正在加载对话" : null);
+  const showWelcome = !active && items.length === 0 && (!sessionId || history !== null);
 
   return (
-    <>
-      <div className="min-h-0 flex-1">
-        <ChatMessageList items={items} earlier={history?.nextBeforeMessageSeq != null}
+    <div ref={layoutRef} className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto]">
+      <div className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0">
+        <ChatMessageList items={items} streamingId={run?.connection === "live" ? run.assistantMessageId : null}
+          earlier={history?.nextBeforeMessageSeq != null}
           loadingEarlier={paging} loadEarlier={more} />
       </div>
-      <div className="shrink-0 bg-background px-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
+      {showWelcome && (
+        <Empty className="pointer-events-none col-start-1 row-start-1 p-6 pt-[var(--chat-header-height)]">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><MessageCircle aria-hidden="true" /></EmptyMedia>
+            <EmptyTitle>今天想聊些什么？</EmptyTitle>
+            <EmptyDescription>问个问题、了解一个主题，或说说你想做的事。</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
+      <div ref={footerRef} data-slot="chat-footer"
+        className="pointer-events-none z-10 col-start-1 row-start-2 min-w-0 bg-transparent px-3 pt-2
+          pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
         {(status || canRegenerate) && (
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-2 pb-2">
             <div role={error || historyError ? "alert" : "status"}
               className={error || historyError ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{status}</div>
-            {canRegenerate && <Button variant="outline" className="min-h-11" disabled={busy}
-              onClick={() => { if (retryRun) void regenerate(retryRun); }}>重新生成</Button>}
+            {canRegenerate && <Button variant="outline" size="sm" className="pointer-events-auto" disabled={busy}
+              onClick={() => { if (retryRun) void regenerate(retryRun); }}>{pending?.kind === "regenerate" ? "重试发送" : "重新生成"}</Button>}
           </div>
         )}
         <ChatComposer draft={draft} onDraft={setDraft} active={active} sending={busy}
-          disabled={!history || pending?.kind === "regenerate"}
+          disabled={(sessionId !== null && !history) || pending?.kind === "regenerate"}
           retrySend={pending?.kind === "send"}
           onSend={() => { void send(draft).then(ok => { if (ok) setDraft(""); }); }}
           onStop={() => { void stop(); }} />
       </div>
-    </>
+    </div>
   );
 }
 
