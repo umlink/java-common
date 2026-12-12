@@ -84,6 +84,9 @@ class AgentCreationIT {
         config.add("spring.datasource.url", () -> url);
         config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
         config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
+        config.add("spring.flyway.url", () -> url);
+        config.add("spring.flyway.user", () -> required("AGENT_TEST_DB_USERNAME"));
+        config.add("spring.flyway.password", () -> required("AGENT_TEST_DB_PASSWORD"));
         rsa = new RSAKeyGenerator(2048).keyID("integration").generate();
         byte[] keys = new JWKSet(rsa.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
         jwks = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

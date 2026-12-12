@@ -33,6 +33,8 @@ final class PackagedPlatformServer implements AutoCloseable {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var builder = new ProcessBuilder(java, "-jar", jar.toString(), "--server.address=127.0.0.1", "--server.port=0")
                 .directory(workingDirectory.toFile());
+        // Inherited Spring settings can redirect both Flyway and writes away from the validated test database.
+        builder.environment().clear();
         builder.environment().putAll(environment);
         app = builder.redirectErrorStream(true).start();
     }
