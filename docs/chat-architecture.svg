@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="944" viewBox="0 0 1440 944" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">聊天功能全貌</title>
+  <desc id="desc">从 H5 首发、续聊与任务控制，到 Spring Boot 受理、模型生成，再到 MySQL 快照和 Redis 增量经 HTTP 与 SSE 回到页面。发送结果未知用原键重试，页面断线从主库恢复。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10 2.5 5Z" fill="#506079"/>
+    </marker>
+    <style>
+      text { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #16283e }
+      .title { font-size: 38px; font-weight: 700 }
+      .subtitle { font-size: 18px; fill: #42556c }
+      .section { font-size: 18px; font-weight: 700; fill: #526277 }
+      .heading { font-size: 23px; font-weight: 650 }
+      .body { font-size: 17px; fill: #33465d }
+      .small { font-size: 15px; fill: #3e536b }
+      .client { fill: #eef5ff; stroke: #839fc8 }
+      .service { fill: #f6f8fb; stroke: #9eacbb }
+      .store { fill: #ebf7f3; stroke: #78aa9c }
+      .external { fill: #fff6e7; stroke: #c8a874 }
+      rect { stroke-width: 1.5 }
+      .edge { fill: none; stroke: #506079; stroke-width: 1.8; stroke-linejoin: round; marker-end: url(#arrow) }
+      .line { stroke: #c1cedb; stroke-width: 1 }
+    </style>
+  </defs>
+  <rect width="1440" height="944" fill="#fff"/>
+  <text class="title" x="40" y="59">聊天功能全貌</text>
+  <text class="subtitle" x="41" y="92">一次发送如何成为模型回复，以及页面如何在断线、取消或重试后得到一致的正文</text>
+
+  <text class="section" x="40" y="142">发送与任务执行</text>
+  <path class="line" d="M190 136H1400"/>
+
+  <rect class="client" x="40" y="168" width="296" height="151" rx="12"/>
+  <text class="heading" x="58" y="205">H5 用户操作</text>
+  <text class="body" x="58" y="237">登录、恢复登录态、退出</text>
+  <text class="body" x="58" y="265">新建本地草稿，首发后进入会话</text>
+  <text class="body" x="58" y="293">续聊、停止、手动重新生成</text>
+
+  <path class="edge" d="M336 244H392"/>
+  <text class="small" text-anchor="middle" x="365" y="228">写请求</text>
+  <rect class="service" x="394" y="168" width="302" height="151" rx="12"/>
+  <text class="heading" x="412" y="205">对话 API · 命令受理</text>
+  <text class="body" x="412" y="237">校验身份与归属，核对请求键</text>
+  <text class="body" x="412" y="265">接纳与额度检查，单会话单活</text>
+  <text class="body" x="412" y="293">首发在同一事务创建会话与任务</text>
+
+  <path class="edge" d="M696 244H771"/>
+  <text class="small" text-anchor="middle" x="734" y="228">新任务</text>
+  <rect class="service" x="773" y="168" width="288" height="151" rx="12"/>
+  <text class="heading" x="791" y="205">生成执行器</text>
+  <text class="body" x="791" y="237">提交后入队，认领任务并续租</text>
+  <text class="body" x="791" y="265">按预算组装已完成的历史问答</text>
+  <text class="body" x="791" y="293">合批编号、保存快照、提交终态</text>
+
+  <path class="edge" d="M1061 237H1159"/>
+  <text class="small" text-anchor="middle" x="1110" y="225">发起调用</text>
+  <path class="edge" d="M1161 266H1063"/>
+  <text class="small" text-anchor="middle" x="1110" y="290">流式片段</text>
+  <rect class="external" x="1161" y="168" width="239" height="151" rx="12"/>
+  <text class="heading" x="1179" y="205">外部模型服务</text>
+  <text class="body" x="1179" y="244">Chat Completions</text>
+  <text class="body" x="1179" y="275">返回内容与结束原因</text>
+
+  <path class="edge" d="M488 319V396"/>
+  <text class="small" x="500" y="367">受理、取消</text>
+  <path class="edge" d="M847 319V341H666V396"/>
+  <text class="small" x="683" y="365">正文快照、终态</text>
+  <path class="edge" d="M981 319V396"/>
+  <text class="small" x="993" y="367">增量、终态通知</text>
+
+  <rect class="store" x="200" y="398" width="528" height="109" rx="12"/>
+  <text class="heading" x="220" y="432">MySQL 主库 · 权威状态</text>
+  <text class="body" x="220" y="463">会话与占位、消息正文、任务状态与快照序号</text>
+  <text class="small" x="220" y="488">chat_session　/　chat_message　/　chat_run</text>
+  <rect class="store" x="806" y="398" width="481" height="109" rx="12"/>
+  <text class="heading" x="826" y="432">Redis · 限额与短期回放</text>
+  <text class="body" x="826" y="463">生成接纳、账号配额、订阅配额</text>
+  <text class="small" x="826" y="488">每个任务一条 Stream，按序保留有限数量的事件</text>
+
+  <path class="edge" d="M453 507V555"/>
+  <path class="edge" d="M1054 507V555"/>
+  <rect class="service" x="200" y="557" width="528" height="108" rx="12"/>
+  <text class="heading" x="220" y="591">HTTP 查询 · 历史、快照与恢复</text>
+  <text class="body" x="220" y="622">会话列表和消息分页，打开会话时识别活跃任务</text>
+  <text class="small" x="220" y="647">GET /runs/{id} 返回正文、序号、状态及投递模式</text>
+  <rect class="service" x="806" y="557" width="481" height="108" rx="12"/>
+  <text class="heading" x="826" y="591">SSE 订阅 · 实时显示</text>
+  <text class="body" x="826" y="622">按 Last-Event-ID 续读，只追加连续增量</text>
+  <text class="small" x="826" y="647">terminal 通知页面查询终态。订阅可连接任意实例</text>
+
+  <path class="edge" d="M453 665V706"/>
+  <path class="edge" d="M1054 665V706"/>
+  <rect class="client" x="200" y="708" width="1087" height="80" rx="12"/>
+  <text class="heading" x="220" y="740">H5 消息区</text>
+  <text class="body" x="220" y="769">用户原文与助手 Markdown 分开渲染。底部跟随输出，上翻暂停。遇到缺段或断流，查 HTTP 快照，终态整体校正正文。</text>
+
+  <path class="line" d="M40 811H1400"/>
+  <text class="section" x="40" y="843">异常与恢复</text>
+  <text class="body" x="200" y="843">发送结果未知 → 原文、原键重试</text>
+  <text class="body" x="680" y="843">Redis 写流失败 → 有资格的在途任务改用 HTTP 快照轮询</text>
+  <text class="body" x="200" y="877">主动停止 → 保留已提交正文，释放会话占位</text>
+  <text class="body" x="680" y="877">最新回复失败、中断或已取消 → 复用原问题，用新键重新生成</text>
+  <text class="section" x="40" y="919">任务状态</text>
+  <text class="body" x="200" y="919">活跃：排队、运行中</text>
+  <text class="body" x="680" y="919">终态：已完成、失败、中断、已取消</text>
+</svg>

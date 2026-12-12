@@ -1,26 +1,92 @@
 # Java Common
 
-Java Common 是基于 Java 21 和 Spring Boot 4 的模块化单体后端模板。根目录一个 `pom.xml`，产出一个可执行 JAR。MySQL、Redis 和 Elasticsearch 按需启用。
+Java Common 是基于 Java 21 和 Spring Boot 4 的模块化单体，提供 Agent 管理、H5 账号和流式对话。默认构建后端 JAR，也可将 H5 页面打入同一 JAR。MySQL、Redis 和 Elasticsearch 按需启用。
 
-[快速开始](#构建与启动) · [Docker 部署](#docker-部署) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
+[快速开始](#构建与启动) · [Docker 部署](#docker-部署) · [业务架构](#业务功能架构) · [聊天功能全貌](#聊天功能全貌) · [目录结构](#目录结构) · [配置](#按需启用基础设施) · [文本对话 API](#文本对话-api) · [H5 用户端](#h5-用户端) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
 
 ## 项目架构
 
+### 业务功能架构
+
+```mermaid
+flowchart TB
+    admin["管理员 · 管理端 JWT"]
+    h5["H5 用户端 /chat/"]
+    client["外部对话客户端 · 用户 JWT"]
+
+    subgraph app["Spring Boot 应用"]
+        agent["Agent 管理 · 幂等创建"]
+        users["账号管理 · 开通 H5 用户"]
+        auth["内置认证 · 登录、恢复会话、退出"]
+        chat["对话 API · 会话列表与历史、首发、续聊、取消、重新生成"]
+        worker["生成任务 · 组装上下文、调用模型、保存快照与终态"]
+        stream["SSE 订阅 · 增量续读、终态通知"]
+    end
+
+    admin -->|agent.write| agent
+    admin -->|user.write| users
+    h5 --> auth
+    auth -->|签发访问令牌| h5
+    h5 --> chat
+    client --> chat
+    chat -->|受理后调度| worker
+    h5 --> stream
+    client --> stream
+
+    db[("MySQL · Agent、账号、会话、消息、任务")]
+    redis[("Redis · 登录会话、限流、生成配额、短期事件流")]
+    model["模型服务 · 流式 Chat Completions"]
+    agent --> db
+    users --> db
+    auth --> db
+    auth --> redis
+    chat -->|读写会话与任务、查询快照| db
+    chat -->|检查接纳与额度| redis
+    worker --> db
+    worker -->|写入增量与终态事件| redis
+    worker --> model
+    stream -->|回放事件| redis
+    stream -->|核对归属与终态| db
+```
+
+H5 和外部客户端均可通过 HTTP 快照恢复正文。使用内置登录时由应用签发用户令牌，使用外部身份服务时由 Chat 按配置的 JWKS 验签。[文本对话 API](#文本对话-api)
+
+### 聊天功能全貌
+
+[![聊天功能全貌：从 H5 发送、任务受理和模型生成，到 SSE 增量显示、HTTP 快照恢复与手动重试](docs/chat-architecture.svg)](docs/chat-architecture.svg)
+
+### 目录结构
+
 ```text
-pom.xml
-src/
-├── main/
+java-common/
+├── pom.xml                             Maven 构建与 H5 整包配置
+├── Dockerfile                          默认后端镜像
+├── compose.yaml                        容器启动、端口和配置挂载
+├── config/application.example.yml      本地配置示例
+├── src/main/
 │   ├── java/com/example/platform/
-│   │   ├── PlatformApplication.java    启动入口
+│   │   ├── PlatformApplication.java    Spring Boot 启动入口
 │   │   ├── admin/                      管理端路由、鉴权和 HTTP DTO
-│   │   ├── agent/                      Agent 用例、领域规则和 Mapper
-│   │   ├── chat/                       会话、任务、模型与持久化
-│   │   ├── h5/                         用户端 HTTP、SSE 与路由权限
-│   │   ├── common/                     JSON 响应、错误码等公共契约
-│   │   ├── framework/                  Spring MVC、安全响应与追踪
-│   │   └── infrastructure/             MySQL、Redis、Elasticsearch 按需装配
-│   └── resources/                     应用配置、Mapper XML 和迁移
-└── test/java/                          按对应源码包组织测试
+│   │   ├── agent/                      Agent 创建与幂等
+│   │   ├── user/                       H5 账号、登录会话与令牌签发
+│   │   ├── h5/                         用户端页面入口、认证接口、对话 HTTP 与 SSE
+│   │   ├── chat/                       会话与任务、上下文、模型调用与增量投递
+│   │   ├── common/                     JSON 响应与错误码
+│   │   ├── framework/                  Web 异常处理、安全响应与追踪
+│   │   └── infrastructure/             基础设施按需装配
+│   └── resources/                      应用及各 profile 配置
+│       ├── db/migration/               Agent、Chat 和用户模块的 Flyway 脚本
+│       └── mybatis/                    Agent 和 Chat 的 Mapper XML
+├── src/test/
+│   ├── java/                           Java 回归与 MySQL 集成测试
+│   └── scripts/                        模块迁移、双实例与浏览器冒烟
+├── web/h5/
+│   ├── src/                            登录与聊天页面、API 客户端、状态与流式恢复
+│   ├── tests/                          对话状态、续读与会话分组回归
+│   └── scripts/package.mjs             构建前端并打入 Spring Boot JAR
+└── docs/                               对话契约、认证与验收文档
+    ├── chat-architecture.svg           聊天功能全貌图
+    └── rule/                           专题开发规范
 ```
 
 Agent 管理接口的路由和鉴权归 `admin`，写入和幂等判断归 `agent`。[模块接入指南](docs/rule/modules.md#模块接入清单)
@@ -64,7 +130,7 @@ java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path target)" -jar target/java-commo
 
 ## Docker 部署
 
-在仓库根目录使用支持 BuildKit 的 Docker 和 Docker Compose 插件。镜像内使用 Maven Wrapper 编译，宿主机无需安装 JDK。
+在仓库根目录执行以下命令可构建并启动默认后端镜像。镜像内使用 Maven Wrapper 编译，宿主机需要支持 BuildKit 的 Docker 和 Docker Compose 插件。需要浏览器聊天页面时，按 [H5 整包运行说明](#h5-用户端)构建。
 
 ```sh
 docker compose up -d --build
@@ -85,6 +151,7 @@ Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用�
 | `mysql` | 数据源使用 `spring.datasource.*`。单独启用提供数据库基础设施，Agent Mapper、分页及业务迁移仍由 `agent` 装配。 |
 | `agent` | 启用 Agent 管理 API、MySQL、业务迁移和分页，须配置数据源与 `agent.security.*`。 |
 | `chat` | 启用用户端对话 API，使用 MySQL 和 Redis。 |
+| `h5-auth` | 启用管理员建号和 H5 登录，使用 MySQL 和 Redis。配置管理端 JWT、H5 令牌的签发方与受众、RSA 密钥对和 Redis 命名空间。[H5 用户与登录](docs/h5-user-auth.md#启用) |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
 
@@ -184,4 +251,12 @@ python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 
 ## H5 用户端
 
-前端源码在 `web/h5/`，不需要独立 Node 生产服务。管理端没有新增前端页面。账号由具有 `user.write` 权限的管理员开通，H5 只提供登录。配置、部署与验收见 [H5 工程 README](web/h5/README.md)和 [V1.3 H5 实施方案](docs/chat-v1.3-h5-implementation.md)。
+安装 JDK 21 和 Node.js（22.x 至少 22.18，或 24 及以上）。按[配置示例](config/application.example.yml)准备 MySQL、Redis、模型及登录密钥，并配置[对话接纳开关](#文本对话-api)。从仓库根目录构建含页面的 JAR 并启动：
+
+```sh
+npm --prefix web/h5 ci
+npm --prefix web/h5 run package:jar
+java -jar target/java-common-0.1.0-SNAPSHOT.jar --spring.profiles.active=chat,h5-auth
+```
+
+浏览器通过应用的 `/chat/` 访问登录页。账号由具有 `user.write` 权限的管理员开通。部署使用同源 HTTPS；本机 HTTP 登录的回环配置见 [H5 用户与登录](docs/h5-user-auth.md#启用)。本地前端开发见 [H5 工程 README](web/h5/README.md)，交互与验收见 [V1.3 H5 实施方案](docs/chat-v1.3-h5-implementation.md)。
