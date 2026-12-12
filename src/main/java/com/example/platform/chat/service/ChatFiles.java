@@ -9,6 +9,7 @@ import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -32,6 +33,7 @@ import org.springframework.stereotype.Service;
 @Profile("chat")
 public class ChatFiles {
     private static final int MIB = 1024 * 1024;
+    private static final int PREVIEW_EDGE = 640;
     private final Semaphore decoders = new Semaphore(2);
     private final ChatInputMapper mapper;
     private final ChatCatalog catalog;
@@ -66,11 +68,12 @@ public class ChatFiles {
         boolean image = mime.startsWith("image/");
         if (models.list().stream().noneMatch(m -> image ? m.supportsMultimodal() : m.textFiles())) throw invalid();
         byte[] data;
+        byte[] preview = null;
         try {
             int limit = image ? 5 * MIB : 65536;
             data = stream.readNBytes(limit + 1);
             if (data.length == 0 || data.length > limit) throw invalid();
-            if (image) image(data, mime, false);
+            if (image) preview = image(data, mime, false);
             else if (StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString().indexOf(0) >= 0) {
                 throw invalid();
             }
@@ -81,7 +84,7 @@ public class ChatFiles {
         var file = new Stored(id, owner, null, catalog.storage().prefix() + "/uploads/" + ChatIdentity.id(),
                 name, mime, data.length, "STAGING", null);
         mapper.stage(file);
-        objects.write(file, data);
+        objects.write(file, data, preview);
         if (mapper.publish(id) != 1) throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
         return file.info();
     }
@@ -97,9 +100,10 @@ public class ChatFiles {
                 reader.setInput(stream, true, true);
                 if ((long) reader.getWidth(0) * reader.getHeight(0) > 16_000_000) throw invalid();
                 BufferedImage decoded = reader.read(0);
-                if (!forModel) return data;
                 var out = new ByteArrayOutputStream();
-                if (!ImageIO.write(decoded, mime.substring(6), out) || out.size() > 5 * MIB) throw invalid();
+                boolean encoded = forModel ? ImageIO.write(decoded, mime.substring(6), out)
+                        : ImageIO.write(thumbnail(decoded), "png", out);
+                if (!encoded || out.size() > 5 * MIB) throw invalid();
                 return out.toByteArray();
             } finally {
                 reader.dispose();
@@ -109,6 +113,22 @@ public class ChatFiles {
         } finally {
             decoders.release();
         }
+    }
+
+    private static BufferedImage thumbnail(BufferedImage source) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        double scale = Math.min(1, (double) PREVIEW_EDGE / Math.max(width, height));
+        var result = new BufferedImage(Math.max(1, (int) Math.round(width * scale)),
+                Math.max(1, (int) Math.round(height * scale)), BufferedImage.TYPE_INT_ARGB);
+        var graphics = result.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            graphics.drawImage(source, 0, 0, result.getWidth(), result.getHeight(), null);
+        } finally {
+            graphics.dispose();
+        }
+        return result;
     }
 
     public PrivateObjects.Access access(String owner, String id, String purpose) {
@@ -148,7 +168,7 @@ public class ChatFiles {
         try {
             for (Stored file : mapper.expired()) {
                 if (mapper.markDeleting(file.id()) != 1) continue;
-                objects.delete(file.objectKey());
+                objects.delete(file);
                 mapper.removed(file.id());
             }
         } catch (RuntimeException ex) {

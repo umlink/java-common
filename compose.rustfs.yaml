@@ -1,0 +1,27 @@
+# Merge with compose.yaml. The application never receives the RustFS administrator credentials.
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set the RustFS administrator access key}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set the RustFS administrator secret key}
+      RUSTFS_REGION: us-east-1
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
+  app:
+    environment:
+      - CHAT_S3_DOMAIN
+      - CHAT_S3_KEY_ID
+      - CHAT_S3_SECRET
+
+volumes:
+  rustfs-data:

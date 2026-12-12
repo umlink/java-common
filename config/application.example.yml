@@ -76,14 +76,16 @@ chat:
   #       text-files: true
   #       efforts: [low, high]
   #       completion-tokens: true
+  #   # RustFS 单机示例。浏览器使用独立 HTTPS 域名，凭证仅限 chat-files/chat/uploads/*。
   #   storage:
-  #     bucket: ${CHAT_OSS_BUCKET}
-  #     region: ${CHAT_OSS_REGION}
-  #     endpoint: ${CHAT_OSS_ENDPOINT}
-  #     domain: ${CHAT_OSS_DOMAIN}
+  #     bucket: chat-files
+  #     region: us-east-1
+  #     endpoint: http://rustfs:9000
+  #     domain: ${CHAT_S3_DOMAIN}
   #     prefix: chat
-  #     access-key-id: ${CHAT_OSS_KEY_ID}
-  #     access-key-secret: ${CHAT_OSS_SECRET}
+  #     access-key-id: ${CHAT_S3_KEY_ID}
+  #     access-key-secret: ${CHAT_S3_SECRET}
+  #     timeout: 15s
   security:
     issuer: ${CHAT_JWT_ISSUER:}
     audience: ${CHAT_JWT_AUDIENCE:}

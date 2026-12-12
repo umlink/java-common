@@ -142,6 +142,8 @@ Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用�
 
 `docker compose ps` 查看健康状态，`docker compose down` 停止本次部署。镜像构建不替代测试；发布前按下文运行 `clean verify`。
 
+聊天附件可选用 [RustFS 私有存储](docs/chat-storage.md)，通过 [Compose 扩展](compose.rustfs.yaml) 启动。默认启动命令无需对象存储或管理凭证。
+
 ## 按需启用基础设施
 
 将[本地 YAML 示例](config/application.example.yml)复制为应用工作目录下的 `config/application.yml`，填写对应段，在 `spring.profiles.active` 加入所需项并重启。默认列表为空，启用的组件缺少必需端点时启动失败。
@@ -238,7 +240,7 @@ SSE 发送 `delta` 与 `terminal`。增量有十进制 id；终态通知没有 i
 
 ### 可选模型与附件
 
-原配置保留默认文本模型。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位。私有 OSS 配置完成后才能启用 JPEG、PNG、UTF-8 TXT 和 Markdown 输入。模型仍只输出文字。
+原配置保留默认文本模型。按[聊天增强实施设计与启用步骤](docs/chat-enhancements-implementation.md)配置受信目标并通过管理 API 登记后，H5 可按轮选择模型和思考档位。[私有 S3 存储](docs/chat-storage.md)配置完成后才能启用 JPEG、PNG、UTF-8 TXT 和 Markdown 输入。模型仍只输出文字。
 
 ### 双实例联调
 

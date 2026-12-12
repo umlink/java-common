@@ -366,15 +366,16 @@ def exercise_inputs(a, b, key, owner, stranger):
         else:
             raise AssertionError("invalid upload accepted")
     text = upload("hello.txt", "text/plain", b"fixture-value")
-    image = upload("test.png", "image/png", base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    source = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    image = upload("test.png", "image/png", source)
     access = PREFIX + f"/attachments/{image}/access?purpose=preview"
     assert api(b, access, stranger, 404) == "NOT_FOUND"
     url = api(b, access, owner, 200)["url"]
-    assert url.startswith("https://files.example.test/") and "x-oss-signature=" in url
-    assert "x-oss-process=" in url
+    original = api(a, PREFIX + f"/attachments/{image}/access?purpose=original", owner, 200)["url"]
     download = api(b, PREFIX + f"/attachments/{text}/access?purpose=download", owner, 200)["url"]
-    assert "response-content-disposition=attachment" in download
+    from chat_inputs_fixture import verify_links
+    verify_links(url, original, download, source)
     api(a, PREFIX + f"/attachments/{text}/access?purpose=original", owner, 400)
     start = PREFIX + "/sessions/start"
     data = {"text": "", "clientRequestId": "image", "modelId": "vision", "modelVersion": model["modelVersion"],
@@ -410,7 +411,7 @@ def exercise_inputs(a, b, key, owner, stranger):
     assert api(b, start, owner, 400, {**data, "clientRequestId": "disabled"}) == "MODEL_CHANGED"
     assert api(b, start, owner, 200, data)["id"] == session
     api(a, path, admin, 200, body, "PUT")
-    print("Chat inputs: admin, typed upload, cross-node access, replay, model/effort, privacy, history.")
+    print("Chat inputs: TLS RustFS preview, original, download, anonymous denial, typed upload, cross-node access, replay, model/effort, privacy, history.")
 
 
 def exercise_native_auth(a, b, key, stream_log):
