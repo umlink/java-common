@@ -31,7 +31,9 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 创建用 201，普通成功用 200，无正文可用 204。按实际失败原因返回 400、401、403、404、409、412（`If-Match`）、429 或 503；适用时保留 `Retry-After`、`WWW-Authenticate`、`Allow` 等协议头。保留 MVC 和安全层已确定的状态；未细分的框架 4xx 用 `REQUEST_REJECTED`，未知故障用 500 和 `INTERNAL_ERROR`，仅在转换边界记录一次堆栈。[HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110)
 
-有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。受保护入口先执行安全链；例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
+有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。通配符不能覆盖更具体的排除条件，例如 `*/*, application/json;q=0` 排除 JSON。用[协商测试](../../platform-admin/src/test/java/com/example/platform/admin/controller/JsonResponseNegotiationTest.java)验证匹配规则，用[入口测试](../../platform-admin/src/test/java/com/example/platform/admin/PackagedAdminIT.java)验证拒绝后无写入。
+
+受保护入口先执行安全链。例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
 
 ## 响应字段
 
@@ -53,5 +55,7 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 ## OpenAPI
 
 - Admin 和 H5 各自生成已注册的业务接口。路径、方法和 DTO 优先从代码推导。注解归 Controller 或 HTTP DTO，用于补充权限、校验语义、幂等条件及特定错误；服务端注入参数从文档隐藏。
-- 按实际 HTTP 状态、媒体类型和 Schema 描述响应。成功 JSON 保留 `ApiResponse<T>` 的实际数据类型，失败 JSON 的 Schema 将 `data` 声明为必填且类型为 `null`。无正文响应省略 content。OpenAPI JSON/YAML 直接返回原生格式。
-- `/v3/api-docs`、`/v3/api-docs.yaml`、`/v3/api-docs/swagger-config`、`/swagger-ui.html` 和 `/swagger-ui/**` 专用于接口文档。修改开关或路径时同步验证安全链、文档读取和业务鉴权。接口契约变更时核对生成结果及实际 HTTP 响应。[启用方式](../../README.md#接口文档)
+- 请求 Schema 只声明对原始输入成立的约束。长度单位、规范化顺序和边界由规则所有者维护。名称先去除首尾空白再计 Unicode 码点，描述复用领域上限，避免用原始字符串的 `maxLength` 拒绝合法输入。幂等键按原值校验，可直接声明长度和格式。
+- 按操作列出成功、已知失败和统一异常响应，描述状态、媒体类型、正文和客户端依赖的响应头。例如创建接口的 `500 / INTERNAL_ERROR` 复用错误 Schema，各响应声明 `X-Trace-Id`，401 还声明 `WWW-Authenticate`。成功 JSON 保留 `ApiResponse<T>` 的实际数据类型，失败 JSON 的 Schema 将 `data` 声明为必填且类型为 `null`。无正文响应省略 content。OpenAPI JSON/YAML 直接返回原生格式。
+- 接口变更时，对照生成的文档与实际请求结果验证必填项、边界、状态码、响应头及正文。覆盖拒绝请求的副作用，例如[名称缺失时不调用创建服务](../../platform-admin/src/test/java/com/example/platform/admin/AgentDocsTest.java)。
+- `/v3/api-docs`、`/v3/api-docs.yaml`、`/v3/api-docs/swagger-config`、`/swagger-ui.html` 和 `/swagger-ui/**` 专用于接口文档。修改开关或路径时同步验证安全链、文档读取和业务鉴权。[启用方式](../../README.md#接口文档)

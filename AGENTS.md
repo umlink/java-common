@@ -24,14 +24,15 @@ README 描述可用能力和运行方式，专题文档维护规则及其验证�
 
 | 改动 | 规则 |
 | --- | --- |
-| 功能拆分、可选能力装配与替换、模块依赖、公共代码归属或分层 | [模块与目录](docs/rule/modules.md) |
+| 功能拆分、可选能力装配与替换、模块依赖、公共代码归属或分层 | [模块与目录](docs/rule/modules.md) · [域内功能拆分](docs/rule/modules.md#域内功能拆分) |
+| 新增、拆分或复用测试，调整测试资源的生命周期 | [按功能组织测试](docs/rule/modules.md#按功能组织测试) |
 | 新增业务模块、改变启动端装配或部署 | [模块接入清单](docs/rule/modules.md#模块接入清单) |
 | Admin/H5 复用同一业务、独立发布二方包 | [共用业务模块](docs/rule/modules.md#共用业务模块) |
 | Java 命名、常量、枚举、注释 | [Java 编码](docs/rule/java-coding.md) |
 | 领域术语、聚合、状态流转、多入口复用 | [领域模型](docs/rule/domain.md) |
 | 事务、幂等、并发、线程池、性能 | [事务与并发](docs/rule/consistency.md) |
 | 中间件装配、本地配置、存储或消息适配、Mapper、CRUD、数据库分页 | [基础设施](docs/rule/infrastructure.md) |
-| 新增或变更 HTTP 接口、响应体、错误码、分页 | [HTTP 契约](docs/rule/http-api.md)；改访问权限时同读[认证与授权](docs/rule/security.md) |
+| 新增或变更 HTTP 接口、响应头、响应体、错误码、分页或 OpenAPI | [HTTP 契约](docs/rule/http-api.md)；改访问权限时同读[认证与授权](docs/rule/security.md) |
 | SSE、文件上传下载、Excel 导出 | [流式与文件接口](docs/rule/streaming-files.md) |
 | 认证、权限、租户或资源可见范围 | [认证与授权](docs/rule/security.md) |
 | traceId、结构化日志、脱敏、审计、异步上下文 | [追踪与日志](docs/rule/observability.md) |

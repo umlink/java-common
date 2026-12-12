@@ -10,6 +10,8 @@
 | 集成验证 | 准备[专用 MySQL 测试库](../README.md#mysql-集成测试)，运行 `sh ./mvnw -Pmysql-it clean verify`。合并与发布使用 `CI=true` 校验 MySQL 8.4。 |
 | 容器验证 | Docker、BuildKit 和支持 `!reset` 的 Compose，运行 `sh scripts/verify-containers.sh`。使用独立 Compose 项目、配置目录和临时 MySQL，不映射主机端口。结束后清理本次容器、卷和应用镜像。 |
 
+按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。完整验证时去掉筛选条件并从根目录构建全部模块。
+
 [Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先验证模块与专用 MySQL，再验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
 
 JaCoCo 的 HTML 入口分别在 `platform-admin/target/site/jacoco-aggregate/index.html` 和 `platform-h5/target/site/jacoco-aggregate/index.html`。CI 归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
