@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatApi } from "../api/chat";
-import { isRetryable } from "../constants/chat";
+import { isRetryable, OUTPUT } from "../constants/chat";
 import { HttpError } from "../api/http";
 import { checkFiles, optionsFor } from "../state/chatInputs";
 import type { ChatFile, ChatMessage, ModelChoice } from "../types/chat";
 
 export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
-  const [models, setModels] = useState<ModelChoice[]>([]);
+  const [catalog, setModels] = useState<ModelChoice[]>([]);
+  const [imageId, setImageId] = useState<string | null>(null);
+  const imageMode = imageId !== null;
+  const imageModels = catalog.filter(m => m.outputType === OUTPUT.image);
+  const models = imageMode ? imageModels : catalog.filter(m => m.outputType === OUTPUT.text);
   const [selected, setChoice] = useState<{ id: string; effort: string; runId?: string | null } | null>(null);
   const choice = selected?.runId === latest?.runId ? selected : null;
   const [files, setFiles] = useState<ChatFile[]>([]);
@@ -15,9 +19,9 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
   const [issue, setIssue] = useState<string | null>(null);
   const scope = useRef<AbortController | null>(null);
   const processing = useRef(false);
-  const id = choice?.id ?? latest?.modelId ?? "default";
+  const id = imageId ?? choice?.id ?? latest?.modelId ?? "default";
   const model = models.find(m => m.modelId === id);
-  const effort = choice?.effort ?? latest?.reasoningEffort ?? "";
+  const effort = imageMode ? "" : (choice?.effort ?? latest?.reasoningEffort ?? "");
   const effortUnavailable = Boolean(effort && model && !model.reasoningEfforts.includes(effort));
   const invalid = model ? checkFiles(model, files) : null;
 
@@ -35,6 +39,7 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
   async function upload(selection: File[]) {
     const signal = scope.current?.signal;
     if (!signal || !model || failed || processing.current || !selection.length) return;
+    if (imageMode) { setFailed("本轮仅支持文字描述，请退出生图后再添加附件"); return; }
     const error = checkFiles(model, [...files, ...selection.map(f =>
       ({ id: "", fileName: f.name, mimeType: f.type, byteSize: f.size }))]);
     if (error) { setFailed(error); return; }
@@ -59,23 +64,34 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
     }
   }
 
+  function toggleImage() {
+    if (!imageMode && (files.length || failed || processing.current)) {
+      setIssue("请先处理或移除附件，再生成图片");
+      return;
+    }
+    setIssue(null);
+    setFailed(null);
+    setImageId(imageMode ? null : imageModels[0]?.modelId ?? null);
+  }
+
   function select(next: string, level: string) {
+    if (imageMode) { setImageId(next); setIssue(null); return; }
     const supported = models.find(m => m.modelId === next)?.reasoningEfforts.includes(level);
     setIssue(level && !supported ? "所选模型不支持原档位，已恢复模型默认" : null);
     setChoice({ runId: latest?.runId, id: next, effort: supported ? level : "" });
   }
 
   function reference(file: ChatFile) {
-    if (!model || files.some(item => item.id === file.id)) return;
+    if (imageMode || !model || files.some(item => item.id === file.id)) return;
     if (files.length >= 4) { setIssue("每轮最多 4 个附件"); return; }
     setIssue(null);
     setFiles([...files, file]);
   }
 
   return {
-    models, model, files, uploading, select, upload, reference,
+    catalog, models, model, imageMode, imageModels, toggleImage, files, uploading, select, upload, reference,
     failed, dismissFailed: () => setFailed(null),
-    inherited: !choice && (effortUnavailable || isRetryable(latest?.status ?? null)),
+    inherited: !imageMode && !choice && (effortUnavailable || isRetryable(latest?.status ?? null)),
     effort,
     error: invalid ?? (models.length && !model ? "原模型已停用，请选择其他模型" : issue)
       ?? (effortUnavailable ? "原思考等级不可用，请重选模型或档位" : null),
@@ -83,7 +99,7 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
     sendOptions: model && !effortUnavailable ? optionsFor(model, effort, files) : undefined,
     retryOptions: model && choice ? optionsFor(model, effort) : undefined,
     remove: (id: string) => { setFiles(items => items.filter(item => item.id !== id)); setIssue(null); },
-    clear: () => { setFiles([]); setIssue(null); },
+    clear: () => { setFiles([]); setImageId(null); setIssue(null); },
   };
 }
 

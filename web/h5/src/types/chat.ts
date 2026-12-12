@@ -1,7 +1,8 @@
-import type { DELIVERY, EVENT, ROLE, RUN } from "../constants/chat.ts";
+import type { DELIVERY, EVENT, OUTPUT, ROLE, RUN } from "../constants/chat.ts";
 
 export type RunStatus = (typeof RUN)[keyof typeof RUN];
 export type DeliveryMode = (typeof DELIVERY)[keyof typeof DELIVERY];
+export type OutputType = (typeof OUTPUT)[keyof typeof OUTPUT];
 export type Role = (typeof ROLE)[keyof typeof ROLE];
 
 export interface Session {
@@ -27,6 +28,7 @@ export interface AcceptedRun extends ActiveRun {
   userMessageId: string;
 }
 export interface RunSnapshot extends ActiveRun, ModelInfo {
+  attachments?: ChatFile[];
   text: string;
   snapshotSeq: number;
   deliveryMode: DeliveryMode;
@@ -61,6 +63,7 @@ export interface Terminal {
 export type ChatEvent = Delta | Terminal;
 
 export interface ModelChoice {
+  outputType: OutputType;
   modelId: string;
   modelVersion: string;
   displayName: string;
@@ -76,14 +79,16 @@ export interface ChatFile {
   byteSize: number;
 }
 export interface SendOptions {
+  outputType?: OutputType;
   modelId: string;
   modelVersion: string;
   reasoningEffort?: string;
   allowProviderChange?: boolean;
   attachmentIds?: string[];
 }
-export type RetryOptions = SendOptions | { allowProviderChange: true };
+export type RetryOptions = SendOptions | { allowProviderChange?: boolean; outputType?: OutputType };
 export interface ModelInfo {
+  outputType?: OutputType;
   modelId?: string;
   modelName?: string;
   provider?: string;

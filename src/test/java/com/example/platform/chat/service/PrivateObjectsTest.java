@@ -3,6 +3,7 @@ package com.example.platform.chat.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -31,6 +32,7 @@ import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
     private static ChatCatalog config(String endpoint, String domain) {
@@ -88,6 +90,41 @@ class PrivateObjectsTest {
             assertThat(requests).containsExactly("DELETE /chat-files/chat/uploads/random.preview.png",
                     "DELETE /chat-files/chat/uploads/random");
             verify(mapper).removed("id");
+        } finally {
+            files.close();
+            objects.close();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void failedPreviewWriteLeavesOnlyAnUnpublishedStagingRecord() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new CopyOnWriteArrayList<String>();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                var path = exchange.getRequestURI().getPath();
+                requests.add(path);
+                exchange.sendResponseHeaders(path.endsWith(".preview.png") ? 503 : 200, -1);
+            }
+        });
+        server.start();
+        var catalog = config("http://127.0.0.1:" + server.getAddress().getPort(), "https://files.example.test");
+        var mapper = mock(ChatInputMapper.class);
+        var objects = new PrivateObjects(catalog);
+        var files = new ChatFiles(mapper, catalog, objects, null, null);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", bytes);
+            assertThatThrownBy(() -> files.stageGenerated("owner", bytes.toByteArray(), () -> {}))
+                    .isInstanceOf(ChatFailure.class).hasMessage("SERVICE_UNAVAILABLE");
+            var record = ArgumentCaptor.forClass(Stored.class);
+            verify(mapper).stage(record.capture());
+            verifyNoMoreInteractions(mapper);
+            assertThat(record.getValue().sessionId()).isNull();
+            String key = "/chat-files/chat/generated/" + record.getValue().id();
+            assertThat(requests).containsExactly(key, key + ".preview.png");
         } finally {
             files.close();
             objects.close();

@@ -115,6 +115,9 @@ class Model(BaseHTTPRequestHandler):
     keyset = b""
     pause = threading.Event()
     requests = []
+    pictures = []
+    image_gate = threading.Event()
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     lock = threading.Lock()
 
     def do_GET(self):
@@ -128,6 +131,28 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(self.keyset)
 
     def do_POST(self):
+        if self.path == "/v1/images/generations":
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with self.lock:
+                self.pictures.append((self.headers.get("Idempotency-Key"), payload))
+            if payload["prompt"] == "slow":
+                self.image_gate.wait(15)
+            result = {"data": [{"b64_json": self.png}]}
+            if payload["prompt"] == "refuse":
+                result = {"error": {"code": "content_policy_violation"}}
+            if payload["prompt"] == "invalid":
+                result = {"data": [{"b64_json": "bm90LXBuZw=="}]}
+            data = json.dumps(result).encode()
+            self.send_response(400 if "error" in result else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-request-id", "image-fixture")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+            return
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
@@ -414,6 +439,74 @@ def exercise_inputs(a, b, key, owner, stranger):
     print("Chat inputs: TLS RustFS preview, original, download, anonymous denial, typed upload, cross-node access, replay, model/effort, privacy, history.")
 
 
+def exercise_generation(a, b, key, owner, other):
+    from chat_inputs_fixture import verify_links
+    admin = jwt(key, "models", ADMIN_ISSUER, ADMIN_AUD, "chat.model.write")
+    path = "/api/chat/admin/models/studio"
+    settings = {"displayName": "画室", "outputType": "image", "supportsMultimodal": False,
+                "textFiles": False, "reasoningEfforts": [], "enabled": True}
+    api(a, path, admin, 400, {**settings, "outputType": "text"}, "PUT")
+    api(a, path, admin, 200, settings, "PUT")
+    assert all(m["modelId"] != "studio" for m in api(b, PREFIX + "/models", owner, 200))
+    models = api(b, PREFIX + "/models?includeImage=true", owner, 200)
+    image = next(m for m in models if m["modelId"] == "studio")
+    assert image["outputType"] == "image" and not image["supportsMultimodal"]
+    start = PREFIX + "/sessions/start"
+    data = {"text": "studio-test", "outputType": "image", "modelId": "studio",
+            "modelVersion": image["modelVersion"], "clientRequestId": "paint-one"}
+    before = len(Model.pictures)
+    for change in ({"outputType": "text"}, {"modelId": "default"}, {"text": " "},
+                   {"reasoningEffort": "high"}, {"attachmentIds": [str(uuid.uuid4())]}):
+        api(a, start, owner, 400, {**data, **change})
+    session = api(a, start, owner, 202, data)["id"]
+    assert api(b, start, owner, 200, data)["id"] == session
+    api(b, start, owner, 409, {**data, "outputType": "text"})
+    base = PREFIX + "/sessions/" + session
+    history = base + "/messages"
+    def last():
+        return until(lambda: api(b, history, owner, 200), lambda h: not h["activeRun"])["messages"][-1]
+    row = last()
+    assert row["status"] == "COMPLETED" and row["outputType"] == "image" and not row["body"], row
+    run = PREFIX + "/runs/" + row["runId"]
+    assert Model.pictures[before:] == [(row["runId"], {"model": "test-image", "prompt": "studio-test", "n": 1})]
+    result = api(b, run, owner, 200)
+    assert result["snapshotSeq"] == 0 and result["text"] == "" and result["attachments"] == row["attachments"]
+    with request(b, run + "/events", owner, accept="text/event-stream", cursor=0) as stream:
+        assert frame(stream)["event"] == "terminal"
+    access = PREFIX + "/attachments/" + result["attachments"][0]["id"] + "/access?purpose="
+    api(b, access + "preview", other, 404)
+    urls = [api(a, access + purpose, owner, 200)["url"] for purpose in ("preview", "original", "download")]
+    verify_links(*urls, base64.b64decode(Model.png), generated=True)
+    api(b, base + "/runs", owner, 202, {"text": "普通问题", "clientRequestId": "chat-after-image"})
+    assert last()["status"] == "COMPLETED"
+    assert "studio-test" not in str(Model.requests[-1]) and "base64" not in str(Model.requests[-1])
+    for prompt, code in (("refuse", "MODEL_REFUSED"), ("invalid", "MODEL_ERROR")):
+        job = api(a, base + "/runs", owner, 202, {**data, "text": prompt, "clientRequestId": prompt})
+        assert last()["status"] == "FAILED"
+        failed = api(b, PREFIX + "/runs/" + job["runId"], owner, 200)
+        assert failed["errorCode"] == code and not failed["attachments"]
+    retry = PREFIX + "/runs/" + job["runId"] + "/regenerate"
+    api(b, retry, owner, 400, {"clientRequestId": "wrong-type"})
+    api(b, retry, owner, 202, {"clientRequestId": "retry-image", "outputType": "image"})
+    assert last()["status"] == "FAILED"
+    assert Model.pictures[-1][1]["prompt"] == "invalid"
+    slow = api(a, base + "/runs", owner, 202, {**data, "text": "slow", "clientRequestId": "wait"})
+    until(lambda: Model.pictures[-1][0], lambda value: value == slow["runId"])
+    try:
+        api(a, start, other, 429, {**data, "clientRequestId": "limited"})
+        cancel = PREFIX + "/runs/" + slow["runId"] + "/cancel"
+        assert api(b, cancel, owner, 200, method="POST")["status"] == "CANCELLED"
+    finally:
+        Model.image_gate.set()
+    assert last()["status"] == "CANCELLED" and not last()["attachments"]
+    assert len(Model.pictures) == before + 5
+    api(b, path, admin, 200, {**settings, "enabled": False}, "PUT")
+    api(b, start, owner, 400, {**data, "clientRequestId": "disabled-image"})
+    assert api(a, start, owner, 200, data)["id"] == session
+    api(b, path, admin, 200, settings, "PUT")
+    print("Image: typed admission, idempotency, signed RustFS output, HTTP/SSE recovery, refusal, retry and cancel.")
+
+
 def exercise_native_auth(a, b, key, stream_log):
     base = "/api/user/h5"
     admin = "/api/user/admin/users"
@@ -462,6 +555,7 @@ def exercise_native_auth(a, b, key, stream_log):
     exercise_first_message(a, b, restored["accessToken"], stranger["accessToken"])
     if INPUTS:
         exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"])
+        exercise_generation(a, b, key, stranger["accessToken"], restored["accessToken"])
     _, cleared = access(b, "/logout", raw)
     assert cleared and "Max-Age=0" in cleared
     access(a, "/session", raw, status=401)
@@ -471,6 +565,7 @@ def exercise_native_auth(a, b, key, stream_log):
         api(a, admin, privileged, 201, browser_user)
         Model.pause.clear()
         start = len(Model.requests)
+        image_count = len(Model.pictures)
         env = os.environ | {"CHAT_H5_SMOKE_USERNAME": browser_user["username"],
                             "CHAT_H5_SMOKE_PASSWORD": browser_user["password"]}
         script = Path(__file__).with_name("h5_browser_smoke.mjs")
@@ -488,6 +583,9 @@ def exercise_native_auth(a, b, key, stream_log):
                 if browser.poll() is None:
                     browser.kill()
         assert len(Model.requests) == start + 1, "Reload or IME submitted an extra model request"
+        if INPUTS:
+            assert len(Model.pictures) == image_count + 1, "Exactly one explicit image request expected"
+            assert Model.pictures[-1][1] == {"model": "test-image", "prompt": "画一座小屋", "n": 1}
 
 
 

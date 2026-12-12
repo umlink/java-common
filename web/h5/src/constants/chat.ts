@@ -1,5 +1,6 @@
 export const CHAT_BASE = "/api/chat/h5";
 export const AUTH_BASE = "/api/user/h5";
+export const OUTPUT = { text: "text", image: "image" } as const;
 export const RUN = {
   pending: "PENDING",
   running: "RUNNING",
@@ -12,6 +13,7 @@ export const DELIVERY = { stream: "STREAM", snapshot: "SNAPSHOT_ONLY" } as const
 export const EVENT = { delta: "delta", terminal: "terminal" } as const;
 export const ROLE = { user: "user", assistant: "assistant" } as const;
 export const CHAT_ERROR = {
+  refused: "MODEL_REFUSED",
   busy: "SESSION_BUSY",
   conflict: "KEY_CONFLICT",
   retryNotAllowed: "RETRY_NOT_ALLOWED",

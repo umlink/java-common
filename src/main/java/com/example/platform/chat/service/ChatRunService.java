@@ -5,6 +5,7 @@ import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.SessionItem;
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +34,7 @@ public class ChatRunService {
     private static final Pattern GRAPHEME = Pattern.compile("\\X");
     private static final int TITLE_LENGTH = 12;
     private static final String TITLE_ELLIPSIS = "...";
+    private final Semaphore imageSlot = new Semaphore(1);
     private final ChatRunTransactions tx;
     private final ChatContextService context;
     private final ChatGenerationService generation;
@@ -97,11 +100,42 @@ public class ChatRunService {
         if (prior != null) {
             return prior;
         }
+        boolean image = options.outputType() == ChatOutputType.IMAGE;
+        if (image && !imageSlot.tryAcquire()) {
+            prior = tx.existing(owner, sessionId, key, hash, starting);
+            if (prior != null) return prior;
+            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+        }
+        boolean dispatched = false;
+        try {
+            Accepted result = accept(owner, sessionId, key, text, retry, firstTitle, options, hash);
+            if (result.replayed()) return result;
+            try {
+                generation.enqueue(result.runId(), owner, expires, image ? imageSlot::release : () -> {});
+                dispatched = true;
+                return result;
+            } catch (RejectedExecutionException ex) {
+                try {
+                    generation.notifyTerminal(tx.reject(result.runId()));
+                } finally {
+                    redis.releaseRun(owner, result.runId(), false);
+                }
+                return new Accepted(result.runId(), tx.view(result.runId(), owner).status(),
+                        result.userMessageId(), result.assistantMessageId(), false);
+            }
+        } finally {
+            if (image && !dispatched) imageSlot.release();
+        }
+    }
+
+    private Accepted accept(String owner, String sessionId, String key, String text, String retry,
+                            String firstTitle, Options options, String hash) {
+        boolean starting = firstTitle != null;
         String candidate = ChatIdentity.id();
         try {
             redis.reserveRun(owner, candidate);
         } catch (ChatFailure ex) {
-            prior = tx.existing(owner, sessionId, key, hash, starting);
+            Accepted prior = tx.existing(owner, sessionId, key, hash, starting);
             if (prior != null) {
                 return prior;
             }
@@ -115,7 +149,7 @@ public class ChatRunService {
             throw ex;
         } catch (DuplicateKeyException conflict) {
             redis.releaseRun(owner, candidate, true);
-            prior = tx.existing(owner, sessionId, key, hash, starting);
+            Accepted prior = tx.existing(owner, sessionId, key, hash, starting);
             if (prior != null) return prior;
             LOG.warn("chat_accept_unrelated_duplicate runId={}", candidate);
             throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
@@ -127,22 +161,7 @@ public class ChatRunService {
             LOG.warn("chat_accept_unconfirmed runId={} error={}", candidate, failure.getClass().getSimpleName());
             return reconcile(owner, sessionId, key, hash, candidate, starting);
         }
-        if (result.replayed()) {
-            redis.releaseRun(owner, candidate, true);
-            return result;
-        }
-        try {
-            generation.enqueue(result.runId(), owner, expires);
-        } catch (RejectedExecutionException ex) {
-            try {
-                var terminal = tx.reject(result.runId());
-                generation.notifyTerminal(terminal);
-            } finally {
-                redis.releaseRun(owner, candidate, false);
-            }
-            return new Accepted(result.runId(), tx.view(result.runId(), owner).status(),
-                    result.userMessageId(), result.assistantMessageId(), false);
-        }
+        if (result.replayed()) redis.releaseRun(owner, candidate, true);
         return result;
     }
 

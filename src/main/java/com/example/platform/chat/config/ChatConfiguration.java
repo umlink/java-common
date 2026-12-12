@@ -3,6 +3,7 @@ package com.example.platform.chat.config;
 import com.baomidou.mybatisplus.autoconfigure.ConfigurationCustomizer;
 import com.baomidou.mybatisplus.autoconfigure.MybatisPlusPropertiesCustomizer;
 import com.example.platform.chat.domain.ChatDeliveryMode;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.mapper.ChatCodeTypeHandler;
 import com.example.platform.chat.mapper.ChatMapper;
@@ -23,6 +24,7 @@ public class ChatConfiguration {
     ConfigurationCustomizer chatStatusCodes() {
         return configuration -> {
             var types = configuration.getTypeHandlerRegistry();
+            types.register(ChatOutputType.class, new ChatCodeTypeHandler<>(ChatOutputType::code, ChatOutputType::fromCode));
             types.register(ChatRunStatus.class, new ChatCodeTypeHandler<>(ChatRunStatus::code, ChatRunStatus::fromCode));
             types.register(ChatDeliveryMode.class,
                     new ChatCodeTypeHandler<>(ChatDeliveryMode::code, ChatDeliveryMode::fromCode));

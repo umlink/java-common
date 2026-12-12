@@ -4,8 +4,9 @@ import type { ChatApi } from "@/api/chat";
 import { effortName } from "@/state/chatInputs";
 import { Attachment } from "./Attachment";
 import type { FormEvent, KeyboardEvent } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { Select } from "@base-ui/react/select";
-import { ArrowUp, Check, ChevronDown, Plus, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ImagePlus, Paperclip, Plus, Square, X } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 
 interface Props {
@@ -48,6 +49,36 @@ function Picker({ label, options, current, onSelect, locked, inherited }: {
         </Select.Positioner>
       </Select.Portal>
     </Select.Root>
+  );
+}
+
+function ComposerActions({ inputs, locked, upload }: {
+  inputs: ChatInputs; locked: boolean; upload?: () => void;
+}) {
+  if (inputs.imageMode) {
+    return <InputGroupButton size="sm" variant="outline" disabled={locked} onClick={inputs.toggleImage}
+      aria-label="退出生图">生图<X /></InputGroupButton>;
+  }
+  if (!inputs.imageModels.length) {
+    return upload && <InputGroupButton variant="outline" size="icon-sm" aria-label="添加附件"
+      disabled={locked || !!inputs.failed} onClick={upload}><Plus /></InputGroupButton>;
+  }
+  const item = "flex min-h-11 items-center gap-2 rounded-md px-3 outline-none data-highlighted:bg-accent data-disabled:opacity-50";
+  return (
+    <Menu.Root>
+      <Menu.Trigger disabled={locked} aria-label="更多操作"
+        render={<InputGroupButton variant="outline" size="icon-sm" />}><Plus /></Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="top" align="start" sideOffset={6} className="z-20">
+          <Menu.Popup className="rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+            {upload && <Menu.Item className={item} disabled={!!inputs.failed} onClick={upload}>
+              <Paperclip className="size-4" />添加附件</Menu.Item>}
+            <Menu.Item className={item} onClick={inputs.toggleImage}>
+              <ImagePlus className="size-4" />生成图片</Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -102,15 +133,14 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
             e.preventDefault();
             if (!locked) void inputs.upload(Array.from(e.clipboardData.files));
           }}
-          onKeyDown={handleKey} aria-label="消息" placeholder="输入消息" enterKeyHint="enter" rows={1}
+          onKeyDown={handleKey} aria-label="消息" placeholder={inputs.imageMode ? "描述要生成的图片（1 张）" : "输入消息"} enterKeyHint="enter" rows={1}
           className="min-h-12 max-h-28 overflow-y-auto overscroll-contain px-4 pt-3 pb-2"
           readOnly={retrySend || sending} disabled={disabled && !retrySend} />
         <InputGroupAddon align="block-end">
           <div className="mr-auto flex min-w-0 items-center gap-1">
-            {accept && <InputGroupButton variant="outline" size="icon-sm" aria-label="添加附件"
-              disabled={locked || !!inputs.failed} onClick={() => picker.current?.click()}><Plus /></InputGroupButton>}
-            {inputs.models.length > 0 && <Picker label="模型" inherited={inputs.inherited} current={model?.modelId ?? ""} locked={locked}
-              options={inputs.models.map(m => ({ value: m.modelId, label: m.displayName }))}
+            <ComposerActions inputs={inputs} locked={locked} upload={accept ? () => picker.current?.click() : undefined} />
+            {inputs.models.length > 0 && <Picker label={inputs.imageMode ? "生图模型" : "模型"} inherited={inputs.inherited} current={model?.modelId ?? ""} locked={locked}
+              options={inputs.models.map(m => ({ value: m.modelId, label: inputs.imageMode ? m.displayName + " · " + m.provider : m.displayName }))}
               onSelect={id => inputs.select(id, inputs.effort)} />}
             {model && model.reasoningEfforts.length > 0 && <Picker label="思考等级" inherited={inputs.inherited} current={inputs.effort} locked={locked}
               options={["", ...model.reasoningEfforts].map(value => ({ value, label: effortName(value) }))}

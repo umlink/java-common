@@ -2,6 +2,7 @@ package com.example.platform.admin.controller;
 
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatInputs.Model;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.service.ChatModels;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiPaths;
@@ -27,18 +28,27 @@ public class ChatModelController {
 
     public ChatModelController(ChatModels models) { this.models = models; }
 
+    public record Registered(String id, String displayName, boolean images, boolean textFiles,
+                             String efforts, boolean enabled, String outputType) {
+        Registered(Model model) {
+            this(model.id(), model.displayName(), model.images(), model.textFiles(), model.efforts(),
+                    model.enabled(), model.outputType().code());
+        }
+    }
+
     @GetMapping
-    public ApiResponse<List<Model>> list(HttpServletResponse response) {
-        return ApiResponse.success(models.registrations(), response.getHeader(ApiResponse.TRACE_HEADER));
+    public ApiResponse<List<Registered>> list(HttpServletResponse response) {
+        return ApiResponse.success(models.registrations().stream().map(Registered::new).toList(),
+                response.getHeader(ApiResponse.TRACE_HEADER));
     }
 
     public record Registration(String displayName, boolean supportsMultimodal, boolean textFiles,
-                               List<String> reasoningEfforts, boolean enabled) {}
+                               List<String> reasoningEfforts, boolean enabled, String outputType) {}
 
     @PutMapping("/{id}")
     public ApiResponse<Void> save(@PathVariable String id, @RequestBody Registration body, HttpServletResponse response) {
         models.register(id, body.displayName(), body.supportsMultimodal(), body.textFiles(),
-                body.reasoningEfforts(), body.enabled());
+                body.reasoningEfforts(), body.enabled(), ChatOutputType.requested(body.outputType()));
         return ApiResponse.success(null, response.getHeader(ApiResponse.TRACE_HEADER));
     }
 

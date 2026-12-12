@@ -27,6 +27,48 @@ async function roundAction(button) {
   assert.ok(width >= 44 && (/infinity/i.test(radius) || parseFloat(radius) >= width / 2), radius);
 }
 
+async function checkGeneratedImage(page, primary, secondary) {
+  await page.unrouteAll({ behavior: "wait" });
+  await page.goto(primary + "/chat/");
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  const actions = page.getByRole("button", { name: "更多操作" });
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await actions.click();
+  await page.getByRole("menuitem", { name: "生成图片" }).click();
+  assert.ok(await send.isDisabled());
+  assert.equal(await page.getByRole("combobox", { name: "思考等级" }).count(), 0);
+  await input.fill("画一座小屋");
+  await input.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["draft"], "draft.txt", { type: "text/plain" }));
+    el.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  await page.getByText(/本轮仅支持文字描述/).waitFor();
+  assert.ok(await send.isDisabled());
+  await page.getByRole("button", { name: "退出生图" }).click();
+  assert.equal(await input.inputValue(), "画一座小屋");
+  await actions.click();
+  await page.getByRole("menuitem", { name: "生成图片" }).click();
+  const submitted = page.waitForRequest("**/sessions/start");
+  await send.click();
+  const data = (await submitted).postDataJSON();
+  assert.equal(data.outputType, "image");
+  assert.equal(data.modelId, "studio");
+  assert.ok(!data.reasoningEffort && !data.attachmentIds);
+  for (const origin of [primary, secondary]) {
+    if (origin === secondary) await page.goto(secondary + "/chat/");
+    await page.getByRole("button", { name: "查看生成图片" }).waitFor();
+    await page.waitForFunction(() => document.querySelector('img[alt="生成的图片"]')?.naturalWidth > 0);
+    assert.equal(await page.getByRole("combobox", { name: "模型" }).innerText(), "controlled-fake");
+    assert.equal(await page.getByRole("button", { name: "再次引用" }).count(), 0);
+  }
+  const download = page.waitForResponse(res => res.url().endsWith("/access?purpose=download"));
+  await page.getByRole("button", { name: "下载原图" }).click();
+  assert.equal((await download).status(), 200);
+  console.log("Browser: explicit image mode, private thumbnail, chat restoration, cross-JAR history and download.");
+}
+
 async function checkRetryAcrossDevices(page) {
   const turns = [{ runId: "remote-run", status: "INTERRUPTED", body: "另一设备中断" }];
   await page.route("**/sessions/*/messages?*", async route => {
@@ -112,7 +154,8 @@ async function checkUnconfirmedSendAfterRestore(page) {
 }
 
 try {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  // Only the disposable loopback RustFS fixture uses a self-signed certificate.
+  const context = await browser.newContext({ ignoreHTTPSErrors: process.env.CHAT_TEST_INPUTS === "1", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const page = await context.newPage();
   page.setDefaultTimeout(16_000);
   const operations = [];
@@ -277,6 +320,7 @@ try {
   await checkHistoryWindow(page);
   await checkSessionOrdering(page);
   await checkChatInputs(page);
+  if (process.env.CHAT_TEST_INPUTS === "1") await checkGeneratedImage(page, primary, secondary);
   await menu.click();
   await drawer.waitFor();
   await drawer.getByRole("button", { name: "退出登录", exact: true }).click();

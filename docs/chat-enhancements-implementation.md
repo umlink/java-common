@@ -2,7 +2,7 @@
 
 2026-12-12 · 基线 [V1.3](chat-v1.3.md) · [需求与取舍](chat-enhancements.md)
 
-本期在原 Spring Boot 应用和 H5 中支持按轮选模型、真实思考档位、图片与文本附件输入，回复只含文字。保留单活、租约、排队、终态、SSE 与主库快照。生图留在评估附录。先开放静态 JPEG、PNG、UTF-8 TXT 和 Markdown。WebP、PDF 和办公文档均不在本期接口中承诺。
+本期在原 Spring Boot 应用和 H5 中支持按轮选模型、真实思考档位、图片与文本附件输入，默认回复文字。保留单活、租约、排队、终态、SSE 与主库快照。可选的[单张文生图](chat-image-generation-plan.md)使用独立模型和 V5 迁移。先开放静态 JPEG、PNG、UTF-8 TXT 和 Markdown。WebP、PDF 和办公文档均不在本期接口中承诺。
 
 ## 1. 分工与存储
 
@@ -15,7 +15,7 @@
 | chat_run | 保存模型 ID、显示名、接收方、版本指纹和思考档位 | 历史来自受理快照。旧记录兼容原模型，重试复用原用户消息 |
 | H5 | 扩展现有 API、useChatRun、输入框和消息卡片 | 同一操作只创建一个请求键。会话切换清理本地读取，不取消任务 |
 
-用新的 Flyway V4 迁移，保留旧脚本。模型和附件使用同一业务库，不增加队列、网关、通用文件管理或单独的管理端工程。
+输入能力使用 Flyway V4 迁移，保留旧脚本。模型和附件使用同一业务库，不增加队列、网关、通用文件管理或单独的管理端工程。
 
 ## 2. HTTP 契约
 
@@ -23,8 +23,8 @@
 
 | 接口 | 输入与输出 |
 | --- | --- |
-| GET /models | 返回模型 ID、显示名、接收方、版本、图片和文本文件支持、思考选项。存储未配置时不开放附件 |
-| PUT /api/chat/admin/models/{id} | 独立管理端 JWT 与 chat.model.write 权限。提交显示名、图片开关、文本文件开关、允许档位、启停。GET 同集合列出模型配置 |
+| GET /models | 返回模型 ID、显示名、接收方、版本、图片和文本文件支持、思考选项。缺省仅返回文字通道。带 includeImage=true 时同时返回可用的图片输出通道。存储未配置时不开放附件和生图 |
+| PUT /api/chat/admin/models/{id} | 独立管理端 JWT 与 chat.model.write 权限。提交显示名、输出类型（默认 text）、图片输入开关、文本文件开关、允许档位、启停。GET 同集合列出模型配置 |
 | POST /attachments | multipart 单个 file，成功 201，返回附件 ID、名称、媒体类型和大小。上传不建会话 |
 | GET /attachments/{id}/access | purpose 仅允许 preview、original、download。只返回短期 GET 地址和过期时间。非图片仅可下载，越权与不存在均 404 |
 | POST /sessions/start 和 /sessions/{id}/runs | 保持原响应，扩展如下。首发空正文时使用通用标题 |

@@ -14,9 +14,10 @@ public interface ChatInputMapper {
                           @Param("legacy") String legacy);
     Selection selection(String run);
     void selectModel(@Param("run") String run, @Param("m") Selection selection);
-    void setFiles(@Param("message") String message, @Param("ids") String ids);
+    int setFiles(@Param("message") String message, @Param("ids") String ids);
     void stage(Stored file);
     int publish(String id);
+    int publishGenerated(@Param("id") String id, @Param("owner") String owner, @Param("session") String session);
     Stored available(@Param("id") String id, @Param("owner") String owner);
     List<Stored> historyFiles(@Param("session") String session, @Param("ids") List<String> ids);
     int bind(@Param("id") String id, @Param("owner") String owner, @Param("session") String session);

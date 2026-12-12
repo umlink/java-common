@@ -150,7 +150,7 @@ export async function checkChatInputs(page) {
     snapshotSeq: i % 2 ? null : 1, modelId: "vision", provider: "provider-a",
   });
   let rows = [row(1), row(2)];
-  await page.route("**/h5/models", route => ok(route, [{
+  await page.route("**/h5/models?includeImage=true", route => ok(route, [{
     modelId: "vision", displayName: "长模型名称-Vision-Example-2026", modelVersion: "v2",
     provider: "provider-a", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["low"],
   }]));

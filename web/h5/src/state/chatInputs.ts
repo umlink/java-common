@@ -1,4 +1,5 @@
-import type { ChatFile, ModelChoice, SendOptions } from "../types/chat.ts";
+import { OUTPUT } from "../constants/chat.ts";
+import type { ChatFile, ModelChoice, ModelInfo, SendOptions } from "../types/chat.ts";
 
 const MiB = 1024 * 1024;
 export function checkFiles(model: ModelChoice, files: ChatFile[]) {
@@ -16,6 +17,9 @@ export function checkFiles(model: ModelChoice, files: ChatFile[]) {
 }
 
 export function optionsFor(model: ModelChoice, effort: string, files?: ChatFile[]): SendOptions {
+  if (model.outputType === OUTPUT.image) {
+    return { modelId: model.modelId, modelVersion: model.modelVersion, outputType: OUTPUT.image };
+  }
   return {
     modelId: model.modelId, modelVersion: model.modelVersion,
     reasoningEffort: model.reasoningEfforts.includes(effort) ? effort : undefined,
@@ -28,4 +32,9 @@ export function effortName(value?: string) {
     none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高",
   };
   return value ? labels[value] ?? value : "模型默认";
+}
+
+export function modelLabel(info: ModelInfo) {
+  if (!info.modelName) return undefined;
+  return info.modelName + " · " + (info.outputType === OUTPUT.image ? "生图" : effortName(info.reasoningEffort));
 }

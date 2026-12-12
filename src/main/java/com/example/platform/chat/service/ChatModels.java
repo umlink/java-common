@@ -9,6 +9,7 @@ import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Model;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs.Selection;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,39 +28,50 @@ public class ChatModels {
         this.mapper = mapper;
         this.catalog = catalog;
         fallback = new Target(settings.modelUrl(), settings.apiKey(), settings.model(), catalog.defaultProvider(),
-                List.of(), false, false, false, 0);
+                List.of(), false, false, false, 0, ChatOutputType.TEXT);
     }
 
     public record Choice(String modelId, String displayName, String provider, String modelVersion,
-                         boolean supportsMultimodal, boolean textFiles, List<String> reasoningEfforts) {}
+                         boolean supportsMultimodal, boolean textFiles, List<String> reasoningEfforts,
+                         String outputType) {}
 
-    public List<Choice> list() {
+    public List<Choice> list(boolean includeImage) {
         List<Choice> result = new ArrayList<>();
         result.add(choice(legacy(), fallback));
         for (Model model : mapper.models()) {
             Target target = catalog.targets().get(model.id());
-            if (model.enabled() && target != null) result.add(choice(model, target));
+            if (available(model, target) && (includeImage || model.outputType() == ChatOutputType.TEXT)) {
+                result.add(choice(model, target));
+            }
         }
         return result;
     }
 
+    private boolean available(Model model, Target target) {
+        return model != null && model.enabled() && target != null && model.outputType() == target.outputType()
+                && (model.outputType() == ChatOutputType.TEXT || catalog.storage() != null);
+    }
+
     public List<Model> registrations() { return mapper.models(); }
 
-    public void register(String id, String name, boolean images, boolean textFiles, List<String> efforts, boolean enabled) {
+    public void register(String id, String name, boolean images, boolean textFiles, List<String> efforts, boolean enabled,
+                         ChatOutputType outputType) {
         Target target = catalog.targets().get(id);
-        if (!id.matches("[a-z0-9_-]{1,64}") || target == null || name == null || name.isBlank()
+        Model old = mapper.model(id);
+        if (!id.matches("[a-z0-9_-]{1,64}") || target == null || target.outputType() != outputType
+                || old != null && old.outputType() != outputType || name == null || name.isBlank()
                 || name.length() > 80 || name.codePoints().anyMatch(Character::isISOControl)
                 || images && !target.images() || textFiles && !target.textFiles()
                 || efforts == null || efforts.stream().anyMatch(e -> e == null || !target.efforts().contains(e))) {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
         mapper.saveModel(new Model(id, name.strip(), images, textFiles,
-                String.join(",", efforts.stream().distinct().toList()), enabled));
+                String.join(",", efforts.stream().distinct().toList()), enabled, outputType));
     }
 
     private Model legacy() {
         return new Model("default", fallback.model().substring(0, Math.min(80, fallback.model().length())),
-                false, false, "", true);
+                false, false, "", true, ChatOutputType.TEXT);
     }
 
     private Choice choice(Model model, Target target) {
@@ -70,7 +82,10 @@ public class ChatModels {
         String version = ChatIdentity.digest(model.id(), target.url(), target.model(), target.provider(),
                 String.join(",", efforts), Boolean.toString(images), Boolean.toString(files),
                 Boolean.toString(target.completionTokens()), Integer.toString(target.imageBudget()));
-        return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts);
+        if (model.outputType() == ChatOutputType.IMAGE) {
+            version = ChatIdentity.digest("image-v1", version, "n=1");
+        }
+        return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts, model.outputType().code());
     }
 
     public record Resolved(Selection selection, Target target, Choice choice) {}
@@ -79,14 +94,14 @@ public class ChatModels {
         boolean legacy = id == null || "default".equals(id);
         Target target = legacy ? fallback : catalog.targets().get(id);
         Model row = legacy ? legacy() : mapper.model(id);
-        if (target == null || row == null || !row.enabled()) throw new ChatFailure(ChatError.MODEL_CHANGED);
+        if (!available(row, target)) throw new ChatFailure(ChatError.MODEL_CHANGED);
         Choice choice = choice(row, target);
         if ((!legacy || version != null) && !choice.modelVersion().equals(version)
                 || effort != null && !choice.reasoningEfforts().contains(effort)) {
             throw new ChatFailure(ChatError.MODEL_CHANGED);
         }
         return new Resolved(new Selection(choice.modelId(), row.displayName(), target.provider(),
-                choice.modelVersion(), effort), target, choice);
+                choice.modelVersion(), effort, row.outputType()), target, choice);
     }
 
     public Resolved forRun(String run) {
@@ -99,6 +114,10 @@ public class ChatModels {
         Resolved result = options.modelId() == null && old != null
                 ? resolve(old.modelId(), old.modelVersion(), old.effort())
                 : resolve(options.modelId(), options.modelVersion(), options.reasoningEffort());
+        if (result.selection().outputType() != options.outputType()
+                || retry != null && (old == null ? ChatOutputType.TEXT : old.outputType()) != options.outputType()) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
         String recipient = result.target().provider();
         boolean changed = retry != null && !Objects.equals(recipient,
                 old == null ? fallback.provider() : old.provider());

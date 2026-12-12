@@ -5,6 +5,7 @@ import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Lease;
@@ -38,6 +39,8 @@ public class ChatGenerationService {
     private final ChatRedis redis;
     private final ChatModels models;
     private final ChatModel model;
+    private final OpenAiImageModel images;
+    private final ChatFiles files;
     private final ChatSettings settings;
     private final ThreadPoolExecutor generators;
     private final ThreadPoolExecutor renewals;
@@ -47,7 +50,10 @@ public class ChatGenerationService {
     private final ConcurrentHashMap<String, Live> active = new ConcurrentHashMap<>();
 
     public ChatGenerationService(ChatRunTransactions tx, ChatContextService context, ChatRedis redis,
-                                 ChatModel model, ChatSettings settings, ChatModels models) {
+                                 ChatModel model, ChatSettings settings, ChatModels models,
+                                 OpenAiImageModel images, ChatFiles files) {
+        this.images = images;
+        this.files = files;
         this.models = models;
         this.tx = tx;
         this.context = context;
@@ -73,8 +79,11 @@ public class ChatGenerationService {
         generators.shutdownNow();
     }
 
-    public void enqueue(String runId, String owner, Instant tokenExpiry) {
-        generators.execute(() -> generate(runId, owner, tokenExpiry));
+    public void enqueue(String runId, String owner, Instant tokenExpiry, Runnable release) {
+        generators.execute(() -> {
+            try { generate(runId, owner, tokenExpiry); }
+            finally { release.run(); }
+        });
     }
 
     public void stopLocal(String id) {
@@ -110,7 +119,10 @@ public class ChatGenerationService {
                 return;
             }
             var selected = models.forRun(id);
-            var input = context.build(run, owner, selected, live::check);
+            boolean image = run.outputType() == ChatOutputType.IMAGE;
+            if (run.outputType() != selected.selection().outputType()) throw new ChatFailure(ChatError.MODEL_CHANGED);
+            var input = image ? null : context.build(run, owner, selected, live::check);
+            String prompt = image ? tx.prompt(run.userMessageId()) : null;
             // Only dynamic registrations may have changed during object I/O.
             var selection = selected.selection();
             if (!"default".equals(selection.modelId())) {
@@ -118,6 +130,11 @@ public class ChatGenerationService {
             }
             if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
                 finish(id, ChatRunStatus.INTERRUPTED, ChatError.GENERATION_PAUSED, null, null, null);
+                return;
+            }
+            if (image) {
+                long deadline = began + Duration.between(lease.now(), lease.deadlineAt()).toNanos();
+                generateImage(id, owner, selected, prompt, deadline, live);
                 return;
             }
             var output = new Output(id, live);
@@ -145,6 +162,29 @@ public class ChatGenerationService {
             active.remove(id);
             redis.releaseRun(owner, id, false);
         }
+    }
+
+    private void generateImage(String id, String owner, ChatModels.Resolved selected, String prompt,
+                               long deadline, Live live) throws InterruptedException {
+        var result = images.generate(id, selected.target(), prompt, deadline, live::check);
+        live.check();
+        if (result.error() != null) {
+            boolean failed = result.error() == ChatError.MODEL_ERROR || result.error() == ChatError.MODEL_REFUSED;
+            finish(id, failed ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
+                    result.error(), null, null, result.requestId());
+            return;
+        }
+        String imageId;
+        try {
+            imageId = files.stageGenerated(owner, result.bytes(), live::check);
+        } catch (ChatFailure failure) {
+            boolean invalid = failure.error() == ChatError.UNSUPPORTED_FILE;
+            finish(id, invalid ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
+                    invalid ? ChatError.MODEL_ERROR : failure.error(), null, null, result.requestId());
+            return;
+        }
+        live.check();
+        finish(id, ChatRunStatus.COMPLETED, null, null, null, result.requestId(), imageId);
     }
 
     private boolean eligible(String id, Instant expiry) {
@@ -194,14 +234,19 @@ public class ChatGenerationService {
 
     private void finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
                         Integer usage, String providerId) {
+        finish(id, status, error, snapshot, usage, providerId, null);
+    }
+
+    private void finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
+                        Integer usage, String providerId, String imageId) {
         try {
-            notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId));
+            notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId));
         } catch (DataAccessException | TransactionException ex) {
             // Resolve ambiguous commits from a fresh primary read; never switch a committed terminal to FAILED.
             try {
                 var view = tx.view(id, null);
                 if (!view.status().terminal()) {
-                    notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId));
+                    notifyTerminal(tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId));
                 }
             } catch (DataAccessException | TransactionException retry) {
                 LOG.warn("chat_terminal_unconfirmed runId={}", id);

@@ -6,6 +6,7 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.ActiveRun;
 import com.example.platform.chat.domain.ChatState.History;
@@ -91,8 +92,9 @@ public class ChatController {
     }
 
     @GetMapping(value = "/models", produces = JSON)
-    public ResponseEntity<ApiResponse<List<ChatModels.Choice>>> models(HttpServletResponse response) {
-        return result(HttpStatus.OK, models.list(), response);
+    public ResponseEntity<ApiResponse<List<ChatModels.Choice>>> models(
+            @RequestParam(defaultValue = "false") boolean includeImage, HttpServletResponse response) {
+        return result(HttpStatus.OK, models.list(includeImage), response);
     }
 
     @PostMapping(value = "/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = JSON)
@@ -151,9 +153,12 @@ public class ChatController {
     @PostMapping(value = "/runs/{id}/regenerate", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<RunAccepted>> regenerate(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Regenerate request, HttpServletResponse response) {
+        if (request.attachmentIds() != null && !request.attachmentIds().isEmpty()) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
         return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(),
                 new Options(request.modelId(), request.modelVersion(), request.reasoningEffort(), List.of(),
-                        Boolean.TRUE.equals(request.allowProviderChange()))), response);
+                        Boolean.TRUE.equals(request.allowProviderChange()), ChatOutputType.requested(request.outputType()))), response);
     }
 
     @ExceptionHandler(ChatFailure.class)
@@ -199,24 +204,27 @@ public class ChatController {
     public record CreateSession(String title) {}
 
     public record Send(String text, String clientRequestId, String modelId, String modelVersion,
-                       String reasoningEffort, List<String> attachmentIds, Boolean allowProviderChange) {
+                       String reasoningEffort, List<String> attachmentIds, Boolean allowProviderChange, String outputType) {
         Options options() {
-            return new Options(modelId, modelVersion, reasoningEffort, attachmentIds, Boolean.TRUE.equals(allowProviderChange));
+            return new Options(modelId, modelVersion, reasoningEffort, attachmentIds, Boolean.TRUE.equals(allowProviderChange),
+                    ChatOutputType.requested(outputType));
         }
     }
 
     public record Regenerate(String clientRequestId, String modelId, String modelVersion,
-                             String reasoningEffort, Boolean allowProviderChange) {}
+                             String reasoningEffort, Boolean allowProviderChange, String outputType,
+                             List<String> attachmentIds) {}
 
     public record RunAccepted(String runId, String status, String userMessageId, String assistantMessageId) {}
 
     public record RunResult(String runId, String assistantMessageId, String status, String deliveryMode,
                             String text, long snapshotSeq, String errorCode, String modelId, String modelName,
-                            String provider, String reasoningEffort) {
+                            String provider, String reasoningEffort, String outputType,
+                            List<ChatInputs.FileInfo> attachments) {
         RunResult(View view) {
             this(view.runId(), view.assistantMessageId(), view.status().code(), view.deliveryMode().code(),
                     view.text(), view.snapshotSeq(), view.errorCode(), view.modelId(), view.modelName(),
-                    view.provider(), view.effort());
+                    view.provider(), view.effort(), view.outputType().code(), view.attachments());
         }
     }
 
@@ -229,11 +237,12 @@ public class ChatController {
 
     public record MessageResult(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
                                 String runId, String status, Long snapshotSeq, String modelId, String modelName,
-                                String provider, String reasoningEffort, List<ChatInputs.FileInfo> attachments) {
+                                String provider, String reasoningEffort, String outputType, List<ChatInputs.FileInfo> attachments) {
         MessageResult(Message message, History history) {
             this(message.id(), message.messageSeq(), message.role(), message.body(), message.createdAt(),
                     message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq(),
                     message.modelId(), message.modelName(), message.provider(), message.effort(),
+                    message.outputType() == null ? null : message.outputType().code(),
                     ChatInputs.ids(message.attachmentIds()).stream().map(id -> history.files().getOrDefault(id,
                             new ChatInputs.FileInfo(id, "附件已失效", "", 0))).toList());
         }

@@ -43,3 +43,26 @@ test("send replay preserves ordered IDs and effort, regenerate cannot replace th
   assert.equal(requests[0].reasoningEffort, "high");
   assert.deepEqual(requests[2], { clientRequestId: "new", modelId: "vision", modelVersion: "v1" });
 });
+
+test("legacy models stay text-only and image requests omit files and chat effort", async t => {
+  const legacy = { ...model, displayName: "文字", provider: "example" };
+  const studio = { ...legacy, modelId: "studio", outputType: "image", displayName: "画室",
+    reasoningEfforts: [], supportsMultimodal: false, textFiles: false };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!init.body) {
+      assert.ok(url.endsWith("/models?includeImage=true"));
+      return Response.json({ code: "OK", data: [legacy, studio] });
+    }
+    requests.push(JSON.parse(init.body));
+    return Response.json({ code: "OK", data: { runId: "r", status: "PENDING", userMessageId: "u", assistantMessageId: "a" } });
+  });
+  const api = createChatApi(async () => "example");
+  const [text, imageModel] = await api.models(new AbortController().signal);
+  assert.equal(text.outputType, "text");
+  assert.equal(imageModel.outputType, "image");
+  await api.send("s", "小屋", "key", undefined, optionsFor(imageModel, "", []));
+  await api.regenerate("r", "retry", undefined, { outputType: "image" });
+  assert.deepEqual(requests[0], { modelId: "studio", modelVersion: "v1", outputType: "image", text: "小屋", clientRequestId: "key" });
+  assert.deepEqual(requests[1], { clientRequestId: "retry", outputType: "image" });
+});

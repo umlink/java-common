@@ -76,7 +76,14 @@ chat:
   #       text-files: true
   #       efforts: [low, high]
   #       completion-tokens: true
-  #   # RustFS 单机示例。浏览器使用独立 HTTPS 域名，凭证仅限 chat-files/chat/uploads/*。
+  #     # 可选生图目标。登记、存储权限和代理配置见 docs/chat-image-generation-plan.md。
+  #     studio:
+  #       output-type: image
+  #       url: ${CHAT_IMAGE_URL}
+  #       api-key: ${CHAT_IMAGE_KEY}
+  #       model: ${CHAT_IMAGE_MODEL}
+  #       provider: ${CHAT_IMAGE_PROVIDER}
+  #   # RustFS 单机示例。使用独立 HTTPS 域名，仅授权 uploads 及启用生图所需的 generated 前缀。
   #   storage:
   #     bucket: chat-files
   #     region: us-east-1

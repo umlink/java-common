@@ -33,7 +33,7 @@ import org.springframework.stereotype.Service;
 @Profile("chat")
 public class ChatFiles {
     private static final int MIB = 1024 * 1024;
-    private static final int IMAGE_LIMIT = 5 * MIB;
+    static final int IMAGE_LIMIT = 5 * MIB;
     // Even an uncompressible 8-bit RGBA image at this size leaves room for PNG framing.
     private static final int FALLBACK_EDGE = 1024;
     private static final int PREVIEW_EDGE = 640;
@@ -70,7 +70,7 @@ public class ChatFiles {
         if (!name.contains(".") || type != null && !type.equals(mime) && !type.equals("application/octet-stream")
                 && !(mime.equals("text/markdown") && type.equals("text/plain"))) throw invalid();
         boolean image = mime.startsWith("image/");
-        if (models.list().stream().noneMatch(m -> image ? m.supportsMultimodal() : m.textFiles())) throw invalid();
+        if (models.list(false).stream().noneMatch(m -> image ? m.supportsMultimodal() : m.textFiles())) throw invalid();
         byte[] data;
         byte[] preview = null;
         try {
@@ -95,11 +95,30 @@ public class ChatFiles {
 
     private static ChatFailure invalid() { return new ChatFailure(ChatError.UNSUPPORTED_FILE); }
 
+    String stageGenerated(String owner, byte[] data, Runnable checkActive) {
+        if (data.length == 0 || data.length > IMAGE_LIMIT) throw invalid();
+        // Select a decoder from the two allowed formats. The decoder verifies actual content.
+        boolean png = data[0] == (byte) 0x89;
+        String mime = png ? "image/png" : "image/jpeg";
+        byte[] preview = image(data, mime, false, true);
+        checkActive.run();
+        String id = ChatIdentity.id();
+        var file = new Stored(id, owner, null, catalog.storage().prefix() + "/generated/" + id,
+                id + (png ? ".png" : ".jpg"), mime, data.length, "STAGING", null);
+        mapper.stage(file);
+        objects.write(file, data, preview);
+        return id;
+    }
+
     // Decode only after checking the declared dimensions. Re-encode model input without EXIF.
     byte[] image(byte[] data, String mime, boolean forModel) {
+        return image(data, mime, forModel, forModel);
+    }
+
+    private byte[] image(byte[] data, String mime, boolean forModel, boolean accepted) {
         // Do not queue uploads ahead of accepted runs. A zero timeout still honors fairness.
         try {
-            if (!decoders.tryAcquire(forModel ? MODEL_DECODE_WAIT_SECONDS : 0, TimeUnit.SECONDS)) {
+            if (!decoders.tryAcquire(accepted ? MODEL_DECODE_WAIT_SECONDS : 0, TimeUnit.SECONDS)) {
                 throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
             }
         } catch (InterruptedException e) {

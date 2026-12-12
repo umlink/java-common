@@ -38,7 +38,7 @@ export function createChatApi(token: Token) {
   const sessionPath = (id: string) => "/sessions/" + encodeURIComponent(id);
   const runPath = (id: string) => "/runs/" + encodeURIComponent(id);
   return {
-    models: (signal: AbortSignal) => read("/models", choices, signal),
+    models: (signal: AbortSignal) => read("/models?includeImage=true", choices, signal),
     async upload(file: File, signal: AbortSignal) {
       const body = new FormData();
       body.append("file", file);

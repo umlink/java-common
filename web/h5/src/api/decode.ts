@@ -1,4 +1,4 @@
-import { DELIVERY, ROLE, RUN } from "../constants/chat.ts";
+import { DELIVERY, OUTPUT, ROLE, RUN } from "../constants/chat.ts";
 import type { AcceptedRun, ActiveRun, ChatMessage, History, RunSnapshot, Session, SessionPage } from "../types/chat.ts";
 
 export type Decoder<T> = (x: unknown) => T;
@@ -68,7 +68,8 @@ export function accepted(value: unknown): AcceptedRun {
 export function snapshot(value: unknown): RunSnapshot {
   const x = object(value);
   return {
-    ...modelInfo(x), ...active(value), deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
+    ...modelInfo(x), ...active(value), attachments: array(x.attachments ?? [], fileInfo),
+    deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
     text: string(x.text), snapshotSeq: seq(x.snapshotSeq), errorCode: nullable(x.errorCode, string),
   };
 }
@@ -82,6 +83,7 @@ export function choices(value: unknown) {
   return array(value, item => {
     const x = object(item);
     return {
+      outputType: member(x.outputType ?? OUTPUT.text, Object.values(OUTPUT)),
       modelId: string(x.modelId), modelVersion: string(x.modelVersion), displayName: string(x.displayName),
       provider: string(x.provider), supportsMultimodal: x.supportsMultimodal === true, textFiles: x.textFiles === true,
       reasoningEfforts: array(x.reasoningEfforts, string),
@@ -98,6 +100,7 @@ export function access(value: unknown) {
 
 function modelInfo(x: Record<string, unknown>) {
   return {
+    outputType: member(x.outputType ?? OUTPUT.text, Object.values(OUTPUT)),
     modelId: typeof x.modelId === "string" ? x.modelId : undefined,
     modelName: typeof x.modelName === "string" ? x.modelName : undefined,
     provider: typeof x.provider === "string" ? x.provider : undefined,

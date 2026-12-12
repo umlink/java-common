@@ -155,3 +155,16 @@ test("network and throttled reads recover using the same run", async t => {
   assert.equal(calls, 3);
   assert.equal(state.text, "完成");
 });
+
+test("a sequence-zero image snapshot survives an empty body and stale refresh", async t => {
+  const file = { id: "img", fileName: "image.png", mimeType: "image/png", byteSize: 128 };
+  const result = { ...snapshot(0, "", RUN.completed).value, outputType: "image", attachments: [file] };
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ code: "OK", data: { ...result, attachments: [{ ...file, url: "must-not-survive" }] } }));
+  const value = await createChatApi(async () => "example").state(runId);
+  const done = reduceRun(running(), { kind: "snapshot", value });
+  assert.equal(done.outputType, "image");
+  assert.equal(done.status, RUN.completed);
+  assert.deepEqual(done.attachments, [file]);
+  assert.equal(reduceRun(done, snapshot(0, "")), done);
+});

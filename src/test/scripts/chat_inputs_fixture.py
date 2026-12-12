@@ -44,11 +44,12 @@ def serve(root, stack):
     os.environ.update(CHAT_FIXTURE_URL=endpoint, CHAT_FIXTURE_SECRET=secret, CHAT_FIXTURE_CA=str(cert))
 
 
-def verify_links(preview, original, download, source):
+def verify_links(preview, original, download, source, generated=False):
     context = ssl.create_default_context(cafile=os.environ["CHAT_FIXTURE_CA"])
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
     for url in (preview, original, download):
-        assert url.startswith(os.environ["CHAT_FIXTURE_URL"] + "/chat-fixture/fixture/uploads/")
+        folder = "generated" if generated else "uploads"
+        assert url.startswith(os.environ["CHAT_FIXTURE_URL"] + "/chat-fixture/fixture/" + folder + "/")
         assert "X-Amz-Signature=" in url and "X-Amz-Expires=300" in url
         with client.open(url, timeout=10) as result:
             assert "no-store" in result.headers["Cache-Control"]
@@ -58,7 +59,7 @@ def verify_links(preview, original, download, source):
             elif url == original:
                 assert content == source
             else:
-                assert content == b"fixture-value"
+                assert content == (source if generated else b"fixture-value")
                 assert result.headers["Content-Disposition"].startswith("attachment;")
     try:
         client.open(original.split("?")[0], timeout=5)
@@ -81,6 +82,10 @@ def settings(root, upstream):
         "CHAT_CATALOG_STORAGE_PREFIX": "fixture",
         "CHAT_CATALOG_STORAGE_ACCESSKEYID": "fixture-test",
         "CHAT_CATALOG_STORAGE_ACCESSKEYSECRET": os.environ["CHAT_FIXTURE_SECRET"],
+        "CHAT_CATALOG_TARGETS_STUDIO_PROVIDER": "default",
+        "CHAT_CATALOG_TARGETS_STUDIO_MODEL": "test-image",
+        "CHAT_CATALOG_TARGETS_STUDIO_OUTPUTTYPE": "image",
+        "CHAT_CATALOG_TARGETS_STUDIO_URL": upstream + "/v1/images/generations",
         "CHAT_CATALOG_TARGETS_VISION_PROVIDER": "second",
         "CHAT_CATALOG_TARGETS_VISION_MODEL": "test-vision",
         "CHAT_CATALOG_TARGETS_VISION_URL": upstream + "/v1/chat/completions",

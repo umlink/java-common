@@ -10,6 +10,7 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs.Stored;
+import com.example.platform.chat.domain.ChatOutputType;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +24,19 @@ class ChatInputsTest {
         assertThat(digest)
                 .isNotEqualTo(new Options("vision", "v", "high", ids.reversed(), false).digest("s", "hello", null))
                 .isNotEqualTo(new Options("vision", "v", "high", ids, true).digest("s", "hello", null));
+    }
+
+    @Test
+    void imageKeysAreDistinctAndCannotCarryFileInputsOrEffort() {
+        var text = new Options("studio", "v", null, null, false);
+        var image = new Options("studio", "v", null, null, false, ChatOutputType.IMAGE);
+        assertThat(text.digest("s", "one", null)).isNotEqualTo(image.digest("s", "one", null));
+        assertThat(image.digest("s", null, "run")).isNotEqualTo(text.digest("s", null, "run"));
+        assertThatThrownBy(() -> new Options("studio", "v", "low", null, false, ChatOutputType.IMAGE))
+                .isInstanceOf(ChatFailure.class);
+        assertThatThrownBy(() -> new Options("studio", "v", null, List.of(ChatIdentity.id()), false, ChatOutputType.IMAGE))
+                .isInstanceOf(ChatFailure.class);
+        assertThatThrownBy(() -> ChatOutputType.requested("other")).isInstanceOf(ChatFailure.class);
     }
 
     @Test

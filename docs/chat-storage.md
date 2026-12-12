@@ -14,7 +14,7 @@ docker compose -f compose.yaml -f compose.rustfs.yaml up -d rustfs
 curl -fsS http://127.0.0.1:9000/health
 ```
 
-在宿主机打开 `http://127.0.0.1:9001`，远程运维使用 SSH 隧道。创建私有桶 `chat-files`，禁止匿名读写，使用 `us-east-1`。创建独立应用身份并仅授予以下对象权限。多环境分别建桶或隔离前缀。若改桶名或前缀，同步修改权限、代理路径和应用配置。
+在宿主机打开 `http://127.0.0.1:9001`，远程运维使用 SSH 隧道。创建私有桶 `chat-files`，禁止匿名读写，使用 `us-east-1`。创建独立应用身份并仅授予以下对象权限。多环境分别建桶或隔离前缀。若改桶名或前缀，同步修改权限、代理路径和应用配置。下例同时开放上传与[单张文生图](chat-image-generation-plan.md)所需前缀。仅上传的部署保留原 uploads 权限和代理即可。已有上传服务启用生图前须同时补齐 generated 的应用权限和文件域名只读路由，停用生图后保留历史文件读取。
 
 ```json
 {
@@ -22,7 +22,10 @@ curl -fsS http://127.0.0.1:9000/health
   "Statement": [{
     "Effect": "Allow",
     "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-    "Resource": ["arn:aws:s3:::chat-files/chat/uploads/*"]
+    "Resource": [
+      "arn:aws:s3:::chat-files/chat/uploads/*",
+      "arn:aws:s3:::chat-files/chat/generated/*"
+    ]
   }]
 }
 ```
@@ -34,7 +37,7 @@ curl -fsS http://127.0.0.1:9000/health
 - 文件域名仅开放业务对象的 GET。保持签名时的 Host、原始路径和查询串，不重写、不缓存，不记录完整请求目标。控制台、管理 API 和上传均不对外转发。以下为宿主机 Nginx 独立 HTTPS 虚拟主机内的示例。
 
 ```nginx
-location ^~ /chat-files/chat/uploads/ {
+location ~ ^/chat-files/chat/(uploads|generated)/ {
     limit_except GET { deny all; }
     access_log off;
     proxy_cache off;
@@ -68,7 +71,7 @@ docker compose -f compose.yaml -f compose.rustfs.yaml ps
 ## 4. 验收、备份与切换
 
 - 用两个账号测试。本人可预览、下载和再次引用，其他账号申请地址返回 404。移除签名后原件不可读。URL 有效期最多 300 秒，且不超过草稿剩余期限。链接持有者在有效期内能读取文件，要求即时撤权时不启用直链。
-- 原件键为 `chat/uploads/{uuid}`。图片在上传时同步生成最长边 640 像素的 PNG，键为原件键加 `.preview.png`。两份都写完才发布 ID。预览不替代上游输入或下载原件。未绑定草稿 24 小时过期，清理任务删除对应对象后才移除记录。勿对整个上传前缀设置统一到期删除规则。
+- 上传原件键为 `chat/uploads/{uuid}`，生成原件键为 `chat/generated/{uuid}`。图片在写入时同步生成最长边 640 像素的 PNG，键为原件键加 `.preview.png`。两份都写完才发布 ID。预览不替代上游输入或下载原件。未绑定草稿 24 小时过期，清理任务删除对应对象后才移除记录。两个前缀都包含需长期保留的文件，勿设置统一到期删除规则。
 - 检查重启后原件仍可读取。单机单卷没有高可用保证。备份 MySQL 及对应私有对象至独立故障域，定期恢复抽检。禁止在保留数据的环境使用 `down -v`。监控磁盘余量及清理失败日志。
 - 已有阿里云 OSS 数据时，先暂停上传和附件发送，等待在途任务完成并停旧实例。保留数据库记录，按原对象键复制原件并为图片补齐上述缩略图，核对数量与校验和，再统一切换实例。未使用过附件时可跳过。没有自动搬迁或双写。需回退时先停写并核对切换后的新增数据，避免出现数据库引用缺失。
 

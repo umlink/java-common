@@ -20,6 +20,7 @@ export interface DisplayMessage {
   modelLabel?: string;
 }
 interface Props extends AttachmentActions {
+  canReferenceImage: boolean;
   items: DisplayMessage[];
   streamingId: string | null;
   earlier: boolean;
@@ -120,7 +121,7 @@ const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowe
             <Bubble align={role === ROLE.user ? "end" : "start"} variant={role === ROLE.user ? "muted" : "ghost"}>
               <BubbleContent>
                 {modelLabel && <div className="mb-1 text-xs text-muted-foreground">{modelLabel}</div>}
-                {attachments?.map(file => <Attachment key={file.id} file={file} api={api} onReference={onReference} />)}
+                {attachments?.map(file => <Attachment key={file.id} file={file} api={api} generated={role === ROLE.assistant} onReference={onReference} />)}
                 {body && <Body item={{ id, role, body }} streaming={streaming} />}
               </BubbleContent>
             </Bubble>
@@ -131,7 +132,7 @@ const MessageRow = memo(function MessageRow({ id, role, body, streaming, windowe
   );
 });
 
-export function ChatMessageList({ api, onReference, items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
+export function ChatMessageList({ api, onReference, canReferenceImage, items, streamingId, earlier, loadingEarlier, loadEarlier }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement | null>(null);
   const anchor = useRef<number | null>(null);
@@ -188,7 +189,7 @@ export function ChatMessageList({ api, onReference, items, streamingId, earlier,
             {earlier && <Button variant="ghost" className="mx-auto min-h-11" disabled={loadingEarlier}
               onClick={() => void earlierMessages()}>加载更早消息</Button>}
             {items.map((item, index) => (
-              <MessageRow api={api} onReference={item.attachments?.length ? onReference : undefined} key={item.id} {...item} streaming={item.id === streamingId}
+              <MessageRow api={api} onReference={item.attachments?.length && (item.role === ROLE.user || canReferenceImage) ? onReference : undefined} key={item.id} {...item} streaming={item.id === streamingId}
                 windowed={items.length > 40 && index < items.length - 1 && item.id !== streamingId} />
             ))}
           </MessageScrollerContent>

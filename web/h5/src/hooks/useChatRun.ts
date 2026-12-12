@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CHAT_ERROR, RUN, isActive } from "../constants/chat";
+import { CHAT_ERROR, OUTPUT, RUN, isActive } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
 import { HttpError } from "../api/http";
 import { followChatRun } from "../state/followChatRun";
@@ -67,7 +67,8 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       const kept = new Map(items);
       for (const [id, result] of items) {
         const saved = loaded.get(id);
-        if (jumped || (saved?.status === result.status && saved.body === result.text)) kept.delete(id);
+        if (jumped || (saved?.status === result.status && saved.body === result.text
+            && (!result.attachments?.length || saved.attachments[0]?.id === result.attachments[0].id))) kept.delete(id);
       }
       return kept.size === items.size ? items : kept;
     });
@@ -186,8 +187,10 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
           } else if (op.kind === "regenerate") {
             provider = history?.messages.findLast(m => m.runId === op.runId)?.provider;
           }
+          const material = options?.outputType === OUTPUT.image
+            ? "本轮生图描述" : "当前输入、所选附件及历史文字（可能包含附件信息）";
           if (!options?.allowProviderChange && window.confirm(
-            "本次将向 " + (provider ?? "其他服务商") + " 发送当前输入、所选附件及历史文字（可能包含附件信息）。确认发送？")) {
+            "本次将向 " + (provider ?? "其他服务商") + " 发送" + material + "。确认发送？")) {
             working.current = false;
             const key = crypto.randomUUID();
             if (op.kind === "regenerate") {
@@ -213,7 +216,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
 
   const send = (text: string, options?: SendOptions) => execute(pending?.kind === "send"
     ? pending : { kind: "send", text, options, key: crypto.randomUUID() });
-  const regenerate = (runId: string, options?: SendOptions) => execute(pending?.kind === "regenerate"
+  const regenerate = (runId: string, options?: RetryOptions) => execute(pending?.kind === "regenerate"
     ? pending : { kind: "regenerate", runId, options, key: crypto.randomUUID() });
 
   async function stop() {

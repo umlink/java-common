@@ -13,7 +13,7 @@ public final class ChatState {
                       String clientRequestId, String requestHash, ChatRunStatus status,
                       String ownerInstanceId, LocalDateTime pendingDeadlineAt, LocalDateTime leaseUntil,
                       LocalDateTime deadlineAt, long snapshotSeq, ChatDeliveryMode deliveryMode,
-                      String errorCode) {
+                      String errorCode, ChatOutputType outputType) {
         public boolean mayWrite(String instance, LocalDateTime now) {
             return status == ChatRunStatus.RUNNING && instance.equals(ownerInstanceId)
                     && leaseUntil.isAfter(now) && deadlineAt.isAfter(now);
@@ -30,11 +30,16 @@ public final class ChatState {
 
     public record View(String runId, String assistantMessageId, ChatRunStatus status,
                        ChatDeliveryMode deliveryMode, String text, long snapshotSeq, String errorCode,
-                       String modelId, String modelName, String provider, String effort) {}
+                       String modelId, String modelName, String provider, String effort, ChatOutputType outputType,
+                       String fileId, String fileName, String mimeType, Integer byteSize) {
+        public List<ChatInputs.FileInfo> attachments() {
+            return fileId == null ? List.of() : List.of(new ChatInputs.FileInfo(fileId, fileName, mimeType, byteSize));
+        }
+    }
 
     public record Message(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
                           String runId, ChatRunStatus status, Long snapshotSeq, String attachmentIds,
-                          String modelId, String modelName, String provider, String effort) {}
+                          String modelId, String modelName, String provider, String effort, ChatOutputType outputType) {}
 
     public record ActiveRun(String runId, String assistantMessageId, ChatRunStatus status) {}
 

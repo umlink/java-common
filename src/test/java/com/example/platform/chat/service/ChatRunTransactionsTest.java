@@ -13,27 +13,31 @@ import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Run;
 import com.example.platform.chat.domain.ChatState.Session;
 import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.mapper.ChatMapper;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.dao.IncorrectUpdateSemanticsDataAccessException;
 
 class ChatRunTransactionsTest {
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 12, 5, 0);
     private final ChatMapper mapper = Mockito.mock(ChatMapper.class);
+    private final ChatInputMapper inputs = Mockito.mock(ChatInputMapper.class);
     private ChatRunTransactions tx;
 
     @BeforeEach
     void setup() {
         ChatSettings settings = Mockito.mock(ChatSettings.class);
         when(settings.generationTimeout()).thenReturn(Duration.ofSeconds(120));
-        tx = new ChatRunTransactions(mapper, settings, null, null, null);
+        tx = new ChatRunTransactions(mapper, settings, inputs, null, null);
         when(mapper.databaseNow()).thenReturn(NOW);
     }
 
@@ -76,8 +80,38 @@ class ChatRunTransactionsTest {
                 anyString(), anyString(), anyInt());
     }
 
+    private void imageRun(ChatRunStatus status, LocalDateTime deadline) {
+        var run = new Run("r", "s", "u", "a1", "key", "hash", status, "a", deadline, deadline, deadline,
+                0, ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE);
+        when(mapper.run("r")).thenReturn(run);
+        when(mapper.lockRun("r")).thenReturn(run);
+        when(mapper.lockSession("s", null)).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
+    }
+
+    @Test
+    void cancelledOrExpiredImageCannotPublishALateObject() {
+        imageRun(ChatRunStatus.CANCELLED, NOW.plusSeconds(5));
+        assertThat(tx.finish("r", "a", ChatRunStatus.COMPLETED, null, null, null, "p", "img").changed()).isFalse();
+        imageRun(ChatRunStatus.RUNNING, NOW);
+        assertThat(tx.finish("r", "a", ChatRunStatus.COMPLETED, null, null, null, "p", "img").status())
+                .isEqualTo(ChatRunStatus.INTERRUPTED);
+        Mockito.verifyNoInteractions(inputs);
+    }
+
+    @Test
+    void imageCompletionRequiresStagingAndTheAssistantPlaceholder() {
+        imageRun(ChatRunStatus.RUNNING, NOW.plusSeconds(5));
+        when(inputs.publishGenerated("img", "owner", "s")).thenReturn(0, 1);
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> tx.finish("r", "a", ChatRunStatus.COMPLETED, null, null, null, "p", "img"))
+                    .isInstanceOf(IncorrectUpdateSemanticsDataAccessException.class);
+        }
+        verify(mapper, never()).release("s", "r");
+        verify(inputs).setFiles("a1", "img");
+    }
+
     private static Run run(ChatRunStatus status, long seq, LocalDateTime deadline) {
         return new Run("r", "s", "u", "a1", "key", "hash", status, "a", deadline, deadline, deadline,
-                seq, ChatDeliveryMode.STREAM, null);
+                seq, ChatDeliveryMode.STREAM, null, ChatOutputType.TEXT);
     }
 }

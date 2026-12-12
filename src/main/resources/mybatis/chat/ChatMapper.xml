@@ -5,7 +5,7 @@
     <sql id="runColumns">
         id, session_id, user_message_id, assistant_message_id, client_request_id, request_hash,
         status, owner_instance_id, pending_deadline_at, lease_until, deadline_at,
-        snapshot_seq, delivery_mode, error_code
+        snapshot_seq, delivery_mode, error_code, output_type
     </sql>
     <select id="databaseNow" resultType="java.time.LocalDateTime">SELECT UTC_TIMESTAMP(3)</select>
     <insert id="insertSession">
@@ -29,14 +29,14 @@
     </select>
     <select id="history" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT m.id, m.message_seq, m.`role`, m.body, m.created_at, r.id AS run_id, r.status, r.snapshot_seq,
-               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort
+               m.attachment_ids, r.model_id, r.model_name, r.provider, r.effort, r.output_type
         FROM chat_message m LEFT JOIN chat_run r ON r.assistant_message_id=m.id
         WHERE m.session_id=#{session} AND m.message_seq &lt; #{before}
         ORDER BY m.message_seq DESC LIMIT #{limit}
     </select>
     <select id="message" resultType="com.example.platform.chat.domain.ChatState$Message">
         SELECT id, message_seq, `role`, body, created_at, NULL AS run_id, NULL AS status, NULL AS snapshot_seq,
-               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort
+               attachment_ids, NULL AS model_id, NULL AS model_name, NULL AS provider, NULL AS effort, NULL AS output_type
         FROM chat_message WHERE id=#{id}
     </select>
     <select id="activeRun" resultType="com.example.platform.chat.domain.ChatState$ActiveRun">
@@ -54,8 +54,11 @@
     </select>
     <select id="view" resultType="com.example.platform.chat.domain.ChatState$View">
         SELECT r.id AS run_id, r.assistant_message_id, r.status, r.delivery_mode, m.body AS `text`,
-               r.snapshot_seq, r.error_code, r.model_id, r.model_name, r.provider, r.effort
+               r.snapshot_seq, r.error_code, r.model_id, r.model_name, r.provider, r.effort, r.output_type,
+               f.id AS file_id, f.file_name, f.mime_type, f.byte_size
         FROM chat_run r JOIN chat_session s ON s.id=r.session_id JOIN chat_message m ON m.id=r.assistant_message_id
+        LEFT JOIN chat_attachment f ON r.output_type='image' AND f.id=m.attachment_ids
+            AND f.session_id=r.session_id AND f.owner_id=s.owner_id AND f.state='READY'
         WHERE r.id=#{id} <if test="owner != null">AND s.owner_id=#{owner}</if>
     </select>
     <insert id="insertMessage">
@@ -103,7 +106,7 @@
     </select>
     <select id="completedTurns" resultType="com.example.platform.chat.domain.ChatState$Turn">
         SELECT q.body AS question, a.body AS answer, q.attachment_ids IS NOT NULL AS with_files
-        FROM chat_message q JOIN chat_run r ON r.user_message_id=q.id AND r.status='COMPLETED'
+        FROM chat_message q JOIN chat_run r ON r.user_message_id=q.id AND r.status='COMPLETED' AND r.output_type='text'
         JOIN chat_message a ON a.id=r.assistant_message_id
         WHERE q.session_id=#{session} AND q.message_seq &lt; #{before}
         ORDER BY q.message_seq DESC LIMIT #{limit}

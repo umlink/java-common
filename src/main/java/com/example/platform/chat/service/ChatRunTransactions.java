@@ -7,6 +7,7 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs;
+import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Accepted;
 import com.example.platform.chat.domain.ChatState.Finalized;
@@ -192,27 +193,27 @@ public class ChatRunTransactions {
 
     @Transactional(timeout = 3)
     public Finalized finish(String id, String instance, ChatRunStatus status, ChatError error,
-                            Snapshot snapshot, Integer usage, String providerId) {
-        return terminal(id, null, instance, status, error, snapshot, usage, providerId);
+                            Snapshot snapshot, Integer usage, String providerId, String imageId) {
+        return terminal(id, null, instance, status, error, snapshot, usage, providerId, imageId);
     }
 
     @Transactional(timeout = 3)
     public Finalized cancel(String id, String owner) {
-        return terminal(id, owner, null, ChatRunStatus.CANCELLED, ChatError.USER_CANCELLED, null, null, null);
+        return terminal(id, owner, null, ChatRunStatus.CANCELLED, ChatError.USER_CANCELLED, null, null, null, null);
     }
 
     @Transactional(timeout = 3)
     public Finalized reject(String id) {
-        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, ChatError.EXECUTOR_REJECTED, null, null, null);
+        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, ChatError.EXECUTOR_REJECTED, null, null, null, null);
     }
 
     @Transactional(timeout = 3)
     public Finalized reap(String id) {
-        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, null, null, null, null);
+        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, null, null, null, null, null);
     }
 
     private Finalized terminal(String id, String owner, String instance, ChatRunStatus status, ChatError error,
-                                Snapshot finalSnapshot, Integer usage, String providerId) {
+                                Snapshot finalSnapshot, Integer usage, String providerId, String imageId) {
         Run observed = mapper.run(id);
         var session = observed == null ? null : mapper.lockSession(observed.sessionId(), owner);
         if (session == null) {
@@ -236,6 +237,11 @@ public class ChatRunTransactions {
             error = expiryError(run, now);
             usage = null;
             providerId = null;
+        } else if (status == ChatRunStatus.COMPLETED && run.outputType() == ChatOutputType.IMAGE) {
+            if (imageId == null || inputs.publishGenerated(imageId, session.ownerId(), run.sessionId()) != 1
+                    || inputs.setFiles(run.assistantMessageId(), imageId) != 1) {
+                throw new IncorrectUpdateSemanticsDataAccessException("Generated image could not be attached");
+            }
         } else if (finalSnapshot != null) {
             if (finalSnapshot.seq() < seq) {
                 throw new IllegalStateException("Final snapshot cannot move backward");
@@ -280,6 +286,10 @@ public class ChatRunTransactions {
             throw new ChatFailure(ChatError.NOT_FOUND);
         }
         return run.sessionId();
+    }
+
+    String prompt(String messageId) {
+        return mapper.message(messageId).body();
     }
 
     public Run run(String id) {

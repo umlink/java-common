@@ -1,5 +1,6 @@
 package com.example.platform.chat.config;
 
+import com.example.platform.chat.domain.ChatOutputType;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -19,7 +20,8 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
     }
 
     public record Target(String url, String apiKey, String model, String provider, List<String> efforts,
-                         boolean images, boolean textFiles, boolean completionTokens, int imageBudget) {
+                         boolean images, boolean textFiles, boolean completionTokens, int imageBudget,
+                         @DefaultValue("text") ChatOutputType outputType) {
         public Target {
             URI uri = URI.create(url);
             boolean local = "127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost());
@@ -31,6 +33,9 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
             }
             apiKey = apiKey == null ? "" : apiKey;
             efforts = efforts == null ? List.of() : List.copyOf(efforts);
+            if (outputType == ChatOutputType.IMAGE && (images || textFiles || !efforts.isEmpty() || uri.getQuery() != null)) {
+                throw new IllegalArgumentException("Image generation requires a dedicated output target");
+            }
             if (!List.of("none", "minimal", "low", "medium", "high", "xhigh", "max").containsAll(efforts)) {
                 throw new IllegalArgumentException("Unknown reasoning effort");
             }
