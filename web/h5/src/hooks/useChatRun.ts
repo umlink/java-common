@@ -11,11 +11,12 @@ type Operation =
   | { kind: "send"; key: string; text: string; files: ChatFile[]; options?: SendOptions }
   | { kind: "regenerate"; key: string; runId: string; continuation?: boolean; options?: RetryOptions };
 
+const modelChangedMessage = "模型或档位已变更，请刷新后重选";
 
 function actionMessage(error: unknown) {
   if (!(error instanceof HttpError)) return "操作结果未确认，请使用原请求重试";
   switch (error.code) {
-    case CHAT_ERROR.modelChanged: return "模型或档位已变更，请刷新后重选";
+    case CHAT_ERROR.modelChanged: return modelChangedMessage;
     case "PROVIDER_BLOCKED": return "当前策略禁止跨服务商发送，请另开会话";
     case "ATTACHMENT_UNAVAILABLE": return "附件不可用，请重新上传并发送新消息";
     case "UNSUPPORTED_FILE": return "附件格式、大小或模型能力不匹配";
@@ -166,6 +167,38 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     startFollower();
   }, [startFollower]);
 
+  function confirmProvider(op: Operation): Operation | null {
+    if (op.options?.allowProviderChange) return null;
+    let options = op.options;
+    let provider;
+    if (options && "modelId" in options) {
+      const { modelId, modelVersion } = options;
+      provider = models.find(m => m.modelId === modelId && m.modelVersion === modelVersion)?.provider;
+    } else if (op.kind === "regenerate") {
+      const saved = history?.messages.findLast(m => m.runId === op.runId);
+      // Only a saved legacy text row establishes that the server will use the current default.
+      if (saved && !saved.modelId && options?.outputType !== OUTPUT.image) {
+        const target = models.find(m => m.modelId === "default");
+        provider = target?.provider;
+        if (target) options = { modelId: target.modelId, modelVersion: target.modelVersion };
+      } else {
+        const source = saved ?? (run?.runId === op.runId ? run : undefined);
+        if (source?.modelId) provider = source.provider;
+      }
+    }
+    if (!provider) {
+      setActionError(modelChangedMessage);
+      return null;
+    }
+    const material = options?.outputType === OUTPUT.image ? "本轮生图描述"
+      : op.kind === "regenerate" ? "原问题、原附件及历史文字（可能包含附件信息）"
+      : "当前输入、所选附件及历史文字（可能包含附件信息）";
+    if (!window.confirm("本次将向 " + provider + " 发送" + material + "。确认发送？")) return null;
+    const key = crypto.randomUUID();
+    if (op.kind === "regenerate") return { ...op, key, options: { ...options, allowProviderChange: true } };
+    return op.options ? { ...op, key, options: { ...op.options, allowProviderChange: true } } : null;
+  }
+
   async function execute(op: Operation): Promise<boolean> {
     const ctl = scope.current;
     if (!ctl || ctl.signal.aborted || working.current) return false;
@@ -176,7 +209,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       let value: AcceptedRun;
       if (op.kind === "regenerate") {
         value = op.continuation
-          ? await api.continueReply(op.runId, op.key, ctl.signal, op.options?.allowProviderChange)
+          ? await api.continueReply(op.runId, op.key, ctl.signal, op.options)
           : await api.regenerate(op.runId, op.key, ctl.signal, op.options);
       } else if (sessionId) {
         value = await api.send(sessionId, op.text, op.key, ctl.signal, op.options);
@@ -205,23 +238,10 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     } catch (error) {
       if (!ctl.signal.aborted) {
         if (error instanceof HttpError && error.code === "CONFIRM_PROVIDER") {
-          const options = op.options;
-          let provider;
-          if (options && "modelId" in options) {
-            provider = models.find(m => m.modelId === options.modelId && m.modelVersion === options.modelVersion)?.provider;
-          } else if (op.kind === "regenerate") {
-            provider = history?.messages.findLast(m => m.runId === op.runId)?.provider;
-          }
-          const material = options?.outputType === OUTPUT.image
-            ? "本轮生图描述" : "当前输入、所选附件及历史文字（可能包含附件信息）";
-          if (!options?.allowProviderChange && window.confirm(
-            "本次将向 " + (provider ?? "其他服务商") + " 发送" + material + "。确认发送？")) {
+          const confirmed = confirmProvider(op);
+          if (confirmed) {
             working.current = false;
-            const key = crypto.randomUUID();
-            if (op.kind === "regenerate") {
-              return await execute({ ...op, key, options: { ...op.options, allowProviderChange: true } });
-            }
-            if (op.options) return await execute({ ...op, key, options: { ...op.options, allowProviderChange: true } });
+            return await execute(confirmed);
           }
           setPending(null);
           return false;

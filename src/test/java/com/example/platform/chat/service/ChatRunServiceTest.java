@@ -14,15 +14,20 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatDeliveryMode;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Accepted;
+import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Session;
+import com.example.platform.chat.domain.ChatState.View;
 import com.example.platform.chat.mapper.ChatMapper;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
@@ -38,6 +43,27 @@ class ChatRunServiceTest {
         var service = new ChatRunService(transactions, mock(ChatContextService.class), generation, redis,
                 mock(ChatReadBudget.class));
         return service.send("owner", Instant.now().plusSeconds(60), "s", "key", "question", new Options(null, null, null, null, false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancellationReadsTheTerminalViewAndStopsTheWorkerOnce(boolean acknowledgementLost) {
+        var service = new ChatRunService(tx, null, generation, redis, null);
+        var terminal = mock(View.class);
+        var cancelled = new Finalized("run", ChatRunStatus.CANCELLED, ChatDeliveryMode.STREAM,
+                ChatError.USER_CANCELLED.code(), true, null);
+        when(terminal.status()).thenReturn(ChatRunStatus.CANCELLED);
+        when(tx.view("run", "owner")).thenReturn(terminal);
+        if (acknowledgementLost) {
+            when(tx.cancel("run", "owner")).thenThrow(new TransactionSystemException("lost commit reply"));
+        } else {
+            when(tx.cancel("run", "owner")).thenReturn(cancelled);
+        }
+        assertThat(service.cancel("owner", "run")).isSameAs(terminal);
+        verify(tx).cancel("run", "owner");
+        verify(tx).view("run", "owner");
+        verify(generation).stopLocal("run");
+        if (!acknowledgementLost) verify(generation).notifyTerminal(cancelled);
     }
 
     @Test

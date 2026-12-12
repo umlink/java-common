@@ -79,8 +79,11 @@ export function createChatApi(token: Token) {
       post(sessionPath(id) + "/runs", { text, clientRequestId, ...options }, accepted, signal),
     state: (id: string, signal?: AbortSignal) => read(runPath(id), snapshot, signal),
     cancel: (id: string, signal?: AbortSignal) => post(runPath(id) + "/cancel", null, snapshot, signal),
-    continueReply: (id: string, clientRequestId: string, signal?: AbortSignal, allowProviderChange?: boolean) =>
-      post(runPath(id) + "/continue", { clientRequestId, allowProviderChange }, accepted, signal),
+    continueReply: (id: string, clientRequestId: string, signal?: AbortSignal, options?: RetryOptions) =>
+      post(runPath(id) + "/continue", {
+        clientRequestId, allowProviderChange: options?.allowProviderChange,
+        modelVersion: options && "modelVersion" in options ? options.modelVersion : undefined,
+      }, accepted, signal),
     regenerate: (id: string, clientRequestId: string, signal?: AbortSignal, options?: RetryOptions) =>
       post(runPath(id) + "/regenerate", { clientRequestId, ...options }, accepted, signal),
     events(id: string, seq: number, signal: AbortSignal) {

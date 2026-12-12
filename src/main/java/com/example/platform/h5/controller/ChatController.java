@@ -24,10 +24,12 @@ import com.example.platform.chat.service.ChatReadBudget;
 import com.example.platform.chat.service.ChatRunService;
 import com.example.platform.chat.service.ChatSessionService;
 import com.example.platform.chat.service.PrivateObjects;
+import com.example.platform.common.web.ApiFailureSchema;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ErrorCode;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.h5.stream.ChatStream;
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -108,7 +110,7 @@ public class ChatController {
 
     @PostMapping(value = "/sessions/{id}/rename", produces = JSON, consumes = JSON)
     public ResponseEntity<ApiResponse<SessionItem>> rename(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
-            @RequestBody CreateSession request, HttpServletResponse response) {
+            @RequestBody RenameSession request, HttpServletResponse response) {
         return result(HttpStatus.OK, sessions.rename(owner(actor), id, request.title()), response);
     }
 
@@ -139,6 +141,7 @@ public class ChatController {
         return result(HttpStatus.OK, reads.read(() -> compaction.status(owner(actor), id, jobId)), response);
     }
 
+    @Schema(requiredProperties = {"clientRequestId", "modelId", "modelVersion"})
     public record Compact(String clientRequestId, String modelId, String modelVersion, Boolean allowProviderChange) {}
     public record CompactionAccepted(String jobId, String statusUrl) {}
 
@@ -179,7 +182,26 @@ public class ChatController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "202",
                     description = "首次受理", useReturnTypeSchema = true),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
-                    description = "同键同参重放", useReturnTypeSchema = true)
+                    description = "同键同参重放", useReturnTypeSchema = true),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = "参数、模型版本、外发授权或输入不满足要求。MODEL_CHANGED 时刷新模型，CONFIRM_PROVIDER 时需用户确认",
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
+                    description = "UNAUTHENTICATED，需要有效的 Bearer 令牌",
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
+                    description = "NOT_FOUND，会话或任务不存在或不可见",
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+                    description = "KEY_CONFLICT，同键异参。SESSION_BUSY 或 RETRY_NOT_ALLOWED 表示当前状态不允许操作",
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+                    description = "TOO_MANY_REQUESTS，请求过多",
+                    headers = @Header(name = "Retry-After", description = "等待秒数", schema = @Schema(type = "integer", example = "2")),
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503",
+                    description = "SERVICE_UNAVAILABLE，结果未知时用原键和原参数核对",
+                    content = @Content(schema = @Schema(implementation = ApiFailureSchema.class)))
     })
     private @interface RunResponses {}
 
@@ -245,8 +267,8 @@ public class ChatController {
     @RunResponses
     public ResponseEntity<ApiResponse<RunAccepted>> continueReply(@AuthenticationPrincipal Jwt actor,
             @PathVariable String id, @RequestBody ContinueReply request, HttpServletResponse response) {
-        var options = new Options(null, null, null, List.of(), Boolean.TRUE.equals(request.allowProviderChange()),
-                ChatOutputType.TEXT, true);
+        var options = new Options(null, request.modelVersion(), null, List.of(),
+                Boolean.TRUE.equals(request.allowProviderChange()), ChatOutputType.TEXT, true);
         return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), options), response);
     }
 
@@ -292,6 +314,10 @@ public class ChatController {
 
     public record CreateSession(String title) {}
 
+    @Schema(requiredProperties = "title")
+    public record RenameSession(@Schema(description = "非空白，最多 120 个 Unicode 码点") String title) {}
+
+    @Schema(requiredProperties = {"text", "clientRequestId"}, description = "纯附件时 text 传空字符串。指定模型时同时传 modelId 和 modelVersion。")
     public record Send(String text, String clientRequestId, String modelId, String modelVersion,
                        String reasoningEffort, List<String> attachmentIds, Boolean allowProviderChange, String outputType) {
         Options options() {
@@ -300,11 +326,15 @@ public class ChatController {
         }
     }
 
-    public record ContinueReply(String clientRequestId, Boolean allowProviderChange) {}
+    @Schema(requiredProperties = "clientRequestId")
+    public record ContinueReply(String clientRequestId, Boolean allowProviderChange,
+            @Schema(description = "可选的目标版本校验，版本不符返回 400 MODEL_CHANGED，不能用来切换模型")
+            String modelVersion) {}
 
+    @Schema(requiredProperties = "clientRequestId", description = "复用原问题与附件。修改模型时同时传 modelId 和 modelVersion。")
     public record Regenerate(String clientRequestId, String modelId, String modelVersion,
                              String reasoningEffort, Boolean allowProviderChange, String outputType,
-                             List<String> attachmentIds) {}
+                             @Schema(hidden = true) List<String> attachmentIds) {}
 
     public record RunAccepted(String runId, String status, String userMessageId, String assistantMessageId) {}
 

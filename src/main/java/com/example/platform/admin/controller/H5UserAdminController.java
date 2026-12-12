@@ -9,6 +9,7 @@ import com.example.platform.user.domain.UserAuthFailure;
 import com.example.platform.user.service.H5UserService;
 import com.example.platform.user.service.H5UserService.UserSummary;
 import com.example.platform.user.web.UserAuthErrors;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Profile;
@@ -53,5 +54,6 @@ public class H5UserAdminController {
         return error(new UserAuthFailure(UserAuthError.UNAVAILABLE), response);
     }
 
+    @Schema(requiredProperties = {"username", "password"})
     public record CreateUser(String username, String password) {}
 }

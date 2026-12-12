@@ -139,7 +139,7 @@ public class ChatGenerationService {
             var selected = models.forRun(id);
             if (run.outputType() != selected.selection().outputType()) throw new ChatFailure(ChatError.MODEL_CHANGED);
             long deadline = began + Duration.between(lease.now(), lease.deadlineAt()).toNanos();
-            Runnable beforeSend = () -> checkProviderCall(id, expiry, live, selected);
+            Runnable beforeSend = () -> checkProviderCall(owner, id, expiry, live, selected);
             if (run.outputType() == ChatOutputType.IMAGE) {
                 String prompt = tx.prompt(run.userMessageId());
                 beforeSend.run();
@@ -186,26 +186,20 @@ public class ChatGenerationService {
         if (afterAnswer != null) afterAnswer.run();
     }
 
-    private void checkProviderCall(String id, Instant expiry, Live live, ChatModels.Resolved selected) {
+    private void checkProviderCall(String owner, String id, Instant expiry, Live live, ChatModels.Resolved selected) {
         var selection = selected.selection();
         if (!"default".equals(selection.modelId())) {
             models.resolve(selection.modelId(), selection.modelVersion(), selection.effort());
         }
-        if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
+        if (!valid(live) || !expiry.isAfter(Instant.now()) || !redis.mayStartRun(owner, id)) {
             throw new ChatFailure(ChatError.GENERATION_PAUSED);
-        }
-    }
-
-    private boolean eligible(String id, Instant expiry) {
-        if (!expiry.isAfter(Instant.now())) return false;
-        try {
-            if (!redis.mayStart()) return false;
-        } catch (DataAccessException ex) {
-            return false;
         }
         // Another instance may have cancelled the run while we waited for Redis admission.
         var run = tx.run(id);
-        return run != null && run.status() == ChatRunStatus.RUNNING && instance.equals(run.ownerInstanceId());
+        if (run == null || run.status() != ChatRunStatus.RUNNING || !instance.equals(run.ownerInstanceId())
+                || !valid(live) || !expiry.isAfter(Instant.now())) {
+            throw new ChatFailure(ChatError.GENERATION_PAUSED);
+        }
     }
 
     private Finalized finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
@@ -215,24 +209,21 @@ public class ChatGenerationService {
 
     private Finalized finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,
                         Usage usage, String providerId, String imageId) {
+        Finalized result;
         try {
-            var result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
-            notifyTerminal(result);
-            return result;
+            result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
         } catch (DataAccessException | TransactionException ex) {
             // Resolve ambiguous commits from a fresh primary read; never switch a committed terminal to FAILED.
             try {
-                var view = tx.view(id, null);
-                if (!view.status().terminal()) {
-                    var result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
-                    notifyTerminal(result);
-                    return result;
-                }
+                if (tx.view(id, null).status().terminal()) return null;
+                result = tx.finish(id, instance, status, error, snapshot, usage, providerId, imageId);
             } catch (DataAccessException | TransactionException retry) {
                 LOG.warn("chat_terminal_unconfirmed runId={}", id);
+                return null;
             }
-            return null;
         }
+        notifyTerminal(result);
+        return result;
     }
 
     private void renewActive() {

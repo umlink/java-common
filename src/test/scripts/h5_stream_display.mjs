@@ -222,7 +222,7 @@ export async function checkChatInputs(page) {
     fileTypes: { images: ["jpg", "png"], text: ["txt", "md"], documents: ["pdf"] },
     inputBudget: { available: 14312, imageCost: 4096, textFileOverhead: 64, defaultPromptBytes: 36 },
   }, {
-    modelId: "default", displayName: "默认模型", modelVersion: "v1", provider: "provider-a", reasoningEfforts: [],
+    modelId: "default", displayName: "默认模型", modelVersion: "v1", provider: "provider-b", reasoningEfforts: [],
   }]));
   await page.route("**/sessions/*/messages?*", route => {
     const before = new URL(route.request().url()).searchParams.get("beforeMessageSeq");
@@ -328,6 +328,44 @@ export async function checkChatInputs(page) {
   assert.equal(repeated, 2);
   await page.unroute("**/runs/run-2/regenerate");
 
+  // Pre-catalog runs can have a known original recipient but no model ID. Both actions use today's default.
+  rows = [row(1), { ...row(2), modelId: null, status: "INTERRUPTED", errorCode: "OUTPUT_LIMIT" }];
+  await page.reload();
+  const legacyRequests = [];
+  await page.route("**/runs/run-2/*", route => {
+    const request = route.request().postDataJSON();
+    legacyRequests.push(request);
+    return route.fulfill({ status: 400, json: { code: request.allowProviderChange ? "MODEL_CHANGED" : "CONFIRM_PROVIDER" } });
+  });
+  for (const name of ["重新生成", "继续生成"]) {
+    const confirmation = page.waitForEvent("dialog");
+    const clicking = page.getByRole("button", { name, exact: true }).click();
+    const dialog = await confirmation;
+    await dialog.dismiss();
+    await clicking;
+    assert.match(dialog.message(), /本次将向 provider-b 发送/);
+  }
+  assert.equal(legacyRequests.length, 2);
+  assert.ok(legacyRequests.every(request => !request.allowProviderChange));
+  page.once("dialog", dialog => dialog.accept());
+  await regenerate.click();
+  await page.getByText("模型或档位已变更，请刷新后重选").waitFor();
+  assert.equal(legacyRequests.length, 4);
+  assert.notEqual(legacyRequests[2].clientRequestId, legacyRequests[3].clientRequestId);
+  assert.deepEqual(legacyRequests[3], { clientRequestId: legacyRequests[3].clientRequestId,
+    allowProviderChange: true, modelId: "default", modelVersion: "v1" });
+  page.once("dialog", dialog => dialog.accept());
+  const pinned = page.waitForResponse(response => response.url().endsWith("/runs/run-2/continue")
+    && response.request().postDataJSON().allowProviderChange === true);
+  await page.getByRole("button", { name: "继续生成", exact: true }).click();
+  const continuation = (await pinned).request().postDataJSON();
+  assert.equal(legacyRequests.length, 6);
+  assert.notEqual(legacyRequests[4].clientRequestId, continuation.clientRequestId);
+  assert.deepEqual(continuation, { clientRequestId: continuation.clientRequestId,
+    allowProviderChange: true, modelVersion: "v1" });
+  await page.unroute("**/runs/run-2/*");
+  console.log("Browser: legacy retry and continuation name the default recipient and pin its version.");
+
   // Both history reads fail after submitting a document on top of an earlier plain-text turn.
   rows = [row(1), row(2)];
   await page.reload();
@@ -355,6 +393,15 @@ export async function checkChatInputs(page) {
     assert.equal(warning, "将重新上传并解析原文档。确认继续？");
     assert.equal(repeated, 2);
   }
+  // Neither the saved history nor the current snapshot identifies this run's recipient.
+  await page.route("**/runs/pdf-run/regenerate", route => {
+    repeated++;
+    return route.fulfill({ status: 400, json: { code: "CONFIRM_PROVIDER" } });
+  });
+  page.once("dialog", dialog => dialog.accept());
+  await regenerate.click();
+  await page.getByText("模型或档位已变更，请刷新后重选").waitFor();
+  assert.equal(repeated, 3);
   console.log("Browser: failed history refresh preserves document confirmation for both retry actions.");
 
   // A failed thumbnail must not replace the filename with broken alt text or disable the original.

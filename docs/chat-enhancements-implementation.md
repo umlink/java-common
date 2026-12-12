@@ -19,7 +19,7 @@ H5 路径相对 `/api/chat/h5`，使用 Bearer 令牌。账号取自已验证的
 | `POST /attachments` | 单个 multipart 字段 `file`，成功返回 201 和 `id`、`fileName`、`mimeType`、`byteSize`。上传不建会话，不调用模型 |
 | `GET /attachments/{id}/access` | `purpose` 取 `preview`、`original` 或 `download`，非图片仅允许下载。返回短期 GET 地址 `url` 与 `expiresAt`。无权或不可用返回 404 |
 | `GET /api/chat/admin/models` | 使用具有 `chat.model.write` 的管理端 JWT 查看登记。返回的 `images`、逗号分隔的 `efforts` 对应写入时的 `supportsMultimodal`、`reasoningEfforts` |
-| `POST /api/chat/admin/models/{id}` | 同一管理权限，按别名保存完整登记，兼容旧脚本的 PUT。示例见[启用与联调](#6-启用与联调) |
+| `POST /api/chat/admin/models/{id}` | 同一管理权限，按别名保存完整登记，必传 `displayName` 和 `reasoningEfforts`（无档位传 `[]`），兼容旧脚本的 PUT。示例见[启用与联调](#6-启用与联调) |
 
 `POST /sessions/start` 与 `POST /sessions/{id}/runs` 接受相同的发送参数。显式指定模型须同时提交目录返回的版本。“模型默认”省略 `reasoningEffort`。仅发附件时传 `"text": ""`，首发标题为“附件对话”。
 
@@ -34,14 +34,15 @@ H5 路径相对 `/api/chat/h5`，使用 Bearer 令牌。账号取自已验证的
 }
 ```
 
-历史用户消息带有序附件元数据。回复和任务查询带模型、档位及可空的 `errorCode`。手动重新生成默认复核原选择，可显式更换同类模型并提交新版本。续写沿用原选择。[V7](../src/main/resources/db/migration/chat/V7__chat_continuation.sql) 关联上一任务，历史只展示合并后的回答。两种操作均复用原问题及附件，不能替换原件。附件失效时须重新上传并发送新消息。
+历史用户消息带有序附件元数据。回复和任务查询带模型、档位及可空的 `errorCode`。手动重新生成默认复核原选择，可显式更换同类模型并提交新版本。续写沿用原选择。[V7](../src/main/resources/db/migration/chat/V7__chat_continuation.sql) 关联上一任务，历史只展示合并后的回答。两种操作均复用原问题及附件，无需传 `attachmentIds`。重新生成传入非空附件列表返回 `400 VALIDATION_FAILED`。附件失效时须重新上传并发送新消息。
 
 ## 3. 发送与外发确认
 
 1. 手选模型和档位只改变当前草稿，翻页不覆盖手选值。切换模型后保留附件，不兼容时阻止发送。文字发送受理后清除手选值，下一轮从会话继承。
 2. 结果未确认时用原键、原参数重放。按[受理与查重规则](chat-v1.3.md#同一请求只创建一个任务)比较参数指纹。更改输出类型、档位、外发确认或附件顺序都属于异参。原有纯文字请求兼容旧指纹。
 3. 仅发送本轮指定的原件。历史文字可能含附件信息，再次核对原件须在同会话主动引用。会话已有其他接收方的已完成文字问答，或重试时更换接收方，默认返回 `PROVIDER_BLOCKED`。部署允许切换时返回 `CONFIRM_PROVIDER`，用户确认材料范围与接收方后，换新键并传 `allowProviderChange: true`。条件仍满足时每次发送都须确认。
-4. 认领后在事务外读取文件。调用前复核模型、凭证、任务和期限。普通回答按选择传 `reasoning_effort`，只用正文或有效推理片段刷新空闲计时。心跳不续期，推理原文不写日志、历史或 SSE。正常结束却无非空白回答时记为 `FAILED / MODEL_ERROR`。失败不自动换档重发，未完成的问答不进入后续历史。
+4. 旧记录缺少模型 ID 时，H5 按当前默认模型提示本次接收方，重新生成和[续写](chat-v1.3.md#发送与任务)时随确认提交该版本。历史接收方仍按原记录判断。无法确定本次接收方时停止确认，提示刷新。
+5. 认领后在事务外读取文件。调用前复核模型、凭证、任务和期限。普通回答按选择传 `reasoning_effort`，只用正文或有效推理片段刷新空闲计时。心跳不续期，推理原文不写日志、历史或 SSE。正常结束却无非空白回答时记为 `FAILED / MODEL_ERROR`。失败不自动换档重发，未完成的问答不进入后续历史。
 
 ## 4. 文件与资源
 

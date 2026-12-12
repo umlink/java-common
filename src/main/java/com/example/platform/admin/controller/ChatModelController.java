@@ -8,6 +8,7 @@ import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiPaths;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.security.ApiSecurityConfig;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
@@ -46,6 +47,7 @@ public class ChatModelController {
                 response.getHeader(ApiResponse.TRACE_HEADER));
     }
 
+    @Schema(requiredProperties = {"displayName", "reasoningEfforts"})
     public record Registration(String displayName, boolean supportsMultimodal, boolean textFiles,
                                List<String> reasoningEfforts, boolean enabled, String outputType) {}
 

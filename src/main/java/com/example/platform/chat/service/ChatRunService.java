@@ -193,26 +193,22 @@ public class ChatRunService {
 
     public record Started(SessionItem session, boolean replayed) {}
 
-    private void publishCancellation(Finalized result) {
-        if (result != null && result.status().terminal()) {
-            generation.stopLocal(result.runId());
-        }
-        generation.notifyTerminal(result);
-    }
-
     public View cancel(String owner, String id) {
+        Finalized result;
         try {
-            publishCancellation(tx.cancel(id, owner));
+            result = tx.cancel(id, owner);
         } catch (DataAccessException | TransactionException ex) {
             var current = tx.view(id, owner);
-            if (!current.status().terminal()) {
-                publishCancellation(tx.cancel(id, owner));
+            if (current.status().terminal()) {
+                generation.stopLocal(id);
+                return current;
             }
+            result = tx.cancel(id, owner);
         }
-        View result = tx.view(id, owner);
-        if (result.status().terminal()) {
+        if (result != null) {
             generation.stopLocal(id);
+            generation.notifyTerminal(result);
         }
-        return result;
+        return tx.view(id, owner);
     }
 }

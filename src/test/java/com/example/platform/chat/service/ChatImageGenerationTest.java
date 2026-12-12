@@ -2,11 +2,16 @@ package com.example.platform.chat.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatCatalog;
@@ -17,16 +22,20 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatInputs.Selection;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Lease;
 import com.example.platform.chat.domain.ChatState.Run;
+import com.example.platform.chat.domain.ChatState.View;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.transaction.TransactionSystemException;
 
 class ChatImageGenerationTest {
     private final OpenAiImageModel model = mock(OpenAiImageModel.class);
@@ -37,43 +46,89 @@ class ChatImageGenerationTest {
     private final ChatModels.Resolved selected = new ChatModels.Resolved(
             new Selection("studio", "Studio", "test", "v1", null, ChatOutputType.IMAGE), target, null);
     private final byte[] bytes = {1, 2};
+    private final ChatRunTransactions tx = mock(ChatRunTransactions.class);
+    private final ChatRedis redis = mock(ChatRedis.class);
+    private String worker;
+    private ChatRunStatus status = ChatRunStatus.RUNNING;
 
-    @Test
-    void cancellationOnAnotherNodeDuringAdmissionPreventsProviderCall() throws Exception {
-        var tx = mock(ChatRunTransactions.class);
-        var redis = mock(ChatRedis.class);
+    private void allowClaim() {
+        var now = LocalDateTime.now();
+        when(tx.claim(eq("r"), anyString())).thenAnswer(invocation -> {
+            worker = invocation.getArgument(1);
+            return new Lease(now, now.plusSeconds(30), now.plusSeconds(60));
+        });
+        when(tx.run("r")).thenAnswer(invocation -> new Run("r", "s", "question", "answer", "key", "hash",
+                status, worker, null, now.plusSeconds(30), now.plusSeconds(60), 0,
+                ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE, null));
+        when(tx.prompt("question")).thenReturn("prompt");
+    }
+
+    private void runWorker() throws InterruptedException {
         var models = mock(ChatModels.class);
         var settings = mock(ChatSettings.class);
         when(settings.generationSlots()).thenReturn(1);
         when(settings.pendingSlots()).thenReturn(1);
-        var worker = new AtomicReference<String>();
-        var status = new AtomicReference<>(ChatRunStatus.RUNNING);
-        var now = LocalDateTime.now();
-        when(tx.claim(eq("r"), anyString())).thenAnswer(invocation -> {
-            worker.set(invocation.getArgument(1));
-            return new Lease(now, now.plusSeconds(30), now.plusSeconds(60));
-        });
-        when(tx.run("r")).thenAnswer(invocation -> new Run("r", "s", "question", "answer", "key", "hash",
-                status.get(), worker.get(), null, now.plusSeconds(30), now.plusSeconds(60), 0,
-                ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE, null));
-        when(tx.prompt("question")).thenReturn("prompt");
         when(models.forRun("r")).thenReturn(selected);
-        when(redis.mayStart()).thenAnswer(invocation -> {
-            status.set(ChatRunStatus.CANCELLED);
-            return true;
-        });
         var generation = new ChatGenerationService(tx, null, redis, null, settings, models, images, null, metrics, null);
         try {
             var done = new CountDownLatch(1);
             generation.enqueue("r", "owner", Instant.now().plusSeconds(60), done::countDown);
             assertThat(done.await(3, TimeUnit.SECONDS)).isTrue();
-            verify(redis).mayStart();
-            verify(tx).finish("r", worker.get(), ChatRunStatus.INTERRUPTED, ChatError.GENERATION_PAUSED,
-                    null, null, null, null);
-            verifyNoInteractions(model, files);
         } finally {
             generation.shutdown();
         }
+    }
+
+    @Test
+    void cancellationOnAnotherNodeDuringAdmissionPreventsProviderCall() throws Exception {
+        allowClaim();
+        when(redis.mayStartRun("owner", "r")).thenAnswer(invocation -> {
+            status = ChatRunStatus.CANCELLED;
+            return true;
+        });
+        runWorker();
+        verify(redis).mayStartRun("owner", "r");
+        verify(tx).finish("r", worker, ChatRunStatus.INTERRUPTED, ChatError.GENERATION_PAUSED,
+                null, null, null, null);
+        verifyNoInteractions(model, files);
+    }
+
+    @Test
+    void lostClaimAcknowledgementNeverStartsTheProvider() throws Exception {
+        when(tx.claim(eq("r"), anyString())).thenThrow(new TransactionSystemException("lost claim reply"));
+        runWorker();
+        verify(tx).claim(eq("r"), anyString());
+        verify(redis).releaseRun("owner", "r", false);
+        verifyNoInteractions(model, files);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lostFinishAcknowledgementOnlyRepeatsTheWriteIfStillRunning(boolean committed) throws Exception {
+        allowClaim();
+        when(redis.mayStartRun("owner", "r")).thenReturn(true);
+        when(model.generate(eq("r"), eq(target), eq("prompt"), anyLong(), any()))
+                .thenReturn(new OpenAiImageModel.Result(bytes, "provider", null));
+        when(files.stageGenerated(eq("owner"), eq(bytes), any())).thenReturn("image");
+        when(tx.finish(eq("r"), anyString(), eq(ChatRunStatus.COMPLETED), isNull(), isNull(), isNull(),
+                eq("provider"), eq("image")))
+                .thenThrow(new TransactionSystemException("lost finish reply"))
+                .thenReturn(new Finalized("r", ChatRunStatus.COMPLETED, ChatDeliveryMode.STREAM, null, true, null));
+        var current = mock(View.class);
+        when(current.status()).thenReturn(committed ? ChatRunStatus.COMPLETED : ChatRunStatus.RUNNING);
+        when(tx.view("r", null)).thenReturn(current);
+
+        runWorker();
+        var order = inOrder(tx);
+        order.verify(tx).finish("r", worker, ChatRunStatus.COMPLETED, null, null, null, "provider", "image");
+        order.verify(tx).view("r", null);
+        if (!committed) {
+            order.verify(tx).finish("r", worker, ChatRunStatus.COMPLETED, null, null, null, "provider", "image");
+        }
+        order.verifyNoMoreInteractions();
+        verify(model).generate(eq("r"), eq(target), eq("prompt"), anyLong(), any());
+        verify(files).stageGenerated(eq("owner"), eq(bytes), any());
+        verifyNoMoreInteractions(model, files);
     }
 
     @Test

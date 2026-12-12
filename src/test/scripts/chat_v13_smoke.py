@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 import base64
+import hashlib
 import json
 import os
 import re
@@ -524,6 +525,11 @@ def exercise_continuation(a, b, owner, stranger):
     assert api(b, path + "/messages", owner, 200)["messages"][-1]["errorCode"] == "OUTPUT_LIMIT"
     intent = {"clientRequestId": "continue-once"}
     assert api(b, source + "/continue", stranger, 404, intent) == "NOT_FOUND"
+    changed = dict(intent, modelVersion="obsolete")
+    assert api(b, source + "/continue", owner, 400, changed) == "MODEL_CHANGED"
+    assert api(a, source + "/regenerate", owner, 400,
+               dict(intent, attachmentIds=[str(uuid.uuid4())])) == "VALIDATION_FAILED"
+    assert len(Model.requests) == before + 1
     Model.pause.clear()
     try:
         def submit(base):
@@ -535,6 +541,7 @@ def exercise_continuation(a, b, owner, stranger):
         job = results[0][1]
         assert results[1][1]["runId"] == job["runId"] and job["userMessageId"] == first["userMessageId"]
         assert api(a, source + "/regenerate", owner, 409, intent) == "KEY_CONFLICT"
+        assert api(b, source + "/continue", owner, 409, changed) == "KEY_CONFLICT"
         resumed = PREFIX + "/runs/" + job["runId"]
         with request(b, resumed + "/events", owner, accept="text/event-stream") as stream:
             delta = frame(stream)
@@ -580,11 +587,11 @@ def exercise_empty_answers(a, b, owner):
 
 
 def exercise_worker_exit(a, b, key, worker):
-    def submit(user):
+    def submit(user, base=a):
         token = jwt(key, user)
-        path = PREFIX + "/sessions/" + api(a, PREFIX + "/sessions", token, 201, {})["id"]
+        path = PREFIX + "/sessions/" + api(base, PREFIX + "/sessions", token, 201, {})["id"]
         data = {"clientRequestId": user, "text": user}
-        run_id = api(a, path + "/runs", token, 202, data)["runId"]
+        run_id = api(base, path + "/runs", token, 202, data)["runId"]
         return token, path, data, run_id
 
     def state(item):
@@ -629,6 +636,25 @@ def exercise_worker_exit(a, b, key, worker):
     assert len(Model.requests) == 5
     print("Worker exit: running quota held until expiry, new request succeeds afterwards without redispatch.")
 
+    # Lose only the queued task's reservation while the deployment gate stays open.
+    Model.pause.clear()
+    try:
+        occupied = submit("occupied", b)
+        until(lambda: len(Model.requests), lambda n: n == 6)
+        queued = submit("lost-slot", b)
+        assert state(queued)["status"] == "PENDING"
+        fields = (ISSUER.encode(), b"lost-slot")
+        owner = hashlib.sha256(b"".join(len(x).to_bytes(4, "big") + x for x in fields)).hexdigest()
+        slot = NAMESPACE + ":chat:v13:account:{" + owner + "}:generation"
+        assert redis("ZREM", slot, queued[3]) == b":1\r\n"
+    finally:
+        Model.pause.set()
+    until(lambda: state(occupied), lambda s: s["status"] == "COMPLETED")
+    lost = until(lambda: state(queued), lambda s: s["status"] not in ("PENDING", "RUNNING"))
+    assert (lost["status"], lost["errorCode"]) == ("INTERRUPTED", "GENERATION_PAUSED"), lost
+    assert len(Model.requests) == 6
+    print("Quota loss: queued task without a reservation never reached the model.")
+
 
 def exercise_degraded_readiness(healthy, degraded, owner):
     with request(degraded, "/actuator/health/readiness", None) as response:
@@ -670,6 +696,18 @@ def exercise_inputs(a, b, key, owner, stranger):
         assert response.status == 200
         spec = json.load(response)
     paths = spec["paths"]
+    schemas = spec["components"]["schemas"]
+    for name, required in {
+        "Credentials": {"username", "password"}, "CreateUser": {"username", "password"},
+        "Send": {"text", "clientRequestId"}, "Regenerate": {"clientRequestId"},
+        "ContinueReply": {"clientRequestId"}, "Compact": {"clientRequestId", "modelId", "modelVersion"},
+        "Registration": {"displayName", "reasoningEfforts"}, "RenameSession": {"title"},
+        "CreateSession": set(),
+    }.items():
+        assert set(schemas[name].get("required", [])) == required, name
+    assert "attachmentIds" in schemas["Send"]["properties"]
+    assert "attachmentIds" not in schemas["Regenerate"]["properties"]
+    assert "modelVersion" in schemas["ContinueReply"]["properties"]
     assert {"post", "put"} <= set(paths["/api/chat/admin/models/{id}"])
     assert spec["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
     for path in (PREFIX + "/sessions", "/api/chat/admin/models/{id}", "/api/user/admin/users"):
@@ -677,6 +715,9 @@ def exercise_inputs(a, b, key, owner, stranger):
     for action in ("login", "session", "logout"):
         operation = paths["/api/user/h5/" + action]["post"]
         assert not operation.get("security"), action
+        if action != "login":
+            body = operation["requestBody"]["content"]["application/json"]["schema"]
+            assert body["type"] == "object" and body["example"] == {}, action
         header = next(p for p in operation["parameters"] if p["name"] == "X-H5-Client")
         assert header["in"] == "header" and header["required"] and header["schema"]["enum"] == ["web"]
     for path in (PREFIX + "/sessions", PREFIX + "/attachments", "/api/user/admin/users"):
@@ -686,6 +727,12 @@ def exercise_inputs(a, b, key, owner, stranger):
         responses = paths[PREFIX + suffix]["post"]["responses"]
         schema = responses["202"]["content"]["application/json"]["schema"]
         assert schema and schema == responses["200"]["content"]["application/json"]["schema"], suffix
+        for status in ("400", "401", "404", "409", "429", "503"):
+            error = responses[status]["content"]["application/json"]["schema"]
+            assert error["$ref"] == "#/components/schemas/ApiFailureSchema", (suffix, status)
+        assert "Retry-After" in responses["429"]["headers"]
+    failure = schemas["ApiFailureSchema"]
+    assert "data" in failure["required"] and failure["properties"]["data"]["type"] == "null"
     events = paths[PREFIX + "/runs/{id}/events"]["get"]["responses"]
     assert "text/event-stream" in events["200"]["content"] and "content" not in events["204"]
     sessions = PREFIX + "/sessions/{id}/"
@@ -697,7 +744,7 @@ def exercise_inputs(a, b, key, owner, stranger):
     for endpoint, code in (("compact", "202"), ("delete", "200"), ("rename", "200")):
         operation = spec["paths"][sessions + endpoint]["post"]
         assert code in operation["responses"], operation
-    history_fields = spec["components"]["schemas"]["MessageResult"]["properties"]
+    history_fields = schemas["MessageResult"]["properties"]
     assert "errorCode" in history_fields and "providerRequestId" not in history_fields
     public_fields = {"id", "messageSeq", "role", "body", "createdAt", "runId", "status", "snapshotSeq",
                      "errorCode", "modelId", "modelName", "provider", "reasoningEffort", "outputType",

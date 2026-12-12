@@ -144,7 +144,8 @@ public class ChatCompactionService {
             String session = accepted.job().request().session();
             var messages = planner.messages(session, accepted.old(), accepted.plan());
             var selected = tx.authorize(session, options, accepted.old());
-            if (!redis.mayStart() || !config.enabled() || !expiry.isAfter(Instant.now()) || !jobs.valid(id, owner)) {
+            if (!config.enabled() || !redis.mayStartCompaction(owner, id)
+                    || !jobs.valid(id, owner) || !expiry.isAfter(Instant.now())) {
                 throw new ChatFailure(ChatError.GENERATION_PAUSED);
             }
             var timeout = Duration.ofNanos(accepted.deadline() - System.nanoTime());

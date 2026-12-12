@@ -13,7 +13,7 @@
 | `trigger-percent` | `85` | 占用达到阈值时检查压缩收益，最大 100 |
 | `target-percent` | `40` | 摘要与保留原文的目标占用，须低于触发阈值 |
 | `max-summary-tokens` | `2048` | 与目标模型的输出预留取较小值，再按候选长度收窄 |
-| `timeout` | `30s` | 从任务受理算起，覆盖排队、调用和发布，范围 1 ms～5 分钟 |
+| `timeout` | `30s` | 从申请账号名额开始，覆盖受理、排队、调用和发布，范围 1 ms～5 分钟 |
 
 **回退。** 仅停止自动触发时关闭 `automatic`。完全停用时将[准入](../README.md#文本对话-api)设为 `PAUSED`，关闭 `enabled` 并重启所有实例，确认旧实例已退出后再恢复准入。此时使用原文窗口，仍可核对已有回执。保留消息、摘要、任务和迁移记录。已发出的模型请求无法通过开关撤回。
 
@@ -40,9 +40,9 @@
 
 [V9 迁移](../src/main/resources/db/migration/chat/V9__chat_context_compaction.sql)创建两张表。`chat_session_summary` 以 `session_id` 为主键，保存当前正文、覆盖边界、版本和接收方。`chat_compaction_job` 按 **`(session_id, automatic, request_key)` 唯一**，保存请求指纹、模型版本、接收方、基准版本、目标序号、期限、状态和用量。压缩不占 `active_run_id`，不改变消息和会话排序。[删除会话](chat-v1.3.md#数据与可见性)时保留两表数据。
 
-- **受理。** [压缩服务](../src/main/java/com/example/platform/chat/service/ChatCompactionService.java)每实例最多执行 1 个、等待 1 个。同一账号最多占 2 个压缩名额，频率按 `chat.requests-per-minute` 独立计数。容量不足时手动请求返回 429，自动任务跳过。`chat.compaction.timeout` 从申请账号名额开始计时，等待 Redis、会话锁和受理后排队都消耗这段预算。
+- **受理。** [压缩服务](../src/main/java/com/example/platform/chat/service/ChatCompactionService.java)每实例最多执行 1 个、等待 1 个。同一账号最多占 2 个压缩名额，频率按 `chat.requests-per-minute` 独立计数。容量不足时手动请求返回 429，自动任务跳过。等待 Redis 和会话锁也消耗 `chat.compaction.timeout` 预算。
 - **去重。** [受理事务](../src/main/java/com/example/platform/chat/service/ChatCompactionTransactions.java)使用 `READ COMMITTED`，锁定本人会话后复查原键，清理过期状态，排除其他活动压缩，冻结区间和模型。手动跳过也保存回执。自动使用来源生成任务 ID，同一会话已尝试过的基准版本和目标序号组合不再自动调用。
-- **外发。** 提交后条件认领 `PENDING → RUNNING`。事务外读取正文，调用前复核身份有效期、会话、模型版本、任务期限与 Redis 准入。已完成的文字历史或旧摘要涉及其他接收方时，自动压缩跳过，手动需同时满足[部署策略与本次确认](chat-enhancements-implementation.md)。不自动切换模型。
+- **外发。** 提交后条件认领 `PENDING → RUNNING`。事务外读取正文，调用前复核模型版本、Redis 准入和本任务的压缩名额。查完会话与任务状态后再检查凭证有效期和剩余时间。已完成的文字历史或旧摘要涉及其他接收方时，自动压缩跳过，手动需同时满足[部署策略与本次确认](chat-enhancements-implementation.md)。不自动切换模型。
 - **收尾。** [条件更新](../src/main/resources/mybatis/chat/CompactionMapper.xml)要求任务未过期、会话有效，首次插入依靠主键，后续按版本和递增边界更新。摘要与 `COMPLETED` 同事务提交。期间新增消息不影响已冻结区间。无收益记 `SKIPPED`，输出超限后停止累积正文，在原时限内继续读取用量。投递或调用失败记 `FAILED`。过期任务查询显示失败，下次受理时落库，不接管或自动重发。
 
 ## 5. H5 与 HTTP 契约

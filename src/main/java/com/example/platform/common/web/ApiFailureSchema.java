@@ -1,4 +1,4 @@
-package com.example.platform.admin.dto.response;
+package com.example.platform.common.web;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 

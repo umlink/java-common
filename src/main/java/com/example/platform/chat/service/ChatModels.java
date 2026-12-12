@@ -148,6 +148,11 @@ public class ChatModels {
         Resolved result = options.modelId() == null && old != null
                 ? resolve(old.modelId(), old.modelVersion(), old.effort())
                 : resolve(options.modelId(), options.modelVersion(), options.reasoningEffort());
+        // A continuation can pin the confirmed destination, never replace the original model.
+        if (options.continuation() && options.modelVersion() != null
+                && !options.modelVersion().equals(result.selection().modelVersion())) {
+            throw new ChatFailure(ChatError.MODEL_CHANGED);
+        }
         if (result.selection().outputType() != options.outputType()
                 || retry != null && (old == null ? ChatOutputType.TEXT : old.outputType()) != options.outputType()) {
             throw new ChatFailure(ChatError.INVALID_INPUT);

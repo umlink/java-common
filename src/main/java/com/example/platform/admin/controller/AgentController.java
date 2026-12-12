@@ -1,12 +1,12 @@
 package com.example.platform.admin.controller;
 
 import com.example.platform.admin.dto.request.CreateAgentRequest;
-import com.example.platform.admin.dto.response.ApiFailureSchema;
 import com.example.platform.admin.dto.response.CreatedAgent;
 import com.example.platform.agent.AgentModule;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.common.web.ApiError;
+import com.example.platform.common.web.ApiFailureSchema;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import io.swagger.v3.oas.annotations.Operation;

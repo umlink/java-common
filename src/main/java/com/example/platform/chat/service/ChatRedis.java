@@ -47,6 +47,13 @@ public class ChatRedis {
             if current < ttl then redis.call('PEXPIRE', KEYS[1], ttl + 1000) end
             return 1
             """, Long.class);
+    // Other reservations can keep the key alive long after this member has expired.
+    private static final DefaultRedisScript<Boolean> RESERVED = new DefaultRedisScript<>("""
+            local untilMs = redis.call('ZSCORE', KEYS[1], ARGV[1])
+            if not untilMs then return false end
+            local t = redis.call('TIME')
+            return tonumber(untilMs) > t[1] * 1000 + math.floor(t[2] / 1000)
+            """, Boolean.class);
     private static final DefaultRedisScript<Long> RELEASE = new DefaultRedisScript<>("""
             redis.call('ZREM', KEYS[1], ARGV[1])
             if ARGV[2] == 'true' then redis.call('ZREM', KEYS[2], ARGV[1]) end
@@ -86,7 +93,7 @@ public class ChatRedis {
     private void reserve(String owner, String id, int max, long ttl, String type) {
         try {
             // The deployment gate is not in the account hash slot; the worker rechecks before the call.
-            if (("generation".equals(type) || "compaction".equals(type)) && !mayStart()) {
+            if (("generation".equals(type) || "compaction".equals(type)) && !admissionOpen()) {
                 throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
             }
             var result = redis.execute(RESERVE, List.of(slots(owner, type), rate(owner, type)), id,
@@ -102,9 +109,25 @@ public class ChatRedis {
         }
     }
 
-    public boolean mayStart() {
+    private boolean admissionOpen() {
         String gateValue = redis.opsForValue().get(gate());
         return !"PAUSED".equals(gateValue) && (!settings.requireHardQuota() || "OPEN".equals(gateValue));
+    }
+
+    boolean mayStartRun(String owner, String id) {
+        return mayStart(owner, id, "generation");
+    }
+
+    boolean mayStartCompaction(String owner, String id) {
+        return mayStart(owner, id, "compaction");
+    }
+
+    private boolean mayStart(String owner, String id, String type) {
+        try {
+            return admissionOpen() && Boolean.TRUE.equals(redis.execute(RESERVED, List.of(slots(owner, type)), id));
+        } catch (DataAccessException ex) {
+            return false;
+        }
     }
 
     public void releaseRun(String owner, String id, boolean releaseFrequency) {

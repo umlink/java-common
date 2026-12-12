@@ -28,7 +28,7 @@ public final class ChatInputs {
             if (attachmentIds.size() > 4 || attachmentIds.stream().anyMatch(id -> !ChatIdentity.validId(id))
                     || new HashSet<>(attachmentIds).size() != attachmentIds.size()
                     || (reasoningEffort != null && !reasoningEffort.matches("[a-z]{1,16}"))
-                    || (modelId == null && (modelVersion != null || reasoningEffort != null))
+                    || (modelId == null && (reasoningEffort != null || !continuation && modelVersion != null))
                     || (modelId != null && (modelVersion == null || !modelId.matches("[a-z0-9_-]{1,64}")))) {
                 throw new ChatFailure(ChatError.INVALID_INPUT);
             }
@@ -40,7 +40,7 @@ public final class ChatInputs {
             if (continuation) operation = "continue";
             if (outputType == ChatOutputType.IMAGE) operation = "image-" + operation;
             String payload = retry == null ? text : retry;
-            if (modelId == null && attachmentIds.isEmpty() && !allowProviderChange) {
+            if (modelId == null && modelVersion == null && attachmentIds.isEmpty() && !allowProviderChange) {
                 return ChatIdentity.digest(operation, session, payload);
             }
             return ChatIdentity.digest(operation, session, payload, Objects.toString(modelId, ""),

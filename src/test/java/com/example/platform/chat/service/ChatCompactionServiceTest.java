@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatCatalog;
@@ -36,6 +37,11 @@ import org.mockito.ArgumentCaptor;
 
 class ChatCompactionServiceTest {
     private final CompactionSettings config = new CompactionSettings(true, false, 85, 40, 2048, Duration.ofSeconds(30));
+
+    private final ChatCompactionTransactions tx = mock(ChatCompactionTransactions.class);
+    private final CompactionMapper jobs = mock(CompactionMapper.class);
+    private final ChatRedis redis = mock(ChatRedis.class);
+    private final ChatModel model = mock(ChatModel.class);
 
     @Test
     void oldSummaryDoesNotMakeASmallIncrementWorthAnotherCall() {
@@ -65,10 +71,9 @@ class ChatCompactionServiceTest {
     @Test
     void acceptingAJobDoesNotRestartItsReservationTimeout() {
         var chat = mock(ChatMapper.class);
-        var jobs = mock(CompactionMapper.class);
         var models = mock(ChatModels.class);
         var planner = mock(CompactionPlanner.class);
-        var tx = new ChatCompactionTransactions(chat, jobs, models, planner, mock(ChatSettings.class), config);
+        var transactions = new ChatCompactionTransactions(chat, jobs, models, planner, mock(ChatSettings.class), config);
         var options = new Options("default", "version", null, List.of(), false);
         var selected = mock(ChatModels.Resolved.class);
         when(chat.lockSession("s", "owner")).thenReturn(new Session("s", "owner", "", null, null, null, 5));
@@ -77,33 +82,50 @@ class ChatCompactionServiceTest {
                 .thenReturn(new CompactionPlanner.Plan(1, 1200, 1199, 280, null));
 
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        var accepted = tx.accept("owner", "j", new Request("s", false, "manual", "hash"), options, deadline);
+        var accepted = transactions.accept("owner", "j", new Request("s", false, "manual", "hash"), options, deadline);
         assertThat(accepted.deadline()).isEqualTo(deadline);
         var remaining = ArgumentCaptor.forClass(Long.class);
         verify(jobs).insert(eq(accepted.job()), isNull(), remaining.capture());
         assertThat(remaining.getValue()).isBetween(1L, 10000L);
     }
 
-    @Test
-    void oversizedSummaryStillRecordsFinalUsageWithoutPublishing() throws Exception {
-        var tx = mock(ChatCompactionTransactions.class);
-        var jobs = mock(CompactionMapper.class);
-        var redis = mock(ChatRedis.class);
-        var model = mock(ChatModel.class);
-        var call = mock(ChatModel.Call.class);
-        var planner = mock(CompactionPlanner.class);
+    private ChatCompactionService readyToSummarize() {
         var job = new Job("j", new Request("s", false, "manual", "hash"), null, 0, 1);
         var plan = new CompactionPlanner.Plan(1, 1200, 1199, 280, null);
-        var usage = new Usage(275, 217, 492);
         when(tx.accept(anyString(), anyString(), any(), any(), anyLong())).thenReturn(
                 new Accepted("j", job, null, plan, System.nanoTime() + config.timeout().toNanos()));
         when(jobs.claim("j")).thenReturn(1);
         when(jobs.valid("j", "owner")).thenReturn(true);
-        when(redis.mayStart()).thenReturn(true);
+        when(redis.mayStartCompaction("owner", "j")).thenReturn(true);
+        return new ChatCompactionService(config, tx, jobs, redis, model, mock(CompactionPlanner.class));
+    }
+
+    @Test
+    void expiryDuringFinalJobLookupPreventsSummaryCall() {
+        var service = readyToSummarize();
+        try {
+            when(jobs.valid("j", "owner")).thenAnswer(invocation -> {
+                Thread.sleep(100);
+                return true;
+            });
+            service.compact("owner", Instant.now().plusMillis(50), "s", "manual", "default", "version", false);
+            verify(redis, timeout(3000)).releaseCompaction("owner", "j", false);
+            verify(jobs).valid("j", "owner");
+            verify(jobs).finish("j", "FAILED", "GENERATION_PAUSED", null, null);
+            verifyNoInteractions(model);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void oversizedSummaryStillRecordsFinalUsageWithoutPublishing() throws Exception {
+        var service = readyToSummarize();
+        var call = mock(ChatModel.Call.class);
+        var usage = new Usage(275, 217, 492);
         when(model.summarize(anyString(), any(), any(), any(), anyInt())).thenReturn(call);
         when(call.next(any())).thenReturn(new ChatModel.Delta("大".repeat(400)), new ChatModel.Delta("末尾"),
                 new ChatModel.End(ChatRunStatus.COMPLETED, null, usage, null));
-        var service = new ChatCompactionService(config, tx, jobs, redis, model, planner);
         try {
             service.compact("owner", Instant.now().plusSeconds(60), "s", "manual", "default", "version", false);
             verify(jobs, timeout(3000)).finish("j", "SKIPPED", "NO_SAVINGS", null, usage);

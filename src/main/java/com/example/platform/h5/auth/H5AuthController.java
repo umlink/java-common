@@ -10,6 +10,7 @@ import com.example.platform.user.service.H5SessionService.Access;
 import com.example.platform.user.web.UserAuthErrors;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -57,6 +58,8 @@ public class H5AuthController {
     }
 
     @PostMapping(path = "/session", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+            schema = @Schema(type = "object", example = "{}")))
     @Parameter(name = UserRoutes.AUTH_HEADER, in = ParameterIn.HEADER, required = true,
             schema = @Schema(allowableValues = WEB_CLIENT))
     public ResponseEntity<ApiResponse<Access>> session(HttpServletRequest request, HttpServletResponse response) {
@@ -65,6 +68,8 @@ public class H5AuthController {
     }
 
     @PostMapping(path = "/logout", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+            schema = @Schema(type = "object", example = "{}")))
     @Parameter(name = UserRoutes.AUTH_HEADER, in = ParameterIn.HEADER, required = true,
             schema = @Schema(allowableValues = WEB_CLIENT))
     public ResponseEntity<ApiResponse<Void>> logout(HttpServletRequest request, HttpServletResponse response) {
@@ -121,5 +126,6 @@ public class H5AuthController {
         return builder.body(ApiResponse.success(data, response.getHeader(ApiResponse.TRACE_HEADER)));
     }
 
+    @Schema(requiredProperties = {"username", "password"})
     public record Credentials(String username, String password) {}
 }
