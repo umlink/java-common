@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="944" viewBox="0 0 1440 944" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">聊天功能全貌</title>
-  <desc id="desc">从 H5 首发、续聊与任务控制，到 Spring Boot 受理、模型生成，再到 MySQL 快照和 Redis 增量经 HTTP 与 SSE 回到页面。发送结果未知用原键重试，页面断线从主库恢复。</desc>
+  <title id="title">文字对话主链路</title>
+  <desc id="desc">从 H5 首发、续聊与任务控制，到 Spring Boot 受理、模型生成，再到 MySQL 快照和 Redis 增量经 HTTP 与 SSE 回到页面。发送结果未知时用原参数和原键重试，页面断线从主库恢复。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 10 5 0 10 2.5 5Z" fill="#506079"/>
@@ -23,7 +23,7 @@
     </style>
   </defs>
   <rect width="1440" height="944" fill="#fff"/>
-  <text class="title" x="40" y="59">聊天功能全貌</text>
+  <text class="title" x="40" y="59">文字对话主链路</text>
   <text class="subtitle" x="41" y="92">一次发送如何成为模型回复，以及页面如何在断线、取消或重试后得到一致的正文</text>
 
   <text class="section" x="40" y="142">发送与任务执行</text>
@@ -33,7 +33,7 @@
   <text class="heading" x="58" y="205">H5 用户操作</text>
   <text class="body" x="58" y="237">登录、恢复登录态、退出</text>
   <text class="body" x="58" y="265">新建本地草稿，首发后进入会话</text>
-  <text class="body" x="58" y="293">续聊、停止、手动重新生成</text>
+  <text class="body" x="58" y="293">续聊、停止、重新生成与续写</text>
 
   <path class="edge" d="M336 244H392"/>
   <text class="small" text-anchor="middle" x="365" y="228">写请求</text>
@@ -95,7 +95,7 @@
 
   <path class="line" d="M40 811H1400"/>
   <text class="section" x="40" y="843">异常与恢复</text>
-  <text class="body" x="200" y="843">发送结果未知 → 原文、原键重试</text>
+  <text class="body" x="200" y="843">发送结果未知 → 原参数、原键重试</text>
   <text class="body" x="680" y="843">Redis 写流失败 → 有资格的在途任务改用 HTTP 快照轮询</text>
   <text class="body" x="200" y="877">主动停止 → 保留已提交正文，释放会话占位</text>
   <text class="body" x="680" y="877">最新回复失败、中断或已取消 → 复用原问题，用新键重新生成</text>

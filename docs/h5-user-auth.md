@@ -1,31 +1,29 @@
 # H5 用户与登录
 
-H5 用户由管理员开通。页面不提供注册，不生成默认账号，不复用 H5 用户 JWT 访问管理接口。H5 与 Admin 继续共用一份 Spring Boot JAR，但权限链独立。
+管理员开通 H5 账号，无默认账号或公开注册。H5 和 Admin 共用一个 Spring Boot JAR，令牌与权限独立。聊天使用 Bearer JWT，登录会话 Cookie 仅供 H5 认证接口使用。
 
 ## 启用
 
-- 使用 `chat,h5-auth` profiles，并配置现有 MySQL、Redis、模型与接纳开关。用户迁移是 `V3__create_h5_user.sql`，不改已有会话和 Agent 数据。
-- `CHAT_JWT_ISSUER`、`CHAT_JWT_AUDIENCE` 同时约定本地 H5 JWT 的签发和验证。各实例使用同一组外部挂载的 RSA 密钥：`H5_JWT_PRIVATE_KEY=file:/绝对路径/h5-private.pem`（PKCS#8），`H5_JWT_PUBLIC_KEY=file:/绝对路径/h5-public.pem`（SPKI），至少 2048 位。不要把私钥写进 Git、JAR 或前端环境变量。不开启 `h5-auth` 时，`chat` 仍按已有外部 JWKS 配置使用。
-- 设置现有管理端的 `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE`、`AGENT_JWT_JWK_SET_URI`。必须使用来自管理端签发机构的有效访问令牌，且具有独立的 `user.write` scope。管理端凭证发放沿用现有身份系统，本功能不会自行发放管理员权限。
-- 浏览器端用 HTTPS 同源访问 `/chat/` 与 API。测试仅在直连 IPv4 loopback 时可显式启用 `H5_ALLOW_INSECURE_LOOPBACK_COOKIE=true`，使用不同的开发 Cookie 名称。生产保持关闭。代理不缓存认证 JSON 或 SSE；管理入口按部署策略限制网络访问和请求体大小。
+1. 使用 `chat,h5-auth`，按[文本对话 API](../README.md#文本对话-api)配置 MySQL、Redis、模型及接纳开关。账号表由 [V3](../src/main/resources/db/migration/user/V3__create_h5_user.sql) 创建。仅开启 `chat` 时仍使用外部 JWKS 验证用户令牌。
+2. 各实例共用 `CHAT_JWT_ISSUER`、`CHAT_JWT_AUDIENCE` 和至少 2048 位的 RSA 密钥对。设置 `H5_JWT_PRIVATE_KEY=file:/绝对路径/h5-private.pem`（PKCS#8）与 `H5_JWT_PUBLIC_KEY=file:/绝对路径/h5-public.pem`（SPKI）。密钥由外部挂载，私钥不得写入 Git、JAR 或前端环境变量。
+3. 配置管理端 `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE` 与 `AGENT_JWT_JWK_SET_URI`。建号令牌由管理端身份系统签发，须有 `user.write` 权限。账号密码通过安全渠道交接，不写入示例或日志。
+4. 通过同源 HTTPS 访问 `/chat/` 与 API。代理不缓存认证响应或 SSE，限制管理入口和请求体大小。本地 HTTP 测试可设 `H5_ALLOW_INSECURE_LOOPBACK_COOKIE=true`，仅当主机为 `localhost` 或 `127.0.0.1` 且连接来源为 `127.0.0.1` 时使用开发 Cookie。生产保持关闭。
 
 ## API
 
-以下为默认路径，接受项目统一的 JSON 响应。示例凭据由管理员通过安全渠道交接，不写入示例配置或运行日志。
+以下均使用 JSON 和项目统一响应。三个 H5 认证接口要求 `Content-Type: application/json` 和 `X-H5-Client: web`，若有 `Sec-Fetch-Site` 则只能为 `same-origin`。不开放跨域访问。
 
-| 接口 | 调用与返回 |
+| 默认路径 | 请求与结果 |
 | --- | --- |
-| `POST /api/user/admin/users` | 管理端 Bearer JWT + `user.write`，JSON `username`、`password`。返回 `201` 和用户 ID、账号；账号已存在为 `409`。H5 JWT 不可调用。 |
-| `POST /api/user/h5/login` | 同源 JSON，`username`、`password`；成功返回 `userId`、短期 `accessToken`，并写入 HttpOnly 会话 Cookie。无效账号和密码的返回相同。 |
-| `POST /api/user/h5/session` | 同源 JSON 空对象和会话 Cookie，返回当前用户的新访问令牌。刷新或令牌到期时恢复；会话失效返回 `401`。 |
-| `POST /api/user/h5/logout` | 同源 JSON 空对象，销毁服务端会话并清除 Cookie。不把退出当成取消模型任务。 |
+| `POST /api/user/admin/users` | 管理端 Bearer JWT，提交 `username`、`password`。201 返回用户 ID 与账号，重复账号为 409 |
+| `POST /api/user/h5/login` | 提交 `username`、`password`，成功返回 `userId`、`accessToken` 并写入会话 Cookie。账号或密码错误使用相同响应 |
+| `POST /api/user/h5/session` | 发送空对象及会话 Cookie，恢复登录并返回新访问令牌。会话失效为 401 |
+| `POST /api/user/h5/logout` | 发送空对象及会话 Cookie，撤销服务端会话并清除 Cookie，不取消生成任务 |
 
-三个 H5 认证操作要求 `Content-Type: application/json` 和请求头 `X-H5-Client: web`，拒绝浏览器标记的跨站请求。不对这些路径开启跨源请求。聊天始终发送 Bearer JWT，不能用 Cookie 访问。
-
-账号名 3–64 位，使用小写 ASCII 字母、数字及 `._-`，首字符需为字母或数字；去掉首尾空白并转小写。管理员设置的密码至少 12 个字符，UTF-8 最多 72 字节，原样校验，不截断。MySQL 仅保存 BCrypt 哈希。Redis 保存有期限的会话索引和登录限流键，不存密码或原始会话令牌。Cookie 默认 Secure、HttpOnly、SameSite=Strict，限定认证路径。前端只把访问令牌留在内存。
-
-当前浏览器会话固定七天，访问 JWT 五分钟。退出立即撤销会话，已签发的 Bearer JWT 自然到期，不延长；需要即时撤销已签发 JWT、账号停用或密码重置时，按新的管理需求另行设计。实际启用时用可信代理治理来源 IP，避免信任用户自填转发头；应用按连接地址及账号与地址组合限流，不替代网关限流。
+- [账号与密码](../src/main/java/com/example/platform/user/service/H5UserService.java)　账号名去首尾空白、转小写后为 3–64 位 ASCII 字母、数字或 `._-`，首字符须为字母或数字。密码至少 12 个 Unicode 码点，不能全为空白，UTF-8 最多 72 字节，原样校验。MySQL 仅保存 BCrypt 哈希。
+- [会话](../src/main/java/com/example/platform/user/service/H5SessionService.java)　有效期固定七天。Cookie 默认 Secure、HttpOnly、SameSite=Strict，仅限认证路径。Redis 以令牌摘要索引会话，不保存原始令牌或密码。访问 JWT 有效期五分钟，仅存于前端内存。退出后已签发的 JWT 仍可用至到期。当前不提供即时撤销 JWT、停用账号或重置密码的管理接口。
+- **登录限流**　每分钟每个连接地址最多 30 次，同一账号与地址组合最多 8 次。超限返回 429。代理需核实来源 IP，勿信任客户端自行填写的转发头，网关另行限流。
 
 ## 验证
 
-在独立测试库和 Redis 上验证：无管理员 scope 创建用户被拒、无公开注册、错误凭据不泄漏账号、两实例共享会话、退出撤销会话、H5 无权访问 Admin、刷新仍能读取原对话。真实登录页和会话走入包的 `/chat/`。
+按[增强联调](chat-enhancements-implementation.md#6-启用与联调)准备含 H5 的 JAR、独立测试库和 Redis。仅测登录与聊天时设置 `CHAT_TEST_LOCAL_AUTH=1`，省略 `CHAT_TEST_INPUTS`。核对建号权限、注册拒绝、无效凭据、跨实例恢复、退出撤销、H5 令牌无法访问 Admin 及刷新后仍可读取原对话。浏览器验证使用 JAR 内的 `/chat/`。

@@ -8,11 +8,11 @@
 
 ## 请求方法
 
-项目自定义业务接口只声明 `GET` 或 `POST`。同一资源有多个 POST 操作时，用路径区分用途，例如 `/agents/search` 和 `/agents/update`。已发布的[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT 兼容入口。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
+业务接口只声明 `GET` 或 `POST`。同一资源的多个 POST 操作用路径区分。已发布的[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT 兼容入口。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
 
-- 简单只读查询用 GET，标识或少量短参数放在路径或查询串中，GET 不使用请求体。
-- 查询条件较多、包含长列表或嵌套筛选，或编码后 URL 可能超过链路限制时，用 POST 并通过 JSON 请求体传参。此类接口仍按查询权限授权，保持业务数据只读。
-- 创建、更新、删除及其他改变业务状态的操作统一用 POST。按操作语义设置权限、状态码及适用的幂等约束。
+- 简单查询用 GET，短参数放在路径或查询串中，不使用请求体。
+- 复杂筛选、长列表或编码后 URL 可能超限时用 POST 和 JSON 请求体。查询仍按查询权限授权，保持业务数据只读。
+- 创建、更新、删除及其他改变业务状态的操作统一用 POST。按操作语义设置权限、状态码及适用的[幂等约束](consistency.md#幂等与重试)。
 
 ## 业务 JSON
 
@@ -35,20 +35,20 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 ## 响应字段
 
-- 按接口用例定义响应 DTO，每个字段须有明确的调用方用途并符合其可见范围。创建、列表和详情分别选取所需字段。禁止直接返回持久化实体或整表字段映射。
-- 新增或变更响应字段时，核对实际 JSON 和 OpenAPI 的字段集合，覆盖内部字段或敏感字段的排除。同步核对[查询选列规则](infrastructure.md#mybatis-plus-与分页)。
+- 按用例定义响应 DTO，创建、列表和详情分别选取调用方需要且有权查看的字段。禁止直接返回持久化实体或整表字段映射。
+- 新增或变更响应字段时核对[查询选列](infrastructure.md#mybatis-plus-与分页)、实际 JSON 与 OpenAPI 的字段集合，验证内部和敏感字段已排除。
 
 ## 分页接口
 
 - 新增页码分页接口默认 `page=1`、`size=20`。入口校验 `page >= 1`、`1 <= size <= 100` 且 `(page - 1) * size` 可用 `long` 表示，非法值返回 `400 / VALIDATION_FAILED`。排序字段由服务端固定或从白名单映射。
 - `ApiResponse.data` 使用本端分页 DTO，包含 `page`、`size`、`records`。公布是否返回 `total`，启用计数且超过末页时保留请求页码并返回空数组。关闭计数时省略 `total`，承诺 `hasNext` 时说明并验证判断依据。
-- 用例把持久化结果转换为业务返回值，HTTP 契约使用项目 DTO。新增分页接口覆盖默认值、非法参数（含偏移溢出）、排序及响应字段。数据库排序和 COUNT 规则见[基础设施](infrastructure.md#mybatis-plus-与分页)。
+- 用例把持久化结果转换为业务返回值。新增分页接口覆盖默认值、非法参数（含偏移溢出）、排序及响应字段。数据库排序和 COUNT 规则见[基础设施](infrastructure.md#mybatis-plus-与分页)。
 
 ## 错误码与验证
 
-同一失败且调用方处理相同，复用[通用码](../../src/main/java/com/example/platform/common/web/ApiError.java)。业务特有码由访问端实现 [ErrorCode](../../src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布码可扩展，原值和含义保持稳定。
+同一失败且调用方处理相同，复用[通用码](../../src/main/java/com/example/platform/common/web/ApiError.java)。新增业务特有码由访问端实现 [ErrorCode](../../src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布的码（含 `KEY_CONFLICT` 等无模块前缀的值）保留原值和含义。
 
-公布每个接口的成功、需特殊处理的错误码及重试条件。客户端先处理 HTTP 语义，再按已知 code 分支，未知码按 HTTP 状态类别处理。超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。现有接口见 [Agent 创建契约](../../README.md#创建-agent)。
+公布各接口的成功结果、特殊错误码及重试条件。客户端先看 HTTP 状态，再按已知 code 分支，未知码按状态类别处理。超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。
 
 ## OpenAPI
 
