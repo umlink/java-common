@@ -141,3 +141,87 @@ export async function checkHistoryWindow(page) {
   await viewport.evaluate(node => { node.scrollTop = 0; });
   await page.getByText("历史消息 0", { exact: true }).waitFor();
 }
+
+export async function checkChatInputs(page) {
+  const ok = (route, data, status = 200) => route.fulfill({ status, json: { code: "OK", data } });
+  const row = i => ({
+    id: "msg-" + i, body: "消息第" + i + "条", messageSeq: i, createdAt: "2026-12-12T00:00:00",
+    role: i % 2 ? "user" : "assistant", runId: i % 2 ? null : "run-" + i, status: i % 2 ? null : "COMPLETED",
+    snapshotSeq: i % 2 ? null : 1, modelId: "vision", provider: "provider-a",
+  });
+  let rows = [row(1), row(2)];
+  await page.route("**/h5/models", route => ok(route, [{
+    modelId: "vision", displayName: "长模型名称-Vision-Example-2026", modelVersion: "v2",
+    provider: "provider-a", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["low"],
+  }]));
+  await page.route("**/sessions/*/messages?*", route => {
+    const before = new URL(route.request().url()).searchParams.get("beforeMessageSeq");
+    const end = before ? Number(before) - 1 : rows.length;
+    const start = Math.max(0, end - 20);
+    return ok(route, { messages: rows.slice(start, end), activeRun: null, nextBeforeMessageSeq: start ? start + 1 : null });
+  });
+  await page.reload();
+  await page.getByText("消息第2条", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "添加附件" }).waitFor();
+  const toolbar = page.locator('[data-slot="chat-composer"] [data-align="block-end"] button');
+  for (const width of [320, 390, 430, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    const boxes = await toolbar.evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
+    assert.equal(boxes.length, 4);
+    assert.ok(boxes.every((box, i) => !i || boxes[i - 1].right <= box.left), "Overlapping controls at " + width);
+    assert.ok(boxes[3].width >= 44 && boxes[3].right <= width);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  let uploads = 0;
+  await page.route("**/h5/attachments", route => ++uploads === 1
+    ? ok(route, { id: "first", fileName: "A.txt", mimeType: "text/plain", byteSize: 1 }, 201)
+    : route.fulfill({ status: 503, json: { code: "DEPENDENCY_UNAVAILABLE" } }));
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await page.locator('input[type=file]').setInputFiles(["A", "B", "C"].map(text => ({
+    name: text + ".txt", mimeType: "text/plain", buffer: Buffer.from(text),
+  })));
+  await page.getByText(/上传未完成.*B.txt.*C.txt/).waitFor();
+  assert.ok(await send.isDisabled());
+  await page.getByRole("button", { name: "移除未上传项" }).click();
+  const run = { runId: "run-4", assistantMessageId: "msg-4", userMessageId: "msg-3" };
+  await page.route("**/sessions/*/runs", route => {
+    assert.deepEqual(route.request().postDataJSON().attachmentIds, ["first"]);
+    rows.push(row(3), row(4));
+    return ok(route, { ...run, status: "PENDING" }, 202);
+  });
+  await page.route("**/runs/run-4", route => ok(route, { ...run, status: "COMPLETED", text: row(4).body,
+    deliveryMode: "STREAM", snapshotSeq: 1, errorCode: null }));
+  await send.click();
+  await page.getByText("消息第4条", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "停止", exact: true }).waitFor({ state: "hidden" });
+  rows = Array.from({ length: 28 }, (_, i) => row(i + 1));
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await page.getByText("消息第28条", { exact: true }).waitFor();
+  const ids = () => page.locator('[data-message-id]').evaluateAll(nodes => nodes.map(n => n.dataset.messageId));
+  assert.deepEqual(await ids(), rows.slice(-20).map(m => m.id));
+  await page.getByRole("button", { name: "加载更早消息" }).click();
+  await page.locator('[data-message-id="msg-1"]').waitFor({ state: "attached" });
+  assert.deepEqual(await ids(), rows.map(m => m.id));
+
+  rows = [row(1), { ...row(2), status: "INTERRUPTED", body: "", reasoningEffort: "high" }];
+  await page.reload();
+  await page.getByText("生成中断", { exact: true }).waitFor();
+  const attempts = [];
+  await page.route("**/runs/run-2/regenerate", route => {
+    attempts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 400, json: { code: attempts.length === 1 ? "CONFIRM_PROVIDER" : "MODEL_CHANGED" } });
+  });
+  page.once("dialog", dialog => dialog.accept());
+  const retry = page.getByRole("button", { name: "重新生成", exact: true });
+  await retry.click();
+  await page.getByText("模型或档位已变更，请刷新后重选").waitFor();
+  assert.deepEqual(Object.keys(attempts[0]), ["clientRequestId"]);
+  assert.deepEqual(attempts[1], { clientRequestId: attempts[1].clientRequestId, allowProviderChange: true });
+  await page.getByRole("combobox", { name: "思考等级" }).click();
+  await page.getByRole("option", { name: "模型默认" }).click();
+  const override = page.waitForRequest("**/runs/run-2/regenerate");
+  await retry.click();
+  const body = (await override).postDataJSON();
+  assert.deepEqual(body, { clientRequestId: body.clientRequestId, modelId: "vision", modelVersion: "v2" });
+}

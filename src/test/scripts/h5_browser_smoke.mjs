@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { checkHistoryWindow, checkStreamDisplay } from "./h5_stream_display.mjs";
+import { checkChatInputs, checkHistoryWindow, checkStreamDisplay } from "./h5_stream_display.mjs";
 import { checkSessionOrdering } from "./h5_session_ordering.mjs";
 
 const require = createRequire(import.meta.url);
@@ -276,6 +276,7 @@ try {
   await checkUnconfirmedSendAfterRestore(page);
   await checkHistoryWindow(page);
   await checkSessionOrdering(page);
+  await checkChatInputs(page);
   await menu.click();
   await drawer.waitFor();
   await drawer.getByRole("button", { name: "退出登录", exact: true }).click();

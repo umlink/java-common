@@ -8,7 +8,7 @@ import { useChatHistory } from "@/hooks/useChatSessions";
 import { useChatRun } from "@/hooks/useChatRun";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import type { Session } from "@/types/chat";
+import type { RunStatus, Session } from "@/types/chat";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList } from "./ChatMessageList";
 import type { DisplayMessage } from "./ChatMessageList";
@@ -26,7 +26,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   const latestAssistant = history?.messages.findLast(message => message.role === ROLE.assistant);
   const inputs = useChatInputs(api, latestAssistant);
   const { run, terminal, error, pending, busy, inserts, resume, send, stop, regenerate } =
-    useChatRun(api, sessionId, refresh, refreshSessions, onStarted, inputs.models);
+    useChatRun(api, sessionId, refresh, refreshSessions, onStarted, inputs.models, history);
 
   useEffect(() => { if (history?.activeRun) resume(history.activeRun); }, [history?.activeRun, resume]);
 
@@ -79,7 +79,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   const retryRun = pending?.kind === "regenerate" ? pending.runId : latestAssistant?.runId;
   const canRegenerate = !active && retryRun && (pending?.kind === "regenerate"
     || (!pending && isRetryable(latestRun?.status ?? latestAssistant?.status ?? null)));
-  const status = error ?? historyError ?? runStatus(active ? run : latestRun)
+  const status = error ?? historyError ?? runStatus(active ? run : latestRun, latestAssistant?.status)
     ?? (sessionId && !history ? "正在加载对话" : null);
   const showWelcome = !active && items.length === 0 && (!sessionId || history !== null);
 
@@ -107,7 +107,7 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-2 pb-2">
             <div role={error || historyError ? "alert" : "status"}
               className={error || historyError ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{status}</div>
-            {canRegenerate && <Button variant="outline" size="sm" className="pointer-events-auto" disabled={busy || inputs.uploading || !inputs.model || inputs.files.length > 0}
+            {canRegenerate && <Button variant="outline" size="sm" className="pointer-events-auto" disabled={busy || (!pending && (!inputs.ready || inputs.files.length > 0))}
               onClick={() => { if (retryRun) void regenerate(retryRun, inputs.retryOptions); }}>{pending?.kind === "regenerate" ? "重试发送" : "重新生成"}</Button>}
           </div>
         )}
@@ -121,17 +121,16 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted }:
   );
 }
 
-function runStatus(run: ReturnType<typeof useChatRun>["run"]) {
-  if (!run) return null;
-  if (run.connection === "recovering" && isActive(run.status)) return "正在恢复对话";
-  switch (run.status) {
+function runStatus(run: ReturnType<typeof useChatRun>["run"], historical?: RunStatus | null) {
+  if (run?.connection === "recovering" && isActive(run.status)) return "正在恢复对话";
+  switch (run?.status ?? historical) {
     case RUN.pending: return "排队中";
     case RUN.running: return "正在生成";
     case RUN.cancelled: return "已停止";
     case RUN.failed: return "生成失败";
     case RUN.interrupted:
-      if (run.errorCode === CHAT_ERROR.queueTimeout) return "排队超时";
-      if (run.errorCode === CHAT_ERROR.outputLimit) return "回复达到输出上限";
+      if (run?.errorCode === CHAT_ERROR.queueTimeout) return "排队超时";
+      if (run?.errorCode === CHAT_ERROR.outputLimit) return "回复达到输出上限";
       return "生成中断";
     default: return null;
   }

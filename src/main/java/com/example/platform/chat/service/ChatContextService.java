@@ -50,7 +50,7 @@ public class ChatContextService {
         return (int) budget;
     }
 
-    List<Input> build(Run run, String owner, ChatModels.Resolved selected) {
+    List<Input> build(Run run, String owner, ChatModels.Resolved selected, Runnable checkActive) {
         var current = mapper.message(run.userMessageId());
         var attachments = files.resolve(owner, run.sessionId(), ChatInputs.ids(current.attachmentIds()), selected.choice(), false);
         String question = prompt(current.body());
@@ -58,6 +58,7 @@ public class ChatContextService {
         List<Map<String, Object>> parts = new ArrayList<>();
         parts.add(Map.of("type", "text", "text", question));
         for (var file : attachments) {
+            checkActive.run();
             boolean image = file.mimeType().startsWith("image/");
             byte[] data = files.read(file);
             if (image) {

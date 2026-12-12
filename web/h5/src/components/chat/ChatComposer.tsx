@@ -21,26 +21,26 @@ interface Props {
   disabled: boolean;
 }
 const desktopKeyboard = "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
-function Picker({ label, options, current, onSelect, locked }: {
+function Picker({ label, options, current, onSelect, locked, inherited }: {
   label: string; options: { label: string; value: string }[]; current: string;
-  onSelect: (value: string) => void; locked: boolean;
+  onSelect: (value: string) => void; locked: boolean; inherited?: boolean;
 }) {
   return (
-    <Select.Root disabled={locked} value={current} items={options}
+    <Select.Root disabled={locked} value={inherited ? null : current} items={options}
       onValueChange={value => { if (value !== null) onSelect(value); }}>
       <Select.Trigger aria-label={label}
-        render={<InputGroupButton variant="outline" size="sm" className="h-8 gap-1 px-2 text-xs" />}>
-        <Select.Value className="max-w-24 truncate" />
+        render={<InputGroupButton variant="outline" size="sm" className="h-8 min-w-0 shrink gap-1 px-2 text-xs" />}>
+        <Select.Value className="max-w-24 truncate" placeholder={options.find(o => o.value === current)?.label ?? "请重选"} />
         <Select.Icon><ChevronDown aria-hidden="true" className="size-3" /></Select.Icon>
       </Select.Trigger>
       <Select.Portal>
         <Select.Positioner side="top" sideOffset={6} align="start" alignItemWithTrigger={false} className="z-20">
-          <Select.Popup className="min-w-32 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          <Select.Popup className="min-w-32 max-w-[var(--available-width)] rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md">
             {options.map(option => (
               <Select.Item key={option.value} value={option.value}
                 className="flex min-h-11 cursor-default items-center justify-between gap-3 rounded-md px-2
                   outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground">
-                <Select.ItemText>{option.label}</Select.ItemText>
+                <Select.ItemText className="min-w-0 [overflow-wrap:anywhere]">{option.label}</Select.ItemText>
                 <Select.ItemIndicator><Check aria-hidden="true" className="size-4" /></Select.ItemIndicator>
               </Select.Item>
             ))}
@@ -58,7 +58,7 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
   const accept = [model?.supportsMultimodal && ".jpg,.jpeg,.png", model?.textFiles && ".txt,.md,.markdown"]
     .filter(Boolean).join(",");
   const canSend = !sending && !active && !disabled && (retrySend ||
-    (inputs.ready && Boolean(draft.trim() || files.length)));
+    (inputs.ready && inputs.sendOptions && Boolean(draft.trim() || files.length)));
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -80,8 +80,12 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
         if (!locked) void inputs.upload(Array.from(e.dataTransfer.files));
       }} data-slot="chat-composer" className="pointer-events-auto mx-auto w-full max-w-3xl"
       aria-label="发送消息" aria-busy={sending}>
+      {inputs.failed && <div role="alert" className="mb-2 flex items-center gap-2 text-sm">
+        <span className="max-h-16 min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">{inputs.failed}</span>
+        <InputGroupButton variant="outline" size="sm" onClick={inputs.dismissFailed}>移除未上传项</InputGroupButton>
+      </div>}
       {inputs.error && <div role="alert" className="mb-2 text-sm">{inputs.error}</div>}
-      <input type="file" hidden multiple ref={picker} accept={accept} disabled={!accept || locked}
+      <input type="file" hidden multiple ref={picker} accept={accept} disabled={!accept || locked || !!inputs.failed}
         onChange={e => {
           void inputs.upload(Array.from(e.target.files ?? []));
           e.target.value = "";
@@ -104,11 +108,11 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
         <InputGroupAddon align="block-end">
           <div className="mr-auto flex min-w-0 items-center gap-1">
             {accept && <InputGroupButton variant="outline" size="icon-sm" aria-label="添加附件"
-              disabled={locked} onClick={() => picker.current?.click()}><Plus /></InputGroupButton>}
-            {inputs.models.length > 0 && <Picker label="模型" current={model?.modelId ?? ""} locked={locked}
+              disabled={locked || !!inputs.failed} onClick={() => picker.current?.click()}><Plus /></InputGroupButton>}
+            {inputs.models.length > 0 && <Picker label="模型" inherited={inputs.inherited} current={model?.modelId ?? ""} locked={locked}
               options={inputs.models.map(m => ({ value: m.modelId, label: m.displayName }))}
               onSelect={id => inputs.select(id, inputs.effort)} />}
-            {model && model.reasoningEfforts.length > 0 && <Picker label="思考等级" current={inputs.effort} locked={locked}
+            {model && model.reasoningEfforts.length > 0 && <Picker label="思考等级" inherited={inputs.inherited} current={inputs.effort} locked={locked}
               options={["", ...model.reasoningEfforts].map(value => ({ value, label: effortName(value) }))}
               onSelect={effort => inputs.select(model.modelId, effort)} />}
           </div>

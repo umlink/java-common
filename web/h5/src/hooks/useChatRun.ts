@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CHAT_ERROR, RUN, isActive } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
 import { HttpError } from "../api/http";
 import { followChatRun } from "../state/followChatRun";
 import { initialRun, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun, ModelChoice, Session, SendOptions } from "../types/chat";
+import type { ActiveRun, AcceptedRun, History, ModelChoice, RetryOptions, Session, SendOptions } from "../types/chat";
 
-type Operation = { options?: SendOptions } & ({ kind: "send"; key: string; text: string } | { kind: "regenerate"; key: string; runId: string });
+type Operation =
+  | { kind: "send"; key: string; text: string; options?: SendOptions }
+  | { kind: "regenerate"; key: string; runId: string; options?: RetryOptions };
 interface Provisional { value: AcceptedRun; text: string | null }
 
 function actionMessage(error: unknown) {
@@ -28,7 +30,7 @@ function actionMessage(error: unknown) {
 
 export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistory: () => Promise<void>,
                            refreshSessions: () => Promise<void>, onStarted: (session: Session) => void,
-                           models: ModelChoice[]) {
+                           models: ModelChoice[], history: History | null) {
   const [run, setRun] = useState<RunState | null>(null);
   const [inserts, setInserts] = useState<Provisional[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -42,8 +44,34 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   const following = useRef<Promise<void>>(Promise.resolve());
   const working = useRef(false);
   const canceling = useRef(false);
-  const terminalChats = useRef(new Map<string, RunState>());
+  const previousTail = useRef<number | undefined>(undefined);
   const [terminal, setTerminal] = useState<ReadonlyMap<string, RunState>>(new Map());
+
+  useLayoutEffect(() => {
+    if (!history) return;
+    const { messages } = history;
+    const jumped = previousTail.current !== undefined && messages.length > 0
+      && messages[0].messageSeq > previousTail.current + 1;
+    previousTail.current = messages.at(-1)?.messageSeq;
+    const loaded = new Map(messages.map(message => [message.id, message]));
+    // A disconnected page owns a fresh cursor. Older replies must return through pagination.
+    const current = live.current;
+    if (jumped && current && !loaded.has(current.assistantMessageId) && history.activeRun?.runId !== current.runId) {
+      connection.current?.abort();
+      live.current = null;
+      setRun(null);
+    }
+    setInserts(items => items.length === 0 ? items : items.filter(({ value }) =>
+      !loaded.has(value.assistantMessageId) && (!jumped || history.activeRun?.runId === value.runId)));
+    setTerminal(items => {
+      const kept = new Map(items);
+      for (const [id, result] of items) {
+        const saved = loaded.get(id);
+        if (jumped || (saved?.status === result.status && saved.body === result.text)) kept.delete(id);
+      }
+      return kept.size === items.size ? items : kept;
+    });
+  }, [history]);
 
   const apply = useCallback((action: RunAction) => {
     const before = live.current;
@@ -54,8 +82,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     live.current = next;
     setRun(next);
     if (!isActive(next.status)) {
-      terminalChats.current.set(next.assistantMessageId, next);
-      setTerminal(new Map(terminalChats.current));
+      setTerminal(items => new Map(items).set(next.assistantMessageId, next));
       void refreshHistory();
       void refreshSessions();
     }
@@ -151,12 +178,22 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       return true;
     } catch (error) {
       if (!ctl.signal.aborted) {
-        if (error instanceof HttpError && error.code === "CONFIRM_PROVIDER" && op.options) {
-          const target = models.find(m => m.modelId === op.options?.modelId && m.modelVersion === op.options.modelVersion);
-          if (!op.options.allowProviderChange && window.confirm(
-            "本次将向 " + (target?.provider ?? "其他服务商") + " 发送当前输入、所选附件及历史文字（可能包含附件信息）。确认发送？")) {
+        if (error instanceof HttpError && error.code === "CONFIRM_PROVIDER") {
+          const options = op.options;
+          let provider;
+          if (options && "modelId" in options) {
+            provider = models.find(m => m.modelId === options.modelId && m.modelVersion === options.modelVersion)?.provider;
+          } else if (op.kind === "regenerate") {
+            provider = history?.messages.findLast(m => m.runId === op.runId)?.provider;
+          }
+          if (!options?.allowProviderChange && window.confirm(
+            "本次将向 " + (provider ?? "其他服务商") + " 发送当前输入、所选附件及历史文字（可能包含附件信息）。确认发送？")) {
             working.current = false;
-            return await execute({ ...op, key: crypto.randomUUID(), options: { ...op.options, allowProviderChange: true } });
+            const key = crypto.randomUUID();
+            if (op.kind === "regenerate") {
+              return await execute({ ...op, key, options: { ...op.options, allowProviderChange: true } });
+            }
+            if (op.options) return await execute({ ...op, key, options: { ...op.options, allowProviderChange: true } });
           }
           setPending(null);
           return false;

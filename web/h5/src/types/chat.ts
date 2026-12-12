@@ -82,6 +82,7 @@ export interface SendOptions {
   allowProviderChange?: boolean;
   attachmentIds?: string[];
 }
+export type RetryOptions = SendOptions | { allowProviderChange: true };
 export interface ModelInfo {
   modelId?: string;
   modelName?: string;

@@ -19,9 +19,17 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
 
 class PrivateObjectsTest {
@@ -88,6 +96,61 @@ class PrivateObjectsTest {
     }
 
     @Test
+    void acceptedImagesShareTwoDecodersWithoutFailingOnABriefBurst() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(1200, 900, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+        byte[] image = bytes.toByteArray();
+        var files = new ChatFiles(null, null, null, null, null);
+        var start = new CyclicBarrier(4);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var results = new ArrayList<Future<byte[]>>();
+            for (int i = 0; i < 4; i++) {
+                results.add(pool.submit(() -> {
+                    start.await(5, TimeUnit.SECONDS);
+                    return files.image(image, "image/jpeg", true);
+                }));
+            }
+            for (var result : results) assertThat(result.get(5, TimeUnit.SECONDS)).isNotEmpty();
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
+    void jpegThatExpandsBeyondUploadLimitStillReachesModel() throws Exception {
+        var source = new BufferedImage(3600, 3200, BufferedImage.TYPE_INT_RGB);
+        var random = new Random(5);
+        for (int y = 0; y < source.getHeight(); y++) {
+            for (int x = 0; x < source.getWidth(); x++) source.setRGB(x, y, random.nextInt());
+        }
+        var bytes = new ByteArrayOutputStream();
+        var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        try (var stream = ImageIO.createImageOutputStream(bytes)) {
+            var params = writer.getDefaultWriteParam();
+            params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            params.setCompressionQuality(.48f);
+            writer.setOutput(stream);
+            writer.write(null, new IIOImage(source, null, null), params);
+        } finally {
+            writer.dispose();
+        }
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            byte[] original = bytes.toByteArray();
+            assertThat(original.length).isLessThanOrEqualTo(5 * 1024 * 1024);
+            assertThat(files.image(original, "image/jpeg", false)).isNotEmpty();
+            byte[] input = files.image(original, "image/jpeg", true);
+            assertThat(input.length).isLessThanOrEqualTo(5 * 1024 * 1024);
+            var decoded = ImageIO.read(new ByteArrayInputStream(input));
+            assertThat(decoded.getWidth()).isLessThan(source.getWidth());
+            assertThat(decoded.getHeight()).isCloseTo(decoded.getWidth() * 8 / 9, org.assertj.core.data.Offset.offset(1));
+            assertThat(original).isEqualTo(bytes.toByteArray());
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
     void portraitPreviewPreservesAspectRatioAndTransparency() throws Exception {
         var files = new ChatFiles(null, null, null, null, null);
         try {
@@ -97,6 +160,14 @@ class PrivateObjectsTest {
             assertThat(preview.getWidth()).isEqualTo(320);
             assertThat(preview.getHeight()).isEqualTo(640);
             assertThat(preview.getColorModel().hasAlpha()).isTrue();
+            var model = ImageIO.read(new ByteArrayInputStream(files.image(bytes.toByteArray(), "image/png", true)));
+            assertThat(model.getHeight()).isEqualTo(800);
+            assertThat(model.getRGB(0, 0)).isZero();
+            bytes.reset();
+            ImageIO.write(new BufferedImage(1, 4000, BufferedImage.TYPE_INT_ARGB), "png", bytes);
+            var narrow = ImageIO.read(new ByteArrayInputStream(files.image(bytes.toByteArray(), "image/png", false)));
+            assertThat(narrow.getWidth()).isOne();
+            assertThat(narrow.getHeight()).isEqualTo(640);
         } finally {
             files.close();
         }

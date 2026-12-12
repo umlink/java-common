@@ -33,8 +33,12 @@ import org.springframework.stereotype.Service;
 @Profile("chat")
 public class ChatFiles {
     private static final int MIB = 1024 * 1024;
+    private static final int IMAGE_LIMIT = 5 * MIB;
+    // Even an uncompressible 8-bit RGBA image at this size leaves room for PNG framing.
+    private static final int FALLBACK_EDGE = 1024;
     private static final int PREVIEW_EDGE = 640;
-    private final Semaphore decoders = new Semaphore(2);
+    private static final int MODEL_DECODE_WAIT_SECONDS = 2;
+    private final Semaphore decoders = new Semaphore(2, true);
     private final ChatInputMapper mapper;
     private final ChatCatalog catalog;
     private final ChatModels models;
@@ -70,7 +74,7 @@ public class ChatFiles {
         byte[] data;
         byte[] preview = null;
         try {
-            int limit = image ? 5 * MIB : 65536;
+            int limit = image ? IMAGE_LIMIT : 65536;
             data = stream.readNBytes(limit + 1);
             if (data.length == 0 || data.length > limit) throw invalid();
             if (image) preview = image(data, mime, false);
@@ -93,7 +97,15 @@ public class ChatFiles {
 
     // Decode only after checking the declared dimensions. Re-encode model input without EXIF.
     byte[] image(byte[] data, String mime, boolean forModel) {
-        if (!decoders.tryAcquire()) throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+        // Do not queue uploads ahead of accepted runs. A zero timeout still honors fairness.
+        try {
+            if (!decoders.tryAcquire(forModel ? MODEL_DECODE_WAIT_SECONDS : 0, TimeUnit.SECONDS)) {
+                throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
         try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(data))) {
             var reader = ImageIO.getImageReadersByMIMEType(mime).next();
             try {
@@ -101,9 +113,15 @@ public class ChatFiles {
                 if ((long) reader.getWidth(0) * reader.getHeight(0) > 16_000_000) throw invalid();
                 BufferedImage decoded = reader.read(0);
                 var out = new ByteArrayOutputStream();
-                boolean encoded = forModel ? ImageIO.write(decoded, mime.substring(6), out)
-                        : ImageIO.write(thumbnail(decoded), "png", out);
-                if (!encoded || out.size() > 5 * MIB) throw invalid();
+                String format = forModel ? mime.substring(6) : "png";
+                // Only downscale model input if re-encoding would exceed the upload limit.
+                if (forModel && ImageIO.write(decoded, format, out) && out.size() <= IMAGE_LIMIT) {
+                    return out.toByteArray();
+                }
+                out.reset();
+                int type = format.equals("jpeg") ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB;
+                var resized = scaled(decoded, forModel ? FALLBACK_EDGE : PREVIEW_EDGE, type);
+                if (!ImageIO.write(resized, format, out) || out.size() > IMAGE_LIMIT) throw invalid();
                 return out.toByteArray();
             } finally {
                 reader.dispose();
@@ -115,12 +133,12 @@ public class ChatFiles {
         }
     }
 
-    private static BufferedImage thumbnail(BufferedImage source) {
+    private static BufferedImage scaled(BufferedImage source, int edge, int type) {
         int width = source.getWidth();
         int height = source.getHeight();
-        double scale = Math.min(1, (double) PREVIEW_EDGE / Math.max(width, height));
+        double scale = Math.min(1, (double) edge / Math.max(width, height));
         var result = new BufferedImage(Math.max(1, (int) Math.round(width * scale)),
-                Math.max(1, (int) Math.round(height * scale)), BufferedImage.TYPE_INT_ARGB);
+                Math.max(1, (int) Math.round(height * scale)), type);
         var graphics = result.createGraphics();
         try {
             graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);

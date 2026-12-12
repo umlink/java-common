@@ -110,7 +110,7 @@ public class ChatGenerationService {
                 return;
             }
             var selected = models.forRun(id);
-            var input = context.build(run, owner, selected);
+            var input = context.build(run, owner, selected, live::check);
             // Only dynamic registrations may have changed during object I/O.
             var selection = selected.selection();
             if (!"default".equals(selection.modelId())) {
@@ -164,7 +164,7 @@ public class ChatGenerationService {
         long lastEvent = System.nanoTime();
         while (valid(output.live)) {
             ChatModel.Event event = call.next(POLL);
-            output.check();
+            output.live.check();
             if (event == ChatModel.Activity.REASONING) {
                 lastEvent = System.nanoTime();
             } else if (event instanceof ChatModel.Delta delta) {
@@ -273,6 +273,12 @@ public class ChatGenerationService {
         volatile long validUntil;
         volatile long nextRenew;
 
+        void check() {
+            if (!valid(this)) {
+                throw new Stopped();
+            }
+        }
+
         void confirm(long sent, Lease lease) {
             validUntil = sent + ChatRunTransactions.remaining(lease).toNanos() - SAFE_MARGIN;
             nextRenew = sent + Duration.ofSeconds(ChatSettings.RENEW_SECONDS).toNanos();
@@ -331,7 +337,7 @@ public class ChatGenerationService {
             if (pending.isEmpty()) {
                 return;
             }
-            check();
+            live.check();
             String batch = pending.toString();
             pending.setLength(0);
             pendingBytes = 0;
@@ -353,14 +359,8 @@ public class ChatGenerationService {
             return new Snapshot(seq, body.toString());
         }
 
-        void check() {
-            if (!valid(live)) {
-                throw new Stopped();
-            }
-        }
-
         private void save(ChatDeliveryMode target) {
-            check();
+            live.check();
             Snapshot version = snapshot();
             try {
                 if (!tx.snapshot(id, instance, version, target)) {
@@ -375,7 +375,7 @@ public class ChatGenerationService {
                     throw new IllegalStateException("Snapshot reconciliation did not match the saved text");
                 }
                 if (current.snapshotSeq() < version.seq() || current.deliveryMode() != target) {
-                    check();
+                    live.check();
                     if (!tx.snapshot(id, instance, version, target)) {
                         throw new Stopped();
                     }

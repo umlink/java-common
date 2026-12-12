@@ -1,5 +1,5 @@
 import { CHAT_BASE, PAGE_SIZE } from "../constants/chat.ts";
-import type { SendOptions, SessionCursor } from "../types/chat.ts";
+import type { RetryOptions, SendOptions, SessionCursor } from "../types/chat.ts";
 import { access, choices, fileInfo, accepted, history, session, sessionPage, snapshot } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 import { jsonResponse, requestSignal } from "./http.ts";
@@ -67,7 +67,7 @@ export function createChatApi(token: Token) {
       post(sessionPath(id) + "/runs", { text, clientRequestId, ...options }, accepted, signal),
     state: (id: string, signal?: AbortSignal) => read(runPath(id), snapshot, signal),
     cancel: (id: string, signal?: AbortSignal) => post(runPath(id) + "/cancel", null, snapshot, signal),
-    regenerate: (id: string, clientRequestId: string, signal?: AbortSignal, options?: SendOptions) =>
+    regenerate: (id: string, clientRequestId: string, signal?: AbortSignal, options?: RetryOptions) =>
       post(runPath(id) + "/regenerate", { clientRequestId, ...options }, accepted, signal),
     events(id: string, seq: number, signal: AbortSignal) {
       return request(runPath(id) + "/events", {
