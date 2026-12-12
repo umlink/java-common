@@ -2,7 +2,7 @@
 
 **2026-12-12 · 原始评估**　适用于 Java Common 的 H5 聊天与模型配置。沿用 [V1.3 对话架构](chat-v1.3.md)和 [H5 实施方案](chat-v1.3-h5-implementation.md)，不变更冻结版。
 
-> **实施状态**　实际接口、配置及验收以[编码实施设计](chat-enhancements-implementation.md)为准。首批仅开放 JPEG、PNG、UTF-8 TXT 和 Markdown。WebP 与 PDF 暂缓。附件存储已采用 [RustFS 私有部署及 S3 协议](chat-storage.md)。[单张文生图已另行实现](chat-image-generation-plan.md)，默认关闭，参考图编辑暂缓。下文及附录保留原评估，生图协议以新文档为准。
+> **实施状态**　实际接口、配置及验收以[编码实施设计](chat-enhancements-implementation.md)为准。已支持图片、UTF-8 文本和代码，可按模型启用 DeepSeek 文档解析。附件存储已采用 [RustFS 私有部署及 S3 协议](chat-storage.md)。[单张文生图已另行实现](chat-image-generation-plan.md)，默认关闭，参考图编辑暂缓。下文及附录保留原评估，生图协议以新文档为准。
 
 > **原评估范围**　本期规划支持图片与文件输入、同会话切换模型和真实可调的思考等级，模型只回复文字。**文生图和参考图编辑暂不实现**，技术方案保留在[附录 A](#附录-a-暂不实现的图片生成与编辑方案)。本期不为生图增加入口、能力开关、接口字段、表结构、依赖或验收门槛。
 

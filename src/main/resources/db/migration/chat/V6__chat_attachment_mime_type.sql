@@ -1,0 +1,1 @@
+ALTER TABLE chat_attachment MODIFY COLUMN mime_type VARCHAR(128) NOT NULL;

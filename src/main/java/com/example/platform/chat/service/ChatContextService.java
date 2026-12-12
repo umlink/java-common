@@ -3,6 +3,7 @@ package com.example.platform.chat.service;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatFileType;
 import com.example.platform.chat.domain.ChatInputs;
 import com.example.platform.chat.domain.ChatState.Input;
 import com.example.platform.chat.domain.ChatState.Run;
@@ -54,13 +55,19 @@ public class ChatContextService {
     static int remaining(ChatSettings settings, String text, List<ChatInputs.Stored> attachments, int imageBudget) {
         long budget = (long) capacity(settings) - weight(prompt(text));
         for (var file : attachments) {
-            budget -= file.mimeType().startsWith("image/") ? imageBudget : file.byteSize() + TEXT_FILE_OVERHEAD;
+            budget -= switch (ChatFileType.of(file.fileName()).kind()) {
+                case IMAGE -> imageBudget;
+                case TEXT -> file.byteSize() + TEXT_FILE_OVERHEAD;
+                // Files API expands references upstream. Archive bytes do not measure parsed tokens.
+                case DOCUMENT -> TEXT_FILE_OVERHEAD;
+            };
         }
         if (budget < 0) throw new ChatFailure(ChatError.CONTEXT_LIMIT);
         return (int) budget;
     }
 
-    List<Input> build(Run run, String owner, ChatModels.Resolved selected, Runnable checkActive) {
+    List<Input> build(Run run, String owner, ChatModels.Resolved selected, Runnable checkActive,
+                      DeepSeekFiles.Batch uploads) throws InterruptedException {
         var current = mapper.message(run.userMessageId());
         var attachments = files.resolve(owner, run.sessionId(), ChatInputs.ids(current.attachmentIds()), selected.choice(), false);
         String question = prompt(current.body());
@@ -69,13 +76,19 @@ public class ChatContextService {
         parts.add(Map.of("type", "text", "text", question));
         for (var file : attachments) {
             checkActive.run();
-            boolean image = file.mimeType().startsWith("image/");
+            var type = ChatFileType.of(file.fileName());
             byte[] data = files.read(file);
-            if (image) {
-                String url = "data:" + file.mimeType() + ";base64," + Base64.getEncoder().encodeToString(data);
-                parts.add(Map.of("type", "image_url", "image_url", Map.of("url", url)));
-            } else {
-                parts.add(Map.of("type", "text", "text", "附件内容：\n" + new String(data, StandardCharsets.UTF_8)));
+            switch (type.kind()) {
+                case IMAGE -> {
+                    String mime = type == ChatFileType.JPEG ? "image/jpeg" : "image/png";
+                    String url = "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(data);
+                    parts.add(Map.of("type", "image_url", "image_url", Map.of("url", url)));
+                }
+                case TEXT -> parts.add(Map.of("type", "text", "text", "附件内容：\n" + new String(data, StandardCharsets.UTF_8)));
+                case DOCUMENT -> {
+                    String id = uploads.upload(type, data, selected.choice().supportsMultimodal());
+                    parts.add(Map.of("type", "file", "file_id", id));
+                }
             }
         }
         var result = new ArrayList<Input>();

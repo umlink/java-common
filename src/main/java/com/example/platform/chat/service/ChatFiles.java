@@ -3,6 +3,7 @@ package com.example.platform.chat.service;
 import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatFileType;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.FileInfo;
 import com.example.platform.chat.domain.ChatInputs.Stored;
@@ -19,7 +20,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +34,8 @@ import org.springframework.stereotype.Service;
 public class ChatFiles {
     private static final int MIB = 1024 * 1024;
     static final int IMAGE_LIMIT = 5 * MIB;
+    private static final int DOCUMENT_LIMIT = 5 * MIB;
+    private static final int TEXT_LIMIT = 64 * 1024;
     // Even an uncompressible 8-bit RGBA image at this size leaves room for PNG framing.
     private static final int FALLBACK_EDGE = 1024;
     private static final int PREVIEW_EDGE = 640;
@@ -60,33 +62,33 @@ public class ChatFiles {
         redis.limitUploads(owner);
         if (name == null || name.length() > 160 || name.contains("/") || name.contains("\\")
                 || name.codePoints().anyMatch(Character::isISOControl)) throw invalid();
-        String mime = switch (name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT)) {
-            case "png" -> "image/png";
-            case "jpg", "jpeg" -> "image/jpeg";
-            case "txt" -> "text/plain";
-            case "md", "markdown" -> "text/markdown";
-            default -> throw invalid();
-        };
-        if (!name.contains(".") || type != null && !type.equals(mime) && !type.equals("application/octet-stream")
-                && !(mime.equals("text/markdown") && type.equals("text/plain"))) throw invalid();
-        boolean image = mime.startsWith("image/");
-        if (models.list(false).stream().noneMatch(m -> image ? m.supportsMultimodal() : m.textFiles())) throw invalid();
+        var format = ChatFileType.of(name);
+        if (!ChatFileContent.acceptsMime(format, type)
+                || models.list(false).stream().noneMatch(m -> m.fileTypes().supports(format))) throw invalid();
         byte[] data;
         byte[] preview = null;
         try {
-            int limit = image ? IMAGE_LIMIT : 65536;
+            int limit = switch (format.kind()) {
+                case IMAGE -> IMAGE_LIMIT;
+                case DOCUMENT -> DOCUMENT_LIMIT;
+                case TEXT -> TEXT_LIMIT;
+            };
             data = stream.readNBytes(limit + 1);
             if (data.length == 0 || data.length > limit) throw invalid();
-            if (image) preview = image(data, mime, false);
-            else if (StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString().indexOf(0) >= 0) {
-                throw invalid();
+            switch (format.kind()) {
+                case IMAGE -> preview = image(data, format.mime(), false);
+                case DOCUMENT -> ChatFileContent.validateDocument(format, data);
+                case TEXT -> {
+                    var text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data));
+                    if (text.toString().indexOf(0) >= 0) throw invalid();
+                }
             }
         } catch (IOException e) {
             throw invalid();
         }
         String id = ChatIdentity.id();
         var file = new Stored(id, owner, null, catalog.storage().prefix() + "/uploads/" + ChatIdentity.id(),
-                name, mime, data.length, "STAGING", null);
+                name, format.mime(), data.length, "STAGING", null);
         mapper.stage(file);
         objects.write(file, data, preview);
         if (mapper.publish(id) != 1) throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
@@ -128,11 +130,13 @@ public class ChatFiles {
         try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(data))) {
             var reader = ImageIO.getImageReadersByMIMEType(mime).next();
             try {
+                if (!reader.getOriginatingProvider().canDecodeInput(stream)) throw invalid();
                 reader.setInput(stream, true, true);
                 if ((long) reader.getWidth(0) * reader.getHeight(0) > 16_000_000) throw invalid();
                 BufferedImage decoded = reader.read(0);
                 var out = new ByteArrayOutputStream();
-                String format = forModel ? mime.substring(6) : "png";
+                // Preview and model input use the first frame. Keep the original in private storage.
+                String format = forModel && mime.equals("image/jpeg") ? "jpeg" : "png";
                 // Only downscale model input if re-encoding would exceed the upload limit.
                 if (forModel && ImageIO.write(decoded, format, out) && out.size() <= IMAGE_LIMIT) {
                     return out.toByteArray();
@@ -184,8 +188,7 @@ public class ChatFiles {
                 throw new ChatFailure(ChatError.ATTACHMENT_UNAVAILABLE);
             }
             total += file.byteSize();
-            if (total > 10 * MIB || !(file.mimeType().startsWith("image/")
-                    ? choice.supportsMultimodal() : choice.textFiles())) throw invalid();
+            if (total > 10 * MIB || !choice.fileTypes().supports(ChatFileType.of(file.fileName()))) throw invalid();
             result.add(file);
         }
         return result;

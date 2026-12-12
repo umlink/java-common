@@ -70,6 +70,7 @@ export interface ModelChoice {
   provider: string;
   supportsMultimodal: boolean;
   textFiles: boolean;
+  fileTypes?: { images: string[]; text: string[]; documents: string[] };
   reasoningEfforts: string[];
   inputBudget?: { available: number; imageCost: number; textFileOverhead: number; defaultPromptBytes: number };
 }

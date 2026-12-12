@@ -20,6 +20,8 @@ export const CHAT_ERROR = {
   throttled: "TOO_MANY_REQUESTS",
   queueTimeout: "QUEUE_TIMEOUT",
   outputLimit: "OUTPUT_LIMIT",
+  contextLimit: "CONTEXT_LIMIT",
+  unsupportedFile: "UNSUPPORTED_FILE",
 } as const;
 
 export const PAGE_SIZE = 20;

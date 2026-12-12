@@ -2,19 +2,41 @@ import { OUTPUT } from "../constants/chat.ts";
 import type { ChatFile, ModelChoice, ModelInfo, SendOptions } from "../types/chat.ts";
 
 const MiB = 1024 * 1024;
+
+function fileTypes(model: ModelChoice): NonNullable<ModelChoice["fileTypes"]> {
+  return model.fileTypes ?? {
+    images: model.supportsMultimodal ? ["jpg", "jpeg", "png"] : [],
+    text: model.textFiles ? ["txt", "md", "markdown"] : [],
+    documents: [],
+  };
+}
+
+export function acceptedFiles(model?: ModelChoice) {
+  if (!model) return "";
+  const types = fileTypes(model);
+  return [...types.images, ...types.text, ...types.documents].map(extension => "." + extension).join(",");
+}
+
 export function checkFiles(model: ModelChoice, files: ChatFile[], draft?: string) {
   if (files.length > 4 || files.reduce((sum, file) => sum + file.byteSize, 0) > 10 * MiB) {
     return "每轮最多 4 个附件，合计不超过 10 MiB";
   }
   const budget = model.inputBudget;
+  const types = fileTypes(model);
   let cost = 0;
   for (const file of files) {
     if (!file.byteSize) return "附件为空或已失效";
-    const image = /\.(jpe?g|png)$/i.test(file.fileName);
-    if (!image && !/\.(txt|md|markdown)$/i.test(file.fileName)) return "仅支持 JPEG、PNG、TXT 和 Markdown";
-    if (!(image ? model.supportsMultimodal : model.textFiles)) return "当前模型不支持该附件，请移除或切换模型";
-    if (file.byteSize > (image ? 5 * MiB : 65536)) return "单图最大 5 MiB，文本文件最大 64 KiB";
-    if (budget) cost += image ? budget.imageCost : file.byteSize + budget.textFileOverhead;
+    const extension = /\.([^.]+)$/.exec(file.fileName)?.[1].toLowerCase() ?? "";
+    const image = types.images.includes(extension);
+    const text = types.text.includes(extension);
+    if (!image && !text && !types.documents.includes(extension)) {
+      return "当前模型不支持该文件格式，请移除附件或切换模型";
+    }
+    if (file.byteSize > (text ? 65536 : 5 * MiB)) return "图片和文档单个最大 5 MiB，纯文本最大 64 KiB";
+    if (budget) {
+      const textBytes = text ? file.byteSize : 0;
+      cost += image ? budget.imageCost : textBytes + budget.textFileOverhead;
+    }
   }
   if (!budget || !files.length) return null;
   // Before upload only reject files that cannot fit even with a one-byte question.

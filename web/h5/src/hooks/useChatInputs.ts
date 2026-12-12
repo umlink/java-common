@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatApi } from "../api/chat";
-import { isRetryable, OUTPUT } from "../constants/chat";
+import { CHAT_ERROR, isRetryable, OUTPUT } from "../constants/chat";
 import { HttpError } from "../api/http";
 import { checkFiles, optionsFor } from "../state/chatInputs";
 import type { ChatFile, ChatMessage, ModelChoice } from "../types/chat";
@@ -56,7 +56,11 @@ export function useChatInputs(api: ChatApi, draft: string, latest?: ChatMessage)
       }
     } catch (error) {
       if (signal.aborted) return;
-      const reason = error instanceof HttpError && error.status === 413 ? "文件超出上传大小限制" : "上传未完成";
+      let reason = "上传未完成";
+      if (error instanceof HttpError) {
+        if (error.status === 413) reason = "文件超出上传大小限制";
+        if (error.code === CHAT_ERROR.unsupportedFile) reason = "文件格式或内容不受支持";
+      }
       setFailed(reason + "：" + selection.slice(uploaded).map(file => file.name).join("、"));
     } finally {
       processing.current = false;

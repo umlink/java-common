@@ -40,6 +40,7 @@ public class ChatGenerationService {
     private final ChatModels models;
     private final ChatModel model;
     private final OpenAiImageModel images;
+    private final DeepSeekFiles documents;
     private final ChatFiles files;
     private final ChatSettings settings;
     private final ThreadPoolExecutor generators;
@@ -51,8 +52,9 @@ public class ChatGenerationService {
 
     public ChatGenerationService(ChatRunTransactions tx, ChatContextService context, ChatRedis redis,
                                  ChatModel model, ChatSettings settings, ChatModels models,
-                                 OpenAiImageModel images, ChatFiles files) {
+                                 OpenAiImageModel images, ChatFiles files, DeepSeekFiles documents) {
         this.images = images;
+        this.documents = documents;
         this.files = files;
         this.models = models;
         this.tx = tx;
@@ -119,27 +121,21 @@ public class ChatGenerationService {
                 return;
             }
             var selected = models.forRun(id);
-            boolean image = run.outputType() == ChatOutputType.IMAGE;
             if (run.outputType() != selected.selection().outputType()) throw new ChatFailure(ChatError.MODEL_CHANGED);
-            var input = image ? null : context.build(run, owner, selected, live::check);
-            String prompt = image ? tx.prompt(run.userMessageId()) : null;
-            // Only dynamic registrations may have changed during object I/O.
-            var selection = selected.selection();
-            if (!"default".equals(selection.modelId())) {
-                models.resolve(selection.modelId(), selection.modelVersion(), selection.effort());
-            }
-            if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
-                finish(id, ChatRunStatus.INTERRUPTED, ChatError.GENERATION_PAUSED, null, null, null);
-                return;
-            }
-            if (image) {
-                long deadline = began + Duration.between(lease.now(), lease.deadlineAt()).toNanos();
+            long deadline = began + Duration.between(lease.now(), lease.deadlineAt()).toNanos();
+            Runnable beforeSend = () -> checkProviderCall(id, expiry, live, selected);
+            if (run.outputType() == ChatOutputType.IMAGE) {
+                String prompt = tx.prompt(run.userMessageId());
+                beforeSend.run();
                 generateImage(id, owner, selected, prompt, deadline, live);
                 return;
             }
-            var output = new Output(id, live);
-            try (ChatModel.Call call = model.open(id, input, selected)) {
-                consume(output, call);
+            try (var uploads = documents.new Batch(selected.target(), deadline, beforeSend, live::check)) {
+                var input = context.build(run, owner, selected, live::check, uploads);
+                beforeSend.run();
+                try (ChatModel.Call call = model.open(id, input, selected)) {
+                    consume(new Output(id, live), call);
+                }
             }
         } catch (Stopped ignored) {
             // Ownership was lost or the task has already reached a committed terminal state.
@@ -161,6 +157,16 @@ public class ChatGenerationService {
         } finally {
             active.remove(id);
             redis.releaseRun(owner, id, false);
+        }
+    }
+
+    private void checkProviderCall(String id, Instant expiry, Live live, ChatModels.Resolved selected) {
+        var selection = selected.selection();
+        if (!"default".equals(selection.modelId())) {
+            models.resolve(selection.modelId(), selection.modelVersion(), selection.effort());
+        }
+        if (!valid(live) || !eligible(id, expiry) || !valid(live) || !expiry.isAfter(Instant.now())) {
+            throw new ChatFailure(ChatError.GENERATION_PAUSED);
         }
     }
 

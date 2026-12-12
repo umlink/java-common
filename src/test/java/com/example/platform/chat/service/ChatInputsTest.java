@@ -5,16 +5,49 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.domain.ChatOutputType;
+import com.example.platform.chat.mapper.ChatInputMapper;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ChatInputsTest {
+    @Test
+    void defaultModelRequiresBothConfiguredInputsAndPrivateStorage() {
+        var settings = mock(ChatSettings.class);
+        when(settings.modelUrl()).thenReturn("https://example.com/chat/completions");
+        when(settings.model()).thenReturn("flash");
+        when(settings.systemPrompt()).thenReturn("");
+        when(settings.contextTokens()).thenReturn(16384);
+        var mapper = mock(ChatInputMapper.class);
+        var catalog = new ChatCatalog(null, null, false, mock(ChatCatalog.Storage.class));
+        var original = new ChatModels(mapper, catalog, settings).list(false).getFirst();
+        assertThat(original.supportsMultimodal()).isFalse();
+        assertThat(original.textFiles()).isFalse();
+
+        when(settings.modelImageBudget()).thenReturn(1024);
+        when(settings.modelTextFiles()).thenReturn(true);
+        var models = new ChatModels(mapper, catalog, settings);
+        var choice = models.list(false).getFirst();
+        assertThat(choice.supportsMultimodal()).isTrue();
+        assertThat(choice.textFiles()).isTrue();
+        assertThat(choice.inputBudget().imageCost()).isEqualTo(1024);
+        assertThat(models.resolve("default", choice.modelVersion(), null).choice()).isEqualTo(choice);
+        assertThatThrownBy(() -> models.resolve("default", original.modelVersion(), null))
+                .isInstanceOf(ChatFailure.class).hasMessage("MODEL_CHANGED");
+
+        var offline = new ChatModels(mapper, new ChatCatalog(null, null, false, null), settings);
+        var disabled = offline.resolve(null, null, null).choice();
+        assertThat(disabled.supportsMultimodal()).isFalse();
+        assertThat(disabled.textFiles()).isFalse();
+        assertThat(disabled.inputBudget()).isNull();
+    }
+
     @Test
     void keepsLegacyDigestButDistinguishesOrderAndConsent() {
         var legacy = new Options(null, null, null, null, false);

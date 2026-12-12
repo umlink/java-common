@@ -2,7 +2,7 @@
 
 2026-12-12 · 基线 [V1.3](chat-v1.3.md) · [需求与取舍](chat-enhancements.md)
 
-本期在原 Spring Boot 应用和 H5 中支持按轮选模型、真实思考档位、图片与文本附件输入，默认回复文字。保留单活、租约、排队、终态、SSE 与主库快照。可选的[单张文生图](chat-image-generation-plan.md)使用独立模型和 V5 迁移。先开放静态 JPEG、PNG、UTF-8 TXT 和 Markdown。WebP、PDF 和办公文档均不在本期接口中承诺。
+本期在原 Spring Boot 应用和 H5 中支持按轮选模型、真实思考档位、图片与文本附件输入，默认回复文字。保留单活、租约、排队、终态、SSE 与主库快照。可选的[单张文生图](chat-image-generation-plan.md)使用独立模型和 V5 迁移。聊天模块的 [V6 迁移](../src/main/resources/db/migration/chat/V6__chat_attachment_mime_type.sql)扩展附件 MIME 字段以保存 Office 媒体类型。
 
 ## 1. 分工与存储
 
@@ -23,7 +23,7 @@
 
 | 接口 | 输入与输出 |
 | --- | --- |
-| GET /models | 返回模型 ID、显示名、接收方、版本、图片和文本文件支持、思考选项。支持附件的模型同时返回可选的 `inputBudget`。缺省仅返回文字通道。带 includeImage=true 时同时返回可用的图片输出通道。存储未配置时不开放附件和生图 |
+| GET /models | 返回模型 ID、显示名、接收方、版本、图片和文本文件支持、思考选项。支持附件的模型同时返回可选的 `inputBudget`。`fileTypes.images`、`fileTypes.text`、`fileTypes.documents` 给出各类允许的小写扩展名，空数组表示关闭。缺省仅返回文字通道。带 includeImage=true 时同时返回可用的图片输出通道。存储未配置时不开放附件和生图 |
 | PUT /api/chat/admin/models/{id} | 独立管理端 JWT 与 chat.model.write 权限。提交显示名、输出类型（默认 text）、图片输入开关、文本文件开关、允许档位、启停。GET 同集合列出模型配置 |
 | POST /attachments | multipart 单个 file，成功 201，返回附件 ID、名称、媒体类型和大小。上传不建会话 |
 | GET /attachments/{id}/access | purpose 仅允许 preview、original、download。只返回短期 GET 地址和过期时间。非图片仅可下载，越权与不存在均 404 |
@@ -58,10 +58,23 @@
 
 上传前，仅附件就已用尽预算时阻止上传。问题可编辑，输入变化或切换模型后重新检查合计用量。合计超过预算时保留内容并暂停发送，等于上限时允许发送。旧服务未提供预算时沿用文件检查。最终以服务端受理时的校验为准。
 
-- 单文件一个请求。图片最多 5 MiB、1,600 万像素，文本最多 64 KiB，整轮最多 4 件、10 MiB。文本可发送大小再受剩余上下文约束。使用独立上传超时，网关为 multipart 封装预留空间。
+每次上传一个文件，每轮最多 4 件、合计 10 MiB。文件选择器、拖放和粘贴均按模型返回的扩展名校验。完整清单由 [ChatFileType](../src/main/java/com/example/platform/chat/domain/ChatFileType.java) 维护。
+
+| 类型 | 格式 | 单个上限 | 发送方式 |
+| --- | --- | --- | --- |
+| 图片 | JPG、JPEG、PNG、GIF、WebP | 5 MiB、1,600 万像素 | 取首帧预览，发给模型的图片重新编码为 JPEG 或 PNG |
+| UTF-8 文本 | TXT、Markdown、CSV、TSV、JSON、JSONL、XML、YAML、日志、配置及常用代码文件 | 64 KiB | 作为用户文本块传入，实际可发送大小受剩余上下文限制 |
+| 文档 | PDF、DOC、DOCX、PPT、PPTX | 5 MiB | 模型已开图片输入时采用图文混排解析，否则提取文字 |
+| 表格和电子书 | XLS、XLSX、EPUB、MOBI | 5 MiB | 以 `user_data` 上传，由 DeepSeek 转换为 Markdown |
+
+选择附件时只写入私有桶。受理消息后，生成任务将本轮文档、表格和电子书原件依次上传至模型同一服务的 Files API，按原顺序引用 `file_id`。本地预算只预留文件引用开销，解析后的实际内容由上游校验上下文。任务结束或中途失败时请求删除已取得 ID 的上游文件，上传时设置 1 小时过期以覆盖断线等情况。私有桶中的原件沿用会话保留策略。
+
+PDF、Word、PowerPoint 在解析成功时按页计费，取消后上游仍可能完成解析并计费。手动重新生成或再次引用会重新上传解析。参见 [DeepSeek 文件解析](https://api-docs.deepseek.com/zh-cn/guides/document_parsing/) 和 [Files API](https://api-docs.deepseek.com/zh-cn/guides/files_api/)。
+
+- 使用独立上传超时，网关为 multipart 封装预留空间。
 - 扩展名、内容、解码和尺寸在服务端校验。读取宽高先于整图解码。上游图片去元数据，按原尺寸重新编码后若超过 5 MiB，等比缩至最长边 1024 像素以内再编码一次。下载保留原件。日志不含文件、提示词、令牌和签名地址。
 - 每实例最多同时解码两张图。上传无空位立即返回 429，已受理任务每张图最多等 2 秒，超时以 `TOO_MANY_REQUESTS` 中断。读取下一份附件前复核本地停止标记和租约，调用模型前再校验任务与凭证。
-- 写入前登记临时记录。图片原件及其缩略图或文本原件写入成功后才发布 ID。未绑定记录 24 小时过期，定时小批量标记并清理，失败下次重试。绑定后随会话保留。只在确认未绑定时删除。
+- 写入前登记临时记录。原件及图片所需的缩略图写入成功后才发布 ID。未绑定记录 24 小时过期，定时小批量标记并清理，失败下次重试。绑定后随会话保留。只在确认未绑定时删除。
 - 附件访问单独鉴权。S3 私有读写，应用上传时生成缩略图，按需签名，下载使用 attachment。授权响应与文件响应均 no-store。已签发链接在期限内可被持有者使用，要求即时撤权的环境不启用直链。
 - H5 选模型与档位不创建任务。手选值跟随当前文字草稿，加载旧消息或页面恢复不覆盖选择。文字发送受理后清除手选覆盖，下一轮从当前会话继承。切到不兼容模型保留草稿并阻止发送。按选择顺序上传，遇错停止并显示尚未上传的文件。移除未上传项后可以补选，或仅发送已成功的附件。展示纯附件消息，不自动打开模型 Markdown 的外链。
 
@@ -79,7 +92,11 @@
 
 ## 6. 启用与联调
 
-1. 在现有 chat 配置中按[示例](../config/application.example.yml)填写 `catalog.targets`，所有实例使用同一配置。`default` 保留给原文本模型。每个别名对应一个完整的 Chat Completions URL。密钥从部署环境注入。先核对网关实际支持的 `efforts`，不支持则留空。`completion-tokens: true` 使用 `max_completion_tokens`，否则使用 `max_tokens`。所有目标共用聊天上下文和输出预算，按其中最小可用值配置。`image-budget` 取允许输入范围内的单图成本上界。
+内置 `default` 沿用 `chat.model`。配置私有存储后，可将 `chat.model-image-budget` 设为上游单图 token 上限以启用图片输入（默认 0，关闭），用 `chat.model-text-files: true` 启用文本文件（默认关闭）。再设置 `chat.model-deepseek-files: true` 启用文档解析。内置模型无需管理 API 登记。
+
+其他目标在 `chat.catalog.targets.<别名>` 下同时配置 `text-files: true` 和 `deepseek-files: true`，管理登记时开启 `textFiles`。仅给支持 DeepSeek Files 的目标启用，默认关闭。服务端将目标 URL 末尾的 `/chat/completions` 替换为 `/files`，沿用该模型的密钥。
+
+1. 添加其他模型时，在现有 chat 配置中按[示例](../config/application.example.yml)填写 `catalog.targets`，所有实例使用同一配置。每个别名对应一个完整的 Chat Completions URL。密钥从部署环境注入。先核对网关实际支持的 `efforts`，不支持则留空。`completion-tokens: true` 使用 `max_completion_tokens`，否则使用 `max_tokens`。所有目标共用聊天上下文和输出预算，按其中最小可用值配置。`image-budget` 取允许输入范围内的单图成本上界。
 2. 根据实际数据接收方设定稳定的 `default-provider` 和 `provider`，不同接收方必须使用不同标识。旧记录按默认接收方处理，不应直接更换其归属。默认禁止跨接收方传历史。如需开放，在部署侧显式设置 `allow-provider-switch: true`。包含其他接收方已完成轮次的会话，每次发送都需要确认。
 3. 附件可单独关闭。按 [RustFS 部署与验收](chat-storage.md)配置私有桶、S3 应用凭证、内部端点与浏览器签名域名。停用存储前先确认已有附件的访问和保留要求。
 4. 管理 API 随 `chat` 和 `agent` 或 `h5-auth` 组合启用。使用具有 `chat.model.write` 的管理端令牌，向 `PUT /api/chat/admin/models/vision` 提交下例完整配置。别名须匹配部署目标。启用记录对所有通过认证的 H5 用户可见。可用 `GET /api/chat/admin/models` 核对登记结果。停用时将 `enabled` 改为 `false`。

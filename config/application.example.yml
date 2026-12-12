@@ -61,6 +61,11 @@ chat:
   model-url: ""
   model: ""
   # api-key 通过 CHAT_MODEL_API_KEY 环境变量设置。
+  # 内置模型的附件输入需配置 catalog.storage。单图预算按上游上限填写，0 关闭图片。
+  # model-image-budget: 0
+  # model-text-files: false
+  # 开启 DeepSeek Files 还需 model-text-files。发送时上传原件，PDF、Word、PPT 按页计费。
+  # model-deepseek-files: false
   # 可选。启用步骤及模型登记见 docs/chat-enhancements-implementation.md。
   # catalog:
   #   default-provider: provider-a
@@ -74,6 +79,7 @@ chat:
   #       images: true
   #       image-budget: 4096  # 示例，按实际单图 token 上限调整
   #       text-files: true
+  #       deepseek-files: false  # 仅对支持 DeepSeek Files 的目标启用
   #       efforts: [low, high]
   #       completion-tokens: true
   #     # 可选生图目标。登记、存储权限和代理配置见 docs/chat-image-generation-plan.md。

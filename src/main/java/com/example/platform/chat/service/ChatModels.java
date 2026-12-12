@@ -5,6 +5,7 @@ import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatFileType.Formats;
 import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.Model;
 import com.example.platform.chat.domain.ChatInputs.Options;
@@ -30,12 +31,13 @@ public class ChatModels {
         this.catalog = catalog;
         this.settings = settings;
         fallback = new Target(settings.modelUrl(), settings.apiKey(), settings.model(), catalog.defaultProvider(),
-                List.of(), false, false, false, 0, ChatOutputType.TEXT);
+                List.of(), settings.modelImageBudget() > 0, settings.modelTextFiles(), settings.modelDeepseekFiles(), false,
+                settings.modelImageBudget(), ChatOutputType.TEXT);
     }
 
     public record Choice(String modelId, String displayName, String provider, String modelVersion,
                          boolean supportsMultimodal, boolean textFiles, List<String> reasoningEfforts,
-                         String outputType, ChatContextService.InputBudget inputBudget) {}
+                         String outputType, ChatContextService.InputBudget inputBudget, Formats fileTypes) {}
 
     public List<Choice> list(boolean includeImage) {
         List<Choice> result = new ArrayList<>();
@@ -73,13 +75,14 @@ public class ChatModels {
 
     private Model legacy() {
         return new Model("default", fallback.model().substring(0, Math.min(80, fallback.model().length())),
-                false, false, "", true, ChatOutputType.TEXT);
+                fallback.images(), fallback.textFiles(), "", true, ChatOutputType.TEXT);
     }
 
     private Choice choice(Model model, Target target) {
         boolean storage = catalog.storage() != null;
         boolean images = storage && model.images() && target.images();
         boolean files = storage && model.textFiles() && target.textFiles();
+        boolean documents = files && target.deepseekFiles();
         List<String> efforts = java.util.Arrays.stream(model.efforts().split(",")).filter(target.efforts()::contains).toList();
         String version = ChatIdentity.digest(model.id(), target.url(), target.model(), target.provider(),
                 String.join(",", efforts), Boolean.toString(images), Boolean.toString(files),
@@ -87,9 +90,10 @@ public class ChatModels {
         if (model.outputType() == ChatOutputType.IMAGE) {
             version = ChatIdentity.digest("image-v1", version, "n=1");
         }
+        if (documents) version = ChatIdentity.digest("deepseek-files-v1", version);
         var budget = images || files ? ChatContextService.inputBudget(settings, images ? target.imageBudget() : 0) : null;
         return new Choice(model.id(), model.displayName(), target.provider(), version, images, files, efforts,
-                model.outputType().code(), budget);
+                model.outputType().code(), budget, Formats.enabled(images, files, documents));
     }
 
     public record Resolved(Selection selection, Target target, Choice choice) {}

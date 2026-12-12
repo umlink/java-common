@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import type { ChatInputs } from "@/hooks/useChatInputs";
 import type { ChatApi } from "@/api/chat";
-import { effortName } from "@/state/chatInputs";
+import { acceptedFiles, effortName } from "@/state/chatInputs";
 import { Attachment } from "./Attachment";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
@@ -86,8 +86,7 @@ export function ChatComposer({ api, inputs, draft, onDraft, onSend, onStop, send
   const picker = useRef<HTMLInputElement>(null);
   const { model, files, uploading } = inputs;
   const locked = sending || active || disabled || retrySend || uploading;
-  const accept = [model?.supportsMultimodal && ".jpg,.jpeg,.png", model?.textFiles && ".txt,.md,.markdown"]
-    .filter(Boolean).join(",");
+  const accept = acceptedFiles(model);
   const canSend = !sending && !active && !disabled && (retrySend ||
     (inputs.ready && inputs.sendOptions && Boolean(draft.trim() || files.length)));
 

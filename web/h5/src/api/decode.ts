@@ -83,7 +83,11 @@ export function choices(value: unknown) {
   return array(value, item => {
     const x = object(item);
     const budget = x.inputBudget == null ? null : object(x.inputBudget);
+    const types = x.fileTypes == null ? null : object(x.fileTypes);
     return {
+      fileTypes: types ? {
+        images: array(types.images, string), text: array(types.text, string), documents: array(types.documents, string),
+      } : undefined,
       inputBudget: budget ? {
         available: seq(budget.available), imageCost: seq(budget.imageCost),
         textFileOverhead: seq(budget.textFileOverhead), defaultPromptBytes: seq(budget.defaultPromptBytes),

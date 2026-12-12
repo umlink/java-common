@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("chat")
 public record ChatSettings(String redisNamespace, String modelUrl, String model, String apiKey,
+                           int modelImageBudget, boolean modelTextFiles, boolean modelDeepseekFiles,
                            String systemPrompt, boolean requireHardQuota, int generationSlots,
                            int pendingSlots, int subscribers, int perOwnerRuns, int perOwnerStreams,
                            int requestsPerMinute, int maxInputBytes, int contextTokens, int maxOutputTokens,
@@ -40,7 +41,7 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
                 || !("https".equals(uri.getScheme()) || local && "http".equals(uri.getScheme()))) {
             throw new IllegalArgumentException("chat.model-url must be HTTPS except for loopback tests");
         }
-        if (model == null || model.isBlank() || apiKey == null
+        if (model == null || model.isBlank() || apiKey == null || modelImageBudget < 0
                 || generationSlots < 1 || pendingSlots < 1 || subscribers < 1 || perOwnerRuns < 1
                 || perOwnerStreams < 1 || requestsPerMinute < 1 || maxInputBytes < 1
                 || maxOutputTokens < 1 || contextTokens <= maxOutputTokens || maxOutputBytes < 1024

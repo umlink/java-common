@@ -20,7 +20,7 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
     }
 
     public record Target(String url, String apiKey, String model, String provider, List<String> efforts,
-                         boolean images, boolean textFiles, boolean completionTokens, int imageBudget,
+                         boolean images, boolean textFiles, boolean deepseekFiles, boolean completionTokens, int imageBudget,
                          @DefaultValue("text") ChatOutputType outputType) {
         public Target {
             URI uri = URI.create(url);
@@ -33,6 +33,9 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
             }
             apiKey = apiKey == null ? "" : apiKey;
             efforts = efforts == null ? List.of() : List.copyOf(efforts);
+            if (deepseekFiles && (!textFiles || !uri.getPath().endsWith("/chat/completions") || uri.getQuery() != null)) {
+                throw new IllegalArgumentException("DeepSeek Files requires text files and a Chat Completions endpoint");
+            }
             if (outputType == ChatOutputType.IMAGE && (images || textFiles || !efforts.isEmpty() || uri.getQuery() != null)) {
                 throw new IllegalArgumentException("Image generation requires a dedicated output target");
             }

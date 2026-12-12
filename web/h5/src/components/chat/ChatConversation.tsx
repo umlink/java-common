@@ -162,6 +162,8 @@ function runStatus(run: ReturnType<typeof useChatRun>["run"], historical?: RunSt
     case RUN.cancelled: return "已停止";
     case RUN.failed: return "生成失败";
     case RUN.interrupted:
+      if (run?.errorCode === CHAT_ERROR.unsupportedFile) return "文档解析失败，请检查文件格式或加密状态";
+      if (run?.errorCode === CHAT_ERROR.contextLimit) return "内容超出模型输入上限，请精简问题或附件";
       if (run?.errorCode === CHAT_ERROR.queueTimeout) return "排队超时";
       if (run?.errorCode === CHAT_ERROR.outputLimit) return "回复达到输出上限";
       return "生成中断";
