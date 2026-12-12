@@ -22,12 +22,10 @@ public class AgentCreationService {
      * Creates an Agent for the authenticated issuer and subject. Retrying the same key and
      * initial name returns the original ID for the lifetime of the Agent.
      *
-     * @throws AgentCreationKey.InvalidKey if the client key is outside the accepted format
      * @throws KeyReused if this creator already used the key with another initial name
      */
     @Transactional
-    public String create(String issuer, String subject, String key, AgentName name) {
-        var creationKey = new AgentCreationKey(key);
+    public String create(String issuer, String subject, AgentCreationKey creationKey, AgentName name) {
         // The unique key serializes competing creates. Compare the immutable creation name, even after a rename.
         agents.createOrKeep(UUID.randomUUID().toString(), issuer, subject, creationKey.value(), name.value());
         AgentMapper.Creation creation = agents.findCreation(issuer, subject, creationKey.value());

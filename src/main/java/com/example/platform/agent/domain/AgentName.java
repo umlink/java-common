@@ -20,9 +20,5 @@ public record AgentName(String value) {
         return Character.isISOControl(codePoint) || Character.getType(codePoint) == Character.SURROGATE;
     }
 
-    public static final class InvalidAgentName extends IllegalArgumentException {
-        public InvalidAgentName() {
-            super("名称应为 1 至 " + MAX_CODE_POINTS + " 个字符，且不能包含控制字符");
-        }
-    }
+    public static final class InvalidAgentName extends IllegalArgumentException {}
 }

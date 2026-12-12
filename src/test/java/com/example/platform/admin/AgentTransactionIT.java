@@ -1,5 +1,6 @@
 package com.example.platform.admin;
 
+import com.example.platform.agent.domain.AgentCreationKey;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.mapper.AgentMapper;
 import com.example.platform.agent.service.management.AgentCreationService;
@@ -80,31 +81,31 @@ class AgentTransactionIT extends AgentIntegrationSupport {
 
     @Test
     void failedReadAfterInsertRollsBackTheServiceTransaction() {
-        String key = UUID.randomUUID().toString();
+        var key = new AgentCreationKey(UUID.randomUUID().toString());
         String owner = "rollback-owner";
         var failure = new DataAccessResourceFailureException("Simulated read failure after insert");
         doAnswer(call -> {
-            assertThat(rowCount(key)).isOne();
+            assertThat(rowCount(key.value())).isOne();
             throw failure;
         }).doCallRealMethod().when(sessions).selectOne(eq(MAPPER + ".findCreation"), any());
 
         // No outer test transaction: the service must roll back its own insert.
         assertThatThrownBy(() -> service.create(TestIssuer.ISSUER, owner, key, new AgentName("First")))
                 .isSameAs(failure);
-        assertThat(rowCount(key)).isZero();
+        assertThat(rowCount(key.value())).isZero();
         service.create(TestIssuer.ISSUER, owner, key, new AgentName("Second"));
-        assertThat(rowCount(key)).isOne();
+        assertThat(rowCount(key.value())).isOne();
     }
 
     @Test
     void rolledBackCreationCanBeRetried() {
-        String key = UUID.randomUUID().toString();
+        var key = new AgentCreationKey(UUID.randomUUID().toString());
         transaction.executeWithoutResult(tx -> {
             service.create(TestIssuer.ISSUER, "retry-owner", key, new AgentName("First"));
             tx.setRollbackOnly();
         });
-        assertThat(rowCount(key)).isZero();
+        assertThat(rowCount(key.value())).isZero();
         service.create(TestIssuer.ISSUER, "retry-owner", key, new AgentName("Second"));
-        assertThat(rowCount(key)).isOne();
+        assertThat(rowCount(key.value())).isOne();
     }
 }

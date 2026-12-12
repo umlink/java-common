@@ -123,7 +123,7 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 | HTTP | 结果 |
 | --- | --- |
 | 201 | `OK`；同一创建者同键同参重放得到相同的 `data.id` |
-| 400 | `VALIDATION_FAILED`，名称、请求体或键无效 |
+| 400 | `VALIDATION_FAILED`，名称、请求体或键无效。名称与键的格式校验在申请数据库连接前完成 |
 | 401 / 403 | `UNAUTHENTICATED` / `FORBIDDEN`，身份无效或权限不足 |
 | 405 | `METHOD_NOT_ALLOWED`，有权限但方法不符，返回 `Allow: POST` |
 | 406 | Accept 不兼容，空正文、带 `X-Trace-Id`，无写入 |

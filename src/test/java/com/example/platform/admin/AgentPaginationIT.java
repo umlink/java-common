@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.example.platform.agent.domain.AgentCreationKey;
 import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.service.management.AgentCreationService;
 import java.util.ArrayList;
@@ -30,12 +31,15 @@ class AgentPaginationIT extends AgentIntegrationSupport {
             status.setRollbackOnly();
             String subject = UUID.randomUUID().toString();
             var expectedIds = new ArrayList<String>();
+            var visibleName = new AgentName("Visible");
             for (int index = 0; index < 101; index++) {
-                expectedIds.add(service.create(TestIssuer.ISSUER, subject, "row-" + index, new AgentName("Visible")));
+                var key = new AgentCreationKey("row-" + index);
+                expectedIds.add(service.create(TestIssuer.ISSUER, subject, key, visibleName));
             }
             expectedIds.sort(String::compareTo);
-            service.create(TestIssuer.ISSUER, subject + "-other", "row-0", new AgentName("Other subject"));
-            service.create("https://other.example.test", subject, "row-0", new AgentName("Other issuer"));
+            var sameKey = new AgentCreationKey("row-0");
+            service.create(TestIssuer.ISSUER, subject + "-other", sameKey, new AgentName("Other subject"));
+            service.create("https://other.example.test", subject, sameKey, new AgentName("Other issuer"));
 
             var visible = Wrappers.lambdaQuery(AgentPageRow.class)
                     .select(AgentPageRow::getId)

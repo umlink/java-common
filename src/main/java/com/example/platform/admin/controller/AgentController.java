@@ -84,7 +84,10 @@ public class AgentController {
             NativeWebRequest webRequest, HttpServletResponse response)
             throws HttpMediaTypeNotAcceptableException {
         JsonResponseNegotiation.requireAccepted(webRequest);
-        String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), key, new AgentName(request.name()));
+        // Validate both inputs before the transactional service acquires a connection.
+        var name = new AgentName(request.name());
+        var creationKey = new AgentCreationKey(key);
+        String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), creationKey, name);
         return ApiResponse.success(new CreatedAgent(id), response.getHeader(ApiResponse.TRACE_HEADER));
     }
 
@@ -92,7 +95,7 @@ public class AgentController {
     public ResponseEntity<ApiResponse<Void>> invalidInput(IllegalArgumentException error, HttpServletResponse response) {
         String message = error instanceof AgentCreationKey.InvalidKey
                 ? "Idempotency-Key 应为 1 至 " + AgentCreationKey.MAX_LENGTH + " 个字母、数字、点、下划线、冒号或连字符"
-                : error.getMessage();
+                : "名称应为 1 至 " + AgentName.MAX_CODE_POINTS + " 个字符，且不能包含控制字符";
         return ResponseEntity.status(ApiError.VALIDATION_FAILED.status()).body(ApiResponse.error(
                 ApiError.VALIDATION_FAILED, message, response.getHeader(ApiResponse.TRACE_HEADER)));
     }
