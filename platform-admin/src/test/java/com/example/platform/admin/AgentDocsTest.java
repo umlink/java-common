@@ -1,9 +1,20 @@
 package com.example.platform.admin;
 
+import com.example.platform.agent.domain.AgentName;
 import com.example.platform.agent.domain.CreationKey;
+import com.example.platform.agent.service.management.AgentCreationService;
+import com.example.platform.common.web.ApiResponse;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.SQLException;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -12,8 +23,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
@@ -31,11 +40,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @ActiveProfiles({"docs", "agent"})
+@ExtendWith(OutputCaptureExtension.class)
 class AgentDocsTest {
     private static final String CREATE_PATH = "/backend/assistants/admin/agents";
 
     @MockitoBean(name = "agentJwtDecoder")
     private JwtDecoder decoder;
+
+    @MockitoBean
+    private AgentCreationService service;
 
     @Test
     void describesTheRegisteredAgentContract(@Autowired MockMvc mvc, @Autowired ObjectMapper json) throws Exception {
@@ -86,6 +99,43 @@ class AgentDocsTest {
         mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer read-only"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.data").value(nullValue()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"201,OK", "500,INTERNAL_ERROR"})
+    void requestLogsCorrelateWithResponsesWithoutExposingSecrets(int statusCode, String code, CapturedOutput output,
+            @Autowired MockMvc mvc, @Autowired MeterRegistry metrics) throws Exception {
+        String issuer = "https://issuer.example.test";
+        when(decoder.decode("private-token")).thenReturn(Jwt.withTokenValue("private-token")
+                .header("alg", "RS256").issuer(issuer).subject("owner").claim("scope", "agent.write").build());
+        var creation = when(service.create(issuer, "owner", new CreationKey("private-key"), new AgentName("private-payload")));
+        if (statusCode == 500) {
+            creation.thenThrow(new IllegalStateException("INSERT INTO agent ... apiKey=private-api-secret",
+                    new SQLException("password=private-password")));
+        } else {
+            creation.thenReturn("agent-id");
+        }
+
+        var result = mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer private-token")
+                        .header("Idempotency-Key", "private-key").contentType("application/json")
+                        .content("{\"name\":\"private-payload\"}"))
+                .andExpect(status().is(statusCode)).andExpect(jsonPath("$.code").value(code)).andReturn();
+        String traceId = result.getResponse().getHeader(ApiResponse.TRACE_HEADER);
+        assertThat(traceId).matches("[0-9a-f]{32}");
+        jsonPath("$.traceId").value(traceId).match(result);
+        assertThat(output.getAll().lines().filter(line -> line.contains(traceId)))
+                .anySatisfy(line -> assertThat(line).contains("\"code\":\"" + code + "\"", "\"status\":" + statusCode,
+                        "\"route\":\"" + CREATE_PATH + "\"", "\"elapsedMs\":"));
+        assertThat(output.getAll()).doesNotContain("private-token", "private-payload", "private-key",
+                "private-password", "private-api-secret", "INSERT INTO agent");
+        if (statusCode == 500) {
+            assertThat(result.getResponse().getContentAsString()).doesNotContain(
+                    "SQLException", "INSERT INTO agent", "private-password", "private-api-secret", "stack_trace", "AgentDocsTest");
+            assertThat(output.getAll().lines().filter(line -> line.contains(traceId) && line.contains("SQLException")))
+                    .singleElement().asString().contains("AgentDocsTest.requestLogsCorrelateWithResponsesWithoutExposingSecrets");
+        }
+        assertThat(metrics.get("http.server.requests").tags("method", "POST", "uri", CREATE_PATH,
+                "status", Integer.toString(statusCode)).timer().count()).isPositive();
     }
 
     private static JsonNode resolveSchema(JsonNode spec, JsonNode schema) {

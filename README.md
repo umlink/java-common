@@ -109,7 +109,7 @@ Admin 和 H5 默认关闭 OpenAPI 与 Swagger UI。在所需应用的本地 `con
 | --- | --- |
 | `AGENT_DB_URL`、`AGENT_DB_USERNAME`、`AGENT_DB_PASSWORD` | JDBC 地址及凭据，如 `jdbc:mysql://localhost:3306/agent_platform` |
 | `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE` | 受信签发方、资源受众 |
-| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，资源服务仅验签 RS256 访问令牌 |
+| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，启动时校验，资源服务仅验签 RS256 访问令牌。[地址限制与本地测试](docs/rule/security.md#jwks-地址) |
 
 ### 接口前缀
 
@@ -135,7 +135,7 @@ Admin 和 H5 默认关闭 OpenAPI 与 Swagger UI。在所需应用的本地 `con
 
 ## MySQL 集成测试
 
-默认构建覆盖领域和响应契约、模块边界、基础设施按需装配、BaseMapper 语句生成与参数绑定、Admin 鉴权与追踪，以及 H5 的健康状态和管理路由隔离。
+默认构建覆盖领域和响应契约、模块边界、基础设施按需装配、BaseMapper 语句生成与参数绑定、JWT 验签与公钥轮换、请求追踪与异常日志脱敏，以及 H5 的健康状态和管理路由隔离。
 
 数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，然后运行：
 

@@ -30,13 +30,16 @@ class DisabledHttpObservationTest {
         String before = MDC.get("traceId");
         var health = mvc.perform(get("/actuator/health/liveness"))
                 .andExpect(status().isOk()).andReturn().getResponse();
-        var denied = mvc.perform(post("/api/agent/admin/agents"))
+        var denied = mvc.perform(post("/api/agent/admin/agents")
+                        .header("Authorization", "Bearer rejected-token")
+                        .header("Cookie", "session=rejected-cookie"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED")).andReturn().getResponse();
         String traceId = denied.getHeader(ApiResponse.TRACE_HEADER);
         assertThat(traceId).matches("[0-9a-f]{32}").isNotEqualTo(health.getHeader(ApiResponse.TRACE_HEADER));
         assertThat(json.readTree(denied.getContentAsByteArray()).path("traceId").asString()).isEqualTo(traceId);
         assertThat(MDC.get("traceId")).isEqualTo(before);
+        assertThat(output.getAll()).doesNotContain("rejected-token", "rejected-cookie");
         assertThat(output.getOut().lines().filter(line -> line.contains(traceId)))
                 .anySatisfy(line -> {
                     assertThat(line).contains("\"code\":\"UNAUTHENTICATED\"");

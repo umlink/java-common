@@ -17,6 +17,10 @@ final class PackagedAdminServer implements AutoCloseable {
     private final Process app;
 
     PackagedAdminServer(Path workingDirectory, Map<String, String> environment) throws IOException {
+        app = command(workingDirectory, environment).start();
+    }
+
+    private static ProcessBuilder command(Path workingDirectory, Map<String, String> environment) throws IOException {
         Path jar = Path.of(System.getProperty("admin.jar")).toAbsolutePath();
         assertThat(jar).isRegularFile();
         Path config = Files.createDirectory(workingDirectory.resolve("config"));
@@ -24,6 +28,9 @@ final class PackagedAdminServer implements AutoCloseable {
                 spring:
                   profiles:
                     active: [agent]
+                agent:
+                  security:
+                    allow-http-loopback: true
                 platform:
                   api:
                     prefix: /edge
@@ -33,8 +40,24 @@ final class PackagedAdminServer implements AutoCloseable {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var builder = new ProcessBuilder(java, "-jar", jar.toString(), "--server.address=127.0.0.1", "--server.port=0")
                 .directory(workingDirectory.toFile());
+        // Inherited Spring settings can redirect writes or Flyway away from the validated test database.
+        builder.environment().clear();
         builder.environment().putAll(environment);
-        app = builder.redirectErrorStream(true).start();
+        return builder.redirectErrorStream(true);
+    }
+
+    static void assertStartupFailure(Path directory, Map<String, String> environment, String reason) throws Exception {
+        Path output = directory.resolve("startup.log");
+        var process = command(directory, environment).redirectOutput(output.toFile()).start();
+        try {
+            assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("Admin must exit on startup failure").isTrue();
+            assertThat(process.exitValue()).isNotZero();
+            assertThat(Files.readString(output)).contains(reason).doesNotContain("Tomcat started on port");
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+            }
+        }
     }
 
     URI awaitAddress() throws Exception {

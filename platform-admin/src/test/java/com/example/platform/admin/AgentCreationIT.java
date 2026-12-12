@@ -13,24 +13,23 @@ import com.example.platform.framework.logging.ApiResultLoggingAdvice;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-import com.sun.net.httpserver.HttpServer;
-import java.net.InetSocketAddress;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -57,7 +56,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.config.location=classpath:/")
 @AutoConfigureMockMvc
 @ActiveProfiles("agent")
 class AgentCreationIT {
@@ -65,7 +64,7 @@ class AgentCreationIT {
     private static final String ISSUER = "https://issuer.example.test";
     private static final String AUDIENCE = "agent-api";
     private static RSAKey rsa;
-    private static HttpServer jwks;
+    private static TestJwksServer jwks;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry config) throws Exception {
@@ -86,19 +85,12 @@ class AgentCreationIT {
         config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
         config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
         rsa = new RSAKeyGenerator(2048).keyID("integration").generate();
-        byte[] keys = new JWKSet(rsa.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
-        jwks = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        jwks.createContext("/keys", exchange -> {
-            try (exchange) {
-                exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, keys.length);
-                exchange.getResponseBody().write(keys);
-            }
-        });
-        jwks.start();
+        jwks = new TestJwksServer();
+        jwks.publish(rsa);
+        config.add("agent.security.allow-http-loopback", () -> true);
         config.add("agent.security.issuer", () -> ISSUER);
         config.add("agent.security.audience", () -> AUDIENCE);
-        config.add("agent.security.jwk-set-uri", () -> "http://127.0.0.1:" + jwks.getAddress().getPort() + "/keys");
+        config.add("agent.security.jwk-set-uri", jwks::uri);
     }
 
     private static String required(String variable) {
@@ -112,7 +104,7 @@ class AgentCreationIT {
     @AfterAll
     static void closeKeys() {
         if (jwks != null) {
-            jwks.stop(0);
+            jwks.close();
         }
     }
 
@@ -165,6 +157,13 @@ class AgentCreationIT {
         assertThat(traceId).matches("[0-9a-f]{32}").isNotEqualTo("0".repeat(32));
         assertThat(body.path("traceId").asString()).isEqualTo(traceId);
         return body.path("data").path("id").asString("");
+    }
+
+    @Test
+    void recordsDatabaseAndJvmMetrics(@Autowired MeterRegistry metrics) {
+        assertThat(sql.queryForObject("SELECT 1", Integer.class)).isOne();
+        assertThat(metrics.get("hikaricp.connections.acquire").timer().count()).isPositive();
+        assertThat(metrics.get("jvm.memory.used").tag("area", "heap").gauges()).isNotEmpty();
     }
 
     @Test
@@ -384,21 +383,42 @@ class AgentCreationIT {
             assertThat(rejected.getResponse().getHeader("WWW-Authenticate")).startsWith("Bearer");
         }
         assertResult(create(key, "Agent", null), 401, "UNAUTHENTICATED");
+        assertResult(create(key, "Agent", token("reader", null, ISSUER, AUDIENCE, valid, rsa)), 403, "FORBIDDEN");
         assertResult(create(key, "Agent", token("reader", "agent.read", ISSUER, AUDIENCE, valid, rsa)), 403, "FORBIDDEN");
         assertResult(create(key, " ", writer("owner")), 400, "VALIDATION_FAILED");
         assertThat(rowCount(key)).isZero();
     }
 
-    @Test
-    void packagedAdminUsesExternalPrefixAndTheSameDatabaseContract(@TempDir Path workingDirectory) throws Exception {
-        var environment = Map.of(
+    private static Map<String, String> serverEnvironment() {
+        return Map.of(
                 "AGENT_DB_URL", required("AGENT_TEST_DB_URL"),
                 "AGENT_DB_USERNAME", required("AGENT_TEST_DB_USERNAME"),
                 "AGENT_DB_PASSWORD", required("AGENT_TEST_DB_PASSWORD"),
                 "AGENT_JWT_ISSUER", ISSUER,
                 "AGENT_JWT_AUDIENCE", AUDIENCE,
-                "AGENT_JWT_JWK_SET_URI", "http://127.0.0.1:" + jwks.getAddress().getPort() + "/keys");
-        try (var server = new PackagedAdminServer(workingDirectory, environment);
+                "AGENT_JWT_JWK_SET_URI", jwks.uri());
+    }
+
+    @Test
+    void unavailableDatabasePreventsStartup(@TempDir Path directory) throws Exception {
+        var environment = new HashMap<>(serverEnvironment());
+        environment.put("AGENT_DB_URL", "jdbc:mysql://127.0.0.1:1/unavailable_test?connectTimeout=1000");
+        PackagedAdminServer.assertStartupFailure(directory, environment, "CommunicationsException");
+    }
+
+    @Test
+    void changedMigrationPreventsStartup(@TempDir Path directory) throws Exception {
+        // Compare against the applied migration without altering the test database's schema or history.
+        Path migrations = Files.createDirectory(directory.resolve("migrations"));
+        Files.writeString(migrations.resolve("V1__create_agent.sql"), "SELECT 1;");
+        var environment = new HashMap<>(serverEnvironment());
+        environment.put("SPRING_FLYWAY_LOCATIONS", "filesystem:" + migrations);
+        PackagedAdminServer.assertStartupFailure(directory, environment, "Migration checksum mismatch");
+    }
+
+    @Test
+    void packagedAdminUsesExternalPrefixAndTheSameDatabaseContract(@TempDir Path workingDirectory) throws Exception {
+        try (var server = new PackagedAdminServer(workingDirectory, serverEnvironment());
              var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             URI base = server.awaitAddress();
             var health = HttpRequest.newBuilder(base.resolve("/actuator/health/readiness"))

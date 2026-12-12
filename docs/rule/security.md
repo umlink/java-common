@@ -6,4 +6,8 @@
 - 安全链按已验证的 scope/role 判断能否调用接口，以 issuer 与 subject 识别主体。用例按业务数据检查能否访问目标记录；有租户隔离时从可信上下文取租户。路径和正文中的资源 ID 只标识目标。契约要求隐藏资源存在性时，缺失和不可见均返回 404。
 - 认证失败由 `AuthenticationEntryPoint` 输出 401，权限不足由 `AccessDeniedHandler` 输出 403，保留协议头、业务错误码和 traceId。发行、刷新、撤销、轮换按身份提供方契约处理；要求即时撤权时明确传播方式和生效时限。
 
+## JWKS 地址
+
+Admin 启用 Agent 时，`agent.security.jwk-set-uri` 默认要求带主机名的 HTTPS 地址，不接受用户信息、片段或超出 1–65535 的显式端口。仅本地测试公钥服务使用 `agent.security.allow-http-loopback=true`，允许字面地址 `http://127.0.0.1`。部署时保持默认关闭。测试覆盖公钥轮换、缓存命中和公钥服务不可用时对未知密钥的拒绝。
+
 **验证**：经实际过滤链验证有效令牌、过期、错误签名或 issuer/audience、缺少权限。资源存在归属差异时覆盖跨主体访问；断言状态、协议头、错误体及 traceId。[Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html)
