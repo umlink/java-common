@@ -114,10 +114,13 @@ public class ChatCompactionService {
 
     private Accepted accept(String owner, Request request, Options options) {
         String id = ChatIdentity.id();
-        redis.reserveCompaction(owner, id, config.timeout().toMillis());
+        // Waiting for the session lock must consume the same budget as the account reservation.
+        long ttl = config.timeout().toMillis();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ttl);
+        redis.reserveCompaction(owner, id, ttl);
         Accepted accepted = null;
         try {
-            accepted = tx.accept(owner, id, request, options);
+            accepted = tx.accept(owner, id, request, options, deadline);
             return accepted;
         } finally {
             if (accepted == null || accepted.job() == null) {

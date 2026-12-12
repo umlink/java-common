@@ -34,7 +34,7 @@
                 model_version, provider, base_version, target_seq, created_at, deadline_at, status, reason, finished_at)
         VALUES(#{job.id}, #{job.request.session}, #{job.request.automatic}, #{job.request.key}, #{job.request.hash},
             #{job.model.modelId}, #{job.model.modelVersion}, #{job.model.provider}, #{job.baseVersion}, #{job.targetSeq},
-            UTC_TIMESTAMP(3), TIMESTAMPADD(MICROSECOND, #{job.timeoutMillis} * 1000, UTC_TIMESTAMP(3)),
+            UTC_TIMESTAMP(3), TIMESTAMPADD(MICROSECOND, #{remainingMillis} * 1000, UTC_TIMESTAMP(3)),
             IF(#{skip} IS NULL,'PENDING','SKIPPED'), #{skip}, IF(#{skip} IS NULL,NULL,UTC_TIMESTAMP(3)))
     </insert>
     <update id="claim">

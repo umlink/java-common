@@ -58,8 +58,13 @@ public class ChatStream {
     public SseEmitter subscribe(String owner, String run, Instant expiry, String lastEventId, BooleanSupplier responseCommitted) {
         long seq = cursor(lastEventId);
         StreamState status = runs.streamState(owner, run, 0);
+        long now = System.nanoTime();
+        long ttl = Math.min(Duration.between(Instant.now(), expiry).toMillis(), settings.streamTimeout().toMillis());
+        if (ttl <= 0) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
         if (status.status().terminal()) {
-            var answer = new SseEmitter(3000L);
+            var answer = new SseEmitter(Math.min(ttl, 3000L));
             try {
                 answer.send(terminal(status));
                 answer.complete();
@@ -71,13 +76,15 @@ public class ChatStream {
         if (status.deliveryMode() == ChatDeliveryMode.SNAPSHOT_ONLY) {
             return null;
         }
-        long ttl = Math.min(Duration.between(Instant.now(), expiry).toMillis(), settings.streamTimeout().toMillis());
-        if (ttl <= 0) {
-            throw new ChatFailure(ChatError.INVALID_INPUT);
-        }
+        long deadline = now + TimeUnit.MILLISECONDS.toNanos(ttl);
         String slot = ChatIdentity.id();
         redis.reserveSubscription(owner, slot, ttl + 5000);
-        var connection = new Connection(owner, run, slot, ttl, responseCommitted);
+        long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (remaining <= 0) {
+            redis.releaseSubscription(owner, slot);
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+        var connection = new Connection(owner, run, slot, deadline, remaining, responseCommitted);
         try {
             writePool.execute(connection::write);
         } catch (RejectedExecutionException ex) {
@@ -136,13 +143,14 @@ public class ChatStream {
         boolean readDone;
         int queuedBytes;
 
-        Connection(String owner, String run, String slot, long ttl, BooleanSupplier responseCommitted) {
+        Connection(String owner, String run, String slot, long deadline, long remainingMillis,
+                   BooleanSupplier responseCommitted) {
             this.owner = owner;
             this.run = run;
             this.slot = slot;
             this.responseCommitted = responseCommitted;
-            deadline = System.nanoTime() + Duration.ofMillis(ttl).toNanos();
-            emitter = new SseEmitter(ttl);
+            this.deadline = deadline;
+            emitter = new SseEmitter(remainingMillis);
             emitter.onCompletion(this::abort);
             emitter.onTimeout(this::abort);
             emitter.onError(ex -> abort());

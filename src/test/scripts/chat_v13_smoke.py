@@ -436,12 +436,18 @@ def exercise_first_message(a, b, owner, stranger):
     rows = until(lambda: api(b, history, owner, 200), lambda value: value["activeRun"] is None)
     assert len(rows["messages"]) == 2 and rows["messages"][0]["body"] == question["text"]
     assert len(Model.requests) == calls + 1
-    for text, title in [("普通标题", "普通标题"), ("a" + "\u0301" * 120, "...")]:
-        created = api(a, path, owner, 202, {"text": text, "clientRequestId": uuid.uuid4().hex})
+    # Different sessions on separate nodes must not contend on missing request keys.
+    titles = [("普通标题", "普通标题"), ("a" + "\u0301" * 120, "...")]
+    with ThreadPoolExecutor(max_workers=2) as both:
+        starts = [both.submit(api, node, path, owner, 202, {"text": text, "clientRequestId": uuid.uuid4().hex})
+                  for node, (text, _) in zip((a, b), titles)]
+    for (text, title), future in zip(titles, starts):
+        created = future.result()
         assert created["title"] == title and len(created["title"]) <= 120
         history = PREFIX + "/sessions/" + created["id"] + "/messages"
         rows = until(lambda: api(b, history, owner, 200), lambda value: value["activeRun"] is None)
         assert rows["messages"][0]["body"] == text
+    assert len(Model.requests) == calls + 3
     path = PREFIX + "/sessions/" + session["id"]
     api(a, path + "/rename", stranger, 404, {"title": "denied"})
     api(b, path + "/rename", owner, 400, {"title": " "})

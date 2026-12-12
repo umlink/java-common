@@ -11,6 +11,5 @@ public final class ChatCompaction {
 
     public record Status(String jobId, String status, String reason, Integer savedUnits, boolean automatic) {}
 
-    public record Job(String id, Request request, ChatInputs.Selection model, long baseVersion, long targetSeq,
-                      long timeoutMillis) {}
+    public record Job(String id, Request request, ChatInputs.Selection model, long baseVersion, long targetSeq) {}
 }

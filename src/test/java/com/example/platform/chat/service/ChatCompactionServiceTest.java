@@ -3,7 +3,10 @@ package com.example.platform.chat.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -16,7 +19,9 @@ import com.example.platform.chat.config.CompactionSettings;
 import com.example.platform.chat.domain.ChatCompaction.Job;
 import com.example.platform.chat.domain.ChatCompaction.Request;
 import com.example.platform.chat.domain.ChatCompaction.Summary;
+import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Session;
 import com.example.platform.chat.domain.ChatState.TurnSize;
 import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.mapper.ChatInputMapper;
@@ -27,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class ChatCompactionServiceTest {
     private final CompactionSettings config = new CompactionSettings(true, false, 85, 40, 2048, Duration.ofSeconds(30));
@@ -57,6 +63,28 @@ class ChatCompactionServiceTest {
     }
 
     @Test
+    void acceptingAJobDoesNotRestartItsReservationTimeout() {
+        var chat = mock(ChatMapper.class);
+        var jobs = mock(CompactionMapper.class);
+        var models = mock(ChatModels.class);
+        var planner = mock(CompactionPlanner.class);
+        var tx = new ChatCompactionTransactions(chat, jobs, models, planner, mock(ChatSettings.class), config);
+        var options = new Options("default", "version", null, List.of(), false);
+        var selected = mock(ChatModels.Resolved.class);
+        when(chat.lockSession("s", "owner")).thenReturn(new Session("s", "owner", "", null, null, null, 5));
+        when(models.select("s", options, null)).thenReturn(selected);
+        when(planner.plan(eq("s"), isNull(), any(), eq(selected), eq(false)))
+                .thenReturn(new CompactionPlanner.Plan(1, 1200, 1199, 280, null));
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        var accepted = tx.accept("owner", "j", new Request("s", false, "manual", "hash"), options, deadline);
+        assertThat(accepted.deadline()).isEqualTo(deadline);
+        var remaining = ArgumentCaptor.forClass(Long.class);
+        verify(jobs).insert(eq(accepted.job()), isNull(), remaining.capture());
+        assertThat(remaining.getValue()).isBetween(1L, 10000L);
+    }
+
+    @Test
     void oversizedSummaryStillRecordsFinalUsageWithoutPublishing() throws Exception {
         var tx = mock(ChatCompactionTransactions.class);
         var jobs = mock(CompactionMapper.class);
@@ -64,10 +92,10 @@ class ChatCompactionServiceTest {
         var model = mock(ChatModel.class);
         var call = mock(ChatModel.Call.class);
         var planner = mock(CompactionPlanner.class);
-        var job = new Job("j", new Request("s", false, "manual", "hash"), null, 0, 1, 30000);
+        var job = new Job("j", new Request("s", false, "manual", "hash"), null, 0, 1);
         var plan = new CompactionPlanner.Plan(1, 1200, 1199, 280, null);
         var usage = new Usage(275, 217, 492);
-        when(tx.accept(anyString(), anyString(), any(), any())).thenReturn(
+        when(tx.accept(anyString(), anyString(), any(), any(), anyLong())).thenReturn(
                 new Accepted("j", job, null, plan, System.nanoTime() + config.timeout().toNanos()));
         when(jobs.claim("j")).thenReturn(1);
         when(jobs.valid("j", "owner")).thenReturn(true);

@@ -11,8 +11,10 @@ import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.mapper.ChatMapper;
 import com.example.platform.chat.mapper.CompactionMapper;
+import java.util.concurrent.TimeUnit;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -49,8 +51,9 @@ class ChatCompactionTransactions {
         return prior.jobId();
     }
 
-    @Transactional(timeout = 3)
-    public Accepted accept(String owner, String id, Request request, Options options) {
+    // The session lock protects admission. Expiring old jobs must not lock other sessions' insert gaps.
+    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 3)
+    public Accepted accept(String owner, String id, Request request, Options options, long deadline) {
         String session = request.session();
         var row = chat.lockSession(session, owner);
         if (row == null) throw new ChatFailure(ChatError.NOT_FOUND);
@@ -62,11 +65,10 @@ class ChatCompactionTransactions {
         var selected = authorize(session, options, old);
         var recent = chat.turnSizes(session, 0, row.nextMessageSeq(), settings.maxHistoryScan() + 1, false);
         var plan = planner.plan(session, old, recent, selected, request.automatic());
-        var job = new Job(id, request, selected.selection(), old == null ? 0 : old.version(),
-                plan.through(), config.timeout().toMillis());
+        var job = new Job(id, request, selected.selection(), old == null ? 0 : old.version(), plan.through());
         if (request.automatic() && (plan.skip() != null || jobs.attempted(job))) return null;
-        long deadline = System.nanoTime() + config.timeout().toNanos();
-        jobs.insert(job, plan.skip());
+        long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        jobs.insert(job, plan.skip(), Math.max(0, remaining));
         return new Accepted(id, plan.skip() == null ? job : null, old, plan, deadline);
     }
 

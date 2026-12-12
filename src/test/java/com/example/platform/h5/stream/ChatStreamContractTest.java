@@ -2,12 +2,27 @@ package com.example.platform.h5.stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatDeliveryMode;
+import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.StreamState;
+import com.example.platform.chat.service.ChatRedis;
+import com.example.platform.chat.service.ChatRunService;
+import java.time.Duration;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class ChatStreamContractTest {
     @Test
@@ -17,6 +32,32 @@ class ChatStreamContractTest {
         assertThatThrownBy(() -> ChatStream.cursor("11-0")).isInstanceOf(ChatFailure.class);
         assertThatThrownBy(() -> ChatStream.cursor("-1")).isInstanceOf(ChatFailure.class);
         assertThatThrownBy(() -> ChatStream.cursor("9223372036854775808")).isInstanceOf(ChatFailure.class);
+    }
+
+    @Test
+    void admissionCannotExtendTheStreamDeadline() {
+        var runs = mock(ChatRunService.class);
+        var redis = mock(ChatRedis.class);
+        var settings = mock(ChatSettings.class);
+        when(settings.subscribers()).thenReturn(1);
+        when(settings.streamTimeout()).thenReturn(Duration.ofMillis(20));
+        when(runs.streamState("owner", "r", 0)).thenReturn(
+                new StreamState("r", ChatRunStatus.RUNNING, ChatDeliveryMode.STREAM, null));
+        doAnswer(invocation -> {
+            Thread.sleep(30);
+            return null;
+        }).when(redis).reserveSubscription(eq("owner"), anyString(), anyLong());
+        var stream = new ChatStream(runs, redis, settings);
+        try {
+            assertThatThrownBy(() -> stream.subscribe("owner", "r", Instant.now().plusSeconds(60), null, () -> true))
+                    .isInstanceOfSatisfying(ChatFailure.class, error -> assertThat(error.error()).isEqualTo(ChatError.INVALID_INPUT));
+            var slot = ArgumentCaptor.forClass(String.class);
+            verify(redis).reserveSubscription(eq("owner"), slot.capture(), anyLong());
+            verify(redis).releaseSubscription("owner", slot.getValue());
+            verify(redis, never()).read(anyString(), anyString());
+        } finally {
+            stream.shutdown();
+        }
     }
 
     @Test

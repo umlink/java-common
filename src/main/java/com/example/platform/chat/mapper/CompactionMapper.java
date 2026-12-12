@@ -14,7 +14,7 @@ public interface CompactionMapper {
     Status status(@Param("session") String session, @Param("owner") String owner, @Param("id") String id);
     int expire(@Param("session") String session);
     boolean attempted(Job job);
-    int insert(@Param("job") Job job, @Param("skip") String skip);
+    int insert(@Param("job") Job job, @Param("skip") String skip, @Param("remainingMillis") long remainingMillis);
     int claim(@Param("id") String id);
     boolean valid(@Param("id") String id, @Param("owner") String owner);
     int finish(@Param("id") String id, @Param("status") String status, @Param("reason") String reason,

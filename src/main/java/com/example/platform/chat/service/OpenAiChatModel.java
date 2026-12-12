@@ -315,14 +315,15 @@ public class OpenAiChatModel implements ChatModel {
         var line = new StringBuilder();
         for (int ch; (ch = input.read()) != -1; ) {
             if (ch == '\r' || ch == '\n') {
+                // A blank CR already completes the frame. An optional LF is harmless on the next read.
+                if (line.isEmpty() && !data.isEmpty()) {
+                    return data.substring(0, data.length() - 1);
+                }
                 if (ch == '\r') {
                     input.mark(1);
                     if (input.read() != '\n') {
                         input.reset();
                     }
-                }
-                if (line.isEmpty() && !data.isEmpty()) {
-                    return data.substring(0, data.length() - 1);
                 }
                 if (line.indexOf("data:") == 0) {
                     int start = line.length() > 5 && line.charAt(5) == ' ' ? 6 : 5;

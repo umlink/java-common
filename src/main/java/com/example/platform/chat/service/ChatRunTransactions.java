@@ -32,6 +32,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.IncorrectUpdateSemanticsDataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -65,7 +66,8 @@ public class ChatRunTransactions {
         return run == null ? null : replay(run, hash);
     }
 
-    @Transactional(timeout = 3)
+    // The session row serializes writers. Avoid locking gaps for missing keys of unrelated sessions.
+    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 3)
     public Accepted accept(String owner, String sessionId, String id, String key, String hash,
                            String text, String retryId, String firstTitle, Options options) {
         // SQL failures here precede commit. The proxy rolls back before the caller releases quota.

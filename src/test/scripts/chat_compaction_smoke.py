@@ -32,13 +32,16 @@ def exercise(a, b, disabled, owner, other, api, until, model, prefix, gate, node
     api(disabled, compact, owner, 404, data)
     api(a, compact, other, 404, data)
     api(a, compact, owner, 400, dict(data, modelVersion="wrong"))
-    skipped = api(a, compact, owner, 202, dict(data, clientRequestId="empty"))
-    wait(skipped["statusUrl"], "SKIPPED")
     short = start()
     send(short, "x" * 900)
     send(short, "recent")
     assert not inspect(short)["compaction"]["canCompact"]
-    skipped_short = api(a, short + "/compact", owner, 202, data)
+    # Expiring an empty range in one session must not block insertion in the other.
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        empty = clients.submit(api, a, compact, owner, 202, dict(data, clientRequestId="empty"))
+        skipped_short = api(b, short + "/compact", owner, 202, data)
+        skipped = empty.result()
+    wait(skipped["statusUrl"], "SKIPPED")
     assert wait(skipped_short["statusUrl"], "SKIPPED")["reason"] == "NO_SAVINGS"
     assert api(b, short + "/compact", owner, 202, data) == skipped_short
     assert not model.summaries and inspect(short)["includedTurns"] == 2

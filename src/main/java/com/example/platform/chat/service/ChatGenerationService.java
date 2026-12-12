@@ -197,16 +197,15 @@ public class ChatGenerationService {
     }
 
     private boolean eligible(String id, Instant expiry) {
-        var run = tx.run(id);
-        if (run == null || run.status() != ChatRunStatus.RUNNING || !instance.equals(run.ownerInstanceId())
-                || !expiry.isAfter(Instant.now())) {
-            return false;
-        }
+        if (!expiry.isAfter(Instant.now())) return false;
         try {
-            return redis.mayStart();
+            if (!redis.mayStart()) return false;
         } catch (DataAccessException ex) {
             return false;
         }
+        // Another instance may have cancelled the run while we waited for Redis admission.
+        var run = tx.run(id);
+        return run != null && run.status() == ChatRunStatus.RUNNING && instance.equals(run.ownerInstanceId());
     }
 
     private Finalized finish(String id, ChatRunStatus status, ChatError error, Snapshot snapshot,

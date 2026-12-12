@@ -7,6 +7,7 @@ import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Usage;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.StringReader;
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +19,14 @@ class ChatProtocolTest {
         assertThat(OpenAiChatModel.readFrame(reader)).isEqualTo("总价\n不是");
         assertThat(OpenAiChatModel.readFrame(reader)).isEqualTo("100 元");
         assertThat(OpenAiChatModel.readFrame(reader)).isNull();
-        var cr = new BufferedReader(new StringReader("data: 文本\r\r"));
+        var cr = new BufferedReader(new StringReader("data: 文本\r\r")) {
+            @Override
+            public int read() throws IOException {
+                int ch = super.read();
+                if (ch == -1) throw new AssertionError("Reading past the blank CR would block an open stream");
+                return ch;
+            }
+        };
         assertThat(OpenAiChatModel.readFrame(cr)).isEqualTo("文本");
     }
 
