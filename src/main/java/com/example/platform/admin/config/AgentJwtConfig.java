@@ -1,6 +1,7 @@
 package com.example.platform.admin.config;
 
 import com.example.platform.agent.AgentModule;
+import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.user.config.H5AuthSettings;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -9,7 +10,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
@@ -20,8 +20,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 class AgentJwtConfig {
     @Bean
     JwtDecoder agentJwtDecoder(AgentJwtProperties properties) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(properties.jwkSetUri())
-                .jwsAlgorithm(SignatureAlgorithm.RS256).build();
+        NimbusJwtDecoder decoder = ApiSecurityConfig.externalDecoder(properties.jwkSetUri());
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(properties.issuer()),
                 jwt -> {
                     // This resource requires an exp claim and a stable subject for creator-scoped idempotency.

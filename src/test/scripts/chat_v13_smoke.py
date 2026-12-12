@@ -72,9 +72,9 @@ def request(base, path, token, body=None, *, method=None, accept="application/js
     headers = {"Accept": accept}
     if token:
         headers["Authorization"] = "Bearer " + token
-    headers.update(extra or {})
     if body is not None:
         headers["Content-Type"] = "application/json"
+    headers.update(extra or {})
     if cursor is not None:
         headers["Last-Event-ID"] = str(cursor)
     req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
@@ -413,6 +413,15 @@ def exercise_first_message(a, b, owner, stranger):
     assert api(a, PREFIX + "/sessions", owner, 200)["sessions"] == before
     question = {"text": "一二三四五六七八九十甲乙丙丁\n正文", "clientRequestId": key}
     calls = len(Model.requests)
+    for accept in ("application/json;q=0", "*/*, application/json;q=0"):
+        with request(a, path, owner, question, accept=accept) as rejected:
+            assert rejected.status == 406 and not rejected.read() and rejected.headers["X-Trace-Id"]
+    with request(a, path, owner, question, extra={"Content-Type": "text/plain"}) as rejected:
+        assert rejected.status == 415
+        error = json.load(rejected)
+        assert error["code"] == "UNSUPPORTED_MEDIA_TYPE" and error["data"] is None
+        assert error["traceId"] == rejected.headers["X-Trace-Id"]
+    assert len(Model.requests) == calls and api(a, PREFIX + "/sessions", owner, 200)["sessions"] == before
     assert redis("SET", GATE, "PAUSED", "EX", "300") == b"+OK\r\n"
     try:
         assert api(a, path, owner, 503, question) == "SERVICE_UNAVAILABLE"
@@ -660,7 +669,25 @@ def exercise_inputs(a, b, key, owner, stranger):
     with request(a, "/v3/api-docs", None) as response:
         assert response.status == 200
         spec = json.load(response)
-    assert {"post", "put"} <= set(spec["paths"]["/api/chat/admin/models/{id}"])
+    paths = spec["paths"]
+    assert {"post", "put"} <= set(paths["/api/chat/admin/models/{id}"])
+    assert spec["components"]["securitySchemes"]["bearerAuth"]["scheme"] == "bearer"
+    for path in (PREFIX + "/sessions", "/api/chat/admin/models/{id}", "/api/user/admin/users"):
+        assert all({"bearerAuth": []} in op["security"] for op in paths[path].values()), path
+    for action in ("login", "session", "logout"):
+        operation = paths["/api/user/h5/" + action]["post"]
+        assert not operation.get("security"), action
+        header = next(p for p in operation["parameters"] if p["name"] == "X-H5-Client")
+        assert header["in"] == "header" and header["required"] and header["schema"]["enum"] == ["web"]
+    for path in (PREFIX + "/sessions", PREFIX + "/attachments", "/api/user/admin/users"):
+        responses = paths[path]["post"]["responses"]
+        assert "201" in responses and "200" not in responses, path
+    for suffix in ("/sessions/start", "/sessions/{id}/runs", "/runs/{id}/regenerate", "/runs/{id}/continue"):
+        responses = paths[PREFIX + suffix]["post"]["responses"]
+        schema = responses["202"]["content"]["application/json"]["schema"]
+        assert schema and schema == responses["200"]["content"]["application/json"]["schema"], suffix
+    events = paths[PREFIX + "/runs/{id}/events"]["get"]["responses"]
+    assert "text/event-stream" in events["200"]["content"] and "content" not in events["204"]
     sessions = PREFIX + "/sessions/{id}/"
     context = spec["paths"][sessions + "context"]["get"]
     assert {p["name"] for p in context["parameters"] if p.get("required")} == {"id"}, context
@@ -687,6 +714,9 @@ def exercise_inputs(a, b, key, owner, stranger):
     limited = jwt(key, "limited", ADMIN_ISSUER, ADMIN_AUD, "user.write")
     assert api(a, path, limited, 403, body, "PUT") == "FORBIDDEN"
     assert api(a, path, limited, 403, body) == "FORBIDDEN"
+    for token, status in ((limited, 403), (admin, 406)):
+        with request(a, path, token, body, method="PUT", accept="application/json;q=0") as rejected:
+            assert rejected.status == status
     api(a, path, admin, 200, body)
     api(a, path, admin, 400, {**body, "reasoningEfforts": ["medium"]}, "PUT")
     api(a, path, admin, 200, body, "PUT")
@@ -916,6 +946,8 @@ def exercise_native_auth(a, b, key, stream_log):
     creds = [{"username": "h5-" + uuid.uuid4().hex, "password": uuid.uuid4().hex} for _ in range(2)]
 
     assert api(a, admin, limited, 403, creds[0]) == "FORBIDDEN"
+    with request(a, admin, privileged, creds[0], accept="application/json;q=0") as rejected:
+        assert rejected.status == 406
     assert api(a, admin, privileged, 201, creds[0])["username"] == creds[0]["username"]
     assert api(b, admin, privileged, 409, creds[0]) == "USER_EXISTS"
     assert api(b, admin, privileged, 201, creds[1])["username"] == creds[1]["username"]

@@ -8,6 +8,9 @@ import com.example.platform.user.domain.UserAuthFailure;
 import com.example.platform.user.service.H5SessionService;
 import com.example.platform.user.service.H5SessionService.Access;
 import com.example.platform.user.web.UserAuthErrors;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Duration;
@@ -29,6 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Profile(H5AuthSettings.PROFILE)
 @RequestMapping(path = UserRoutes.H5, produces = MediaType.APPLICATION_JSON_VALUE)
 public class H5AuthController {
+    private static final String WEB_CLIENT = "web";
     private static final String SESSION_COOKIE = "__Secure-h5_session";
     private static final String LOOPBACK_COOKIE = "h5_session_dev";
     private final H5SessionService service;
@@ -43,6 +47,8 @@ public class H5AuthController {
     }
 
     @PostMapping(path = "/login", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Parameter(name = UserRoutes.AUTH_HEADER, in = ParameterIn.HEADER, required = true,
+            schema = @Schema(allowableValues = WEB_CLIENT))
     public ResponseEntity<ApiResponse<Access>> login(@RequestBody Credentials input, HttpServletRequest request,
                                                      HttpServletResponse response) {
         authorizeClient(request);
@@ -51,12 +57,16 @@ public class H5AuthController {
     }
 
     @PostMapping(path = "/session", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Parameter(name = UserRoutes.AUTH_HEADER, in = ParameterIn.HEADER, required = true,
+            schema = @Schema(allowableValues = WEB_CLIENT))
     public ResponseEntity<ApiResponse<Access>> session(HttpServletRequest request, HttpServletResponse response) {
         authorizeClient(request);
         return reply(service.restore(cookie(request)), null, response);
     }
 
     @PostMapping(path = "/logout", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Parameter(name = UserRoutes.AUTH_HEADER, in = ParameterIn.HEADER, required = true,
+            schema = @Schema(allowableValues = WEB_CLIENT))
     public ResponseEntity<ApiResponse<Void>> logout(HttpServletRequest request, HttpServletResponse response) {
         authorizeClient(request);
         service.end(cookie(request));
@@ -78,7 +88,7 @@ public class H5AuthController {
     private static void authorizeClient(HttpServletRequest request) {
         // Non-simple POSTs plus the application's no-CORS policy block cross-site forms.
         String site = request.getHeader("Sec-Fetch-Site");
-        if (!"web".equals(request.getHeader(UserRoutes.AUTH_HEADER)) || (site != null && !"same-origin".equals(site))) {
+        if (!WEB_CLIENT.equals(request.getHeader(UserRoutes.AUTH_HEADER)) || (site != null && !"same-origin".equals(site))) {
             throw new UserAuthFailure(UserAuthError.FORBIDDEN);
         }
     }

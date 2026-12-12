@@ -45,7 +45,7 @@ boot() {
         -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD \
         -e "SPRING_DATASOURCE_URL=jdbc:mysql://127.0.0.1:3306/$schema" -e "SPRING_PROFILES_ACTIVE=$profiles" \
         -e SPRING_DATA_REDIS_HOST=127.0.0.1 -e SPRING_DATA_REDIS_PORT=1 \
-        -e CHAT_REDIS_NAMESPACE=profile-test -e CHAT_MODEL=fixture -e CHAT_MODEL_URL=http://127.0.0.1:1/model \
+        -e CHAT_REDIS_NAMESPACE=profile.test -e CHAT_MODEL=fixture -e CHAT_MODEL_URL=http://127.0.0.1:1/model \
         -e CHAT_JWT_ISSUER=https://chat.test -e CHAT_JWT_AUDIENCE=chat -e CHAT_JWT_JWK_SET_URI=https://chat.test/keys \
         -e AGENT_JWT_ISSUER=https://admin.test -e AGENT_JWT_AUDIENCE=admin -e AGENT_JWT_JWK_SET_URI=https://admin.test/keys \
         -e H5_JWT_PRIVATE_KEY=file:/keys/private.pem -e H5_JWT_PUBLIC_KEY=file:/keys/public.pem \

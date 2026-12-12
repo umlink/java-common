@@ -85,7 +85,7 @@ flowchart LR
 | 环境变量 | 内容 |
 | --- | --- |
 | `AGENT_DB_URL`、`AGENT_DB_USERNAME`、`AGENT_DB_PASSWORD` | JDBC 地址及凭据，如 `jdbc:mysql://localhost:3306/agent_platform` |
-| `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE`、`AGENT_JWT_JWK_SET_URI` | 管理端签发方、受众和受信 HTTPS JWKS 地址，验签算法 RS256 |
+| `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE`、`AGENT_JWT_JWK_SET_URI` | 管理端签发方、受众和受信 HTTPS JWKS 地址，验签算法 RS256。HTTP 仅允许本机测试使用 `localhost` 或 `127.0.0.1` |
 
 ### 创建 Agent
 

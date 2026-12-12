@@ -14,6 +14,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class AgentJwtConfigTest {
     @Test
+    void rejectsInsecureRemoteJwksButAllowsLoopbackFixtures() {
+        var config = new AgentJwtConfig();
+        assertThrows(IllegalArgumentException.class, () -> config.agentJwtDecoder(
+                new AgentJwtProperties("issuer", "agents", "http://issuer.example.test/keys")));
+        assertNotNull(config.agentJwtDecoder(new AgentJwtProperties("issuer", "agents", "http://127.0.0.1/keys")));
+    }
+
+    @Test
     void enabledModuleBindsItsDecoderSettings() {
         try (var context = contextWithAudience("agents")) {
             context.refresh();

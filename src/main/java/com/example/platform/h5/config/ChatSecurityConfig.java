@@ -7,7 +7,6 @@ import com.example.platform.framework.security.BearerErrorHandler;
 import com.example.platform.h5.controller.ChatRoutes;
 import com.example.platform.user.config.H5TokenIssuer;
 import org.springframework.beans.factory.ObjectProvider;
-import java.net.URI;
 import java.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -20,7 +19,6 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -39,7 +37,7 @@ public class ChatSecurityConfig {
         }
         H5TokenIssuer local = localAuth.getIfAvailable();
         var decoder = local == null
-                ? externalDecoder(jwt.jwkSetUri())
+                ? ApiSecurityConfig.externalDecoder(jwt.jwkSetUri())
                 : NimbusJwtDecoder.withPublicKey(local.publicKeyFor(jwt.issuer(), jwt.audience())).build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(jwt.issuer()),
                 token -> token.getSubject() != null && !token.getSubject().isBlank() && token.getSubject().length() <= 255
@@ -54,19 +52,6 @@ public class ChatSecurityConfig {
                 .oauth2ResourceServer(oauth -> oauth.authenticationEntryPoint(errors).accessDeniedHandler(errors)
                         .jwt(j -> j.decoder(decoder)))
                 .build();
-    }
-
-    private static NimbusJwtDecoder externalDecoder(String url) {
-        if (url == null || url.isBlank()) {
-            throw new IllegalArgumentException("Chat JWKS URL is required for external auth");
-        }
-        URI uri = URI.create(url);
-        boolean local = "127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost());
-        if (uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
-                || !("https".equals(uri.getScheme()) || local && "http".equals(uri.getScheme()))) {
-            throw new IllegalArgumentException("Chat JWKS URL must be HTTPS except for loopback tests");
-        }
-        return NimbusJwtDecoder.withJwkSetUri(url).jwsAlgorithm(SignatureAlgorithm.RS256).build();
     }
 
     @ConfigurationProperties("chat.security")

@@ -26,9 +26,15 @@ import com.example.platform.chat.service.ChatSessionService;
 import com.example.platform.chat.service.PrivateObjects;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ErrorCode;
+import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.h5.stream.ChatStream;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletResponse;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,6 +63,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 @Profile(ChatSettings.PROFILE)
 @RequestMapping(ChatRoutes.ROOT)
+@SecurityRequirement(name = ApiSecurityConfig.BEARER_AUTH)
 public class ChatController {
     private static final String JSON = MediaType.APPLICATION_JSON_VALUE;
     private final ChatSessionService sessions;
@@ -85,6 +92,7 @@ public class ChatController {
     }
 
     @PostMapping(value = "/sessions", produces = JSON, consumes = JSON)
+    @ResponseStatus(HttpStatus.CREATED)
     public ResponseEntity<ApiResponse<SessionItem>> create(@AuthenticationPrincipal Jwt actor,
             @RequestBody(required = false) CreateSession request, HttpServletResponse response) {
         return result(HttpStatus.CREATED, sessions.create(owner(actor), request == null ? null : request.title()), response);
@@ -151,6 +159,7 @@ public class ChatController {
     }
 
     @PostMapping(value = "/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = JSON)
+    @ResponseStatus(HttpStatus.CREATED)
     public ResponseEntity<ApiResponse<ChatInputs.FileInfo>> upload(@AuthenticationPrincipal Jwt actor,
             @RequestParam MultipartFile file, HttpServletResponse response) throws java.io.IOException {
         try (var stream = file.getInputStream()) {
@@ -165,7 +174,17 @@ public class ChatController {
         return result(HttpStatus.OK, files.access(owner(actor), id, purpose), response);
     }
 
+    @Retention(RetentionPolicy.RUNTIME)
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "202",
+                    description = "首次受理", useReturnTypeSchema = true),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+                    description = "同键同参重放", useReturnTypeSchema = true)
+    })
+    private @interface RunResponses {}
+
     @PostMapping(value = "/sessions/start", produces = JSON, consumes = JSON)
+    @RunResponses
     public ResponseEntity<ApiResponse<SessionItem>> start(@AuthenticationPrincipal Jwt actor,
             @RequestBody Send request, HttpServletResponse response) {
         var value = runs.start(owner(actor), actor.getExpiresAt(), request.clientRequestId(), request.text(), request.options());
@@ -173,6 +192,7 @@ public class ChatController {
     }
 
     @PostMapping(value = "/sessions/{id}/runs", produces = JSON, consumes = JSON)
+    @RunResponses
     public ResponseEntity<ApiResponse<RunAccepted>> send(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Send request, HttpServletResponse response) {
         return accepted(runs.send(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), request.text(), request.options()),
@@ -186,6 +206,12 @@ public class ChatController {
     }
 
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "对话事件流",
+                    content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(type = "string"))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "204",
+                    description = "已降级为快照，改查任务状态", content = @Content)
+    })
     public ResponseEntity<SseEmitter> events(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId, HttpServletResponse response) {
         SseEmitter emitter = stream.subscribe(owner(actor), id, actor.getExpiresAt(), lastEventId,
@@ -204,6 +230,7 @@ public class ChatController {
     }
 
     @PostMapping(value = "/runs/{id}/regenerate", produces = JSON, consumes = JSON)
+    @RunResponses
     public ResponseEntity<ApiResponse<RunAccepted>> regenerate(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
             @RequestBody Regenerate request, HttpServletResponse response) {
         if (request.attachmentIds() != null && !request.attachmentIds().isEmpty()) {
@@ -215,6 +242,7 @@ public class ChatController {
     }
 
     @PostMapping(value = "/runs/{id}/continue", produces = JSON, consumes = JSON)
+    @RunResponses
     public ResponseEntity<ApiResponse<RunAccepted>> continueReply(@AuthenticationPrincipal Jwt actor,
             @PathVariable String id, @RequestBody ContinueReply request, HttpServletResponse response) {
         var options = new Options(null, null, null, List.of(), Boolean.TRUE.equals(request.allowProviderChange()),

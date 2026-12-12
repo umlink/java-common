@@ -7,6 +7,8 @@ import com.example.platform.chat.service.ChatModels;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiPaths;
 import com.example.platform.common.web.ApiResponse;
+import com.example.platform.framework.security.ApiSecurityConfig;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @Profile("chat & (agent | h5-auth)")
 @RequestMapping(ChatModelController.ROOT)
+@SecurityRequirement(name = ApiSecurityConfig.BEARER_AUTH)
 public class ChatModelController {
     public static final String ROOT = ApiPaths.ROOT + "/${platform.api.modules.chat:chat}/admin/models";
     private final ChatModels models;
