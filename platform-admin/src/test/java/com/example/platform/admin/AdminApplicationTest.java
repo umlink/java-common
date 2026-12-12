@@ -4,10 +4,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -33,6 +36,14 @@ class AdminApplicationTest {
     }
 
     @Test
+    void agentRouteIsNotRegisteredByDefault(@Autowired @Qualifier("requestMappingHandlerMapping")
+                                             RequestMappingHandlerMapping mappings) {
+        assertThat(mappings.getHandlerMethods().keySet())
+                .flatExtracting(mapping -> mapping.getPatternValues())
+                .doesNotContain("/api/agent/admin/agents");
+    }
+
+    @Test
     void publicTraceHeadersCannotChooseTheLocalTraceOrBypassSecurity() throws Exception {
         String externalTrace = "11111111111111111111111111111111";
         var result = mockMvc.perform(post("/api/agent/admin/agents")
@@ -43,7 +54,7 @@ class AdminApplicationTest {
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
                 .andReturn();
         String traceId = result.getResponse().getHeader("X-Trace-Id");
-        org.assertj.core.api.Assertions.assertThat(traceId).matches("[a-f0-9]{32}").isNotEqualTo(externalTrace);
+        assertThat(traceId).matches("[a-f0-9]{32}").isNotEqualTo(externalTrace);
         jsonPath("$.traceId").value(traceId).match(result);
     }
 

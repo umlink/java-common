@@ -1,10 +1,12 @@
 package com.example.platform.h5;
 
+import java.io.IOException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
@@ -21,6 +23,12 @@ class H5ApplicationTest {
         mvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void h5ClasspathExcludesAdminAndAgentMigrations(@Autowired ApplicationContext context) throws IOException {
+        assertThat(context.getResources("classpath*:com/example/platform/admin/**/*.class")).isEmpty();
+        assertThat(context.getResources("classpath*:db/migration/agent/*.sql")).isEmpty();
     }
 
     @Test

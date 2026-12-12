@@ -1,5 +1,6 @@
 package com.example.platform.admin;
 
+import com.example.platform.agent.domain.CreationKey;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -49,6 +50,10 @@ class AgentDocsTest {
         assertThat(parameters.at("/0/name").asString()).isEqualTo("Idempotency-Key");
         assertThat(parameters.at("/0/in").asString()).isEqualTo("header");
         assertThat(parameters.at("/0/required").asBoolean()).isTrue();
+        assertThat(parameters.at("/0/schema/type").asString()).isEqualTo("string");
+        assertThat(parameters.at("/0/schema/minLength").asInt()).isOne();
+        assertThat(parameters.at("/0/schema/maxLength").asInt()).isEqualTo(100);
+        assertThat(parameters.at("/0/schema/pattern").asString()).isEqualTo(CreationKey.PATTERN);
         assertThat(create.at("/security/0/bearerAuth").isArray()).isTrue();
         assertThat(create.path("description").asString()).contains("agent.write");
         assertThat(spec.at("/components/securitySchemes/bearerAuth/scheme").asString()).isEqualTo("bearer");

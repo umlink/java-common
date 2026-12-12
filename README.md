@@ -16,7 +16,7 @@ shared/
 └── platform-infrastructure/   MySQL、Redis、Elasticsearch 按需装配
 ```
 
-以创建 Agent 为例，管理路由和令牌校验归 Admin，写入和幂等判断归 Agent 业务模块。Agent 目前只随 Admin 打包，H5 独立发布。新增业务时，由需要它的应用声明依赖。[模块接入指南](docs/rule/modules.md#模块接入清单)
+Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。H5 独立发布，当前不引入 Agent。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
@@ -119,7 +119,7 @@ Admin 和 H5 默认关闭 OpenAPI 与 Swagger UI。在所需应用的本地 `con
 
 `POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 Accept，应允许 JSON。
 
-名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
+名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`，区分大小写。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
 
 | HTTP | 结果 |
 | --- | --- |

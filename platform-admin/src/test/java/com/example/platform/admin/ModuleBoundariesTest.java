@@ -28,6 +28,21 @@ class ModuleBoundariesTest {
     }
 
     @Test
+    void commonContractsAreIndependentOfSpring() {
+        noClasses().that().resideInAPackage("com.example.platform.common..")
+                .should().dependOnClassesThat().resideInAPackage("org.springframework..")
+                .check(PRODUCTION);
+    }
+
+    @Test
+    void businessModulesDoNotDependOnApplications() {
+        noClasses().that().resideOutsideOfPackages("com.example.platform.admin..", "com.example.platform.h5..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.example.platform.admin..", "com.example.platform.h5..")
+                .check(PRODUCTION);
+    }
+
+    @Test
     void domainUsesOnlyDomainAndJavaTypes() {
         classes().that().resideInAPackage("..domain..")
                 .should().onlyDependOnClassesThat().resideInAnyPackage("java..", "..domain..")

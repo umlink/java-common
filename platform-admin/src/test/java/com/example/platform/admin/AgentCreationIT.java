@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.platform.agent.domain.AgentName;
+import com.example.platform.agent.domain.CreationKey;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.framework.logging.ApiResultLoggingAdvice;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -175,11 +176,12 @@ class AgentCreationIT {
             String subject = UUID.randomUUID().toString();
             var expectedIds = new ArrayList<String>();
             for (int index = 0; index < 101; index++) {
-                expectedIds.add(service.create(ISSUER, subject, "row-" + index, new AgentName("Visible")));
+                expectedIds.add(service.create(ISSUER, subject, new CreationKey("row-" + index), new AgentName("Visible")));
             }
             expectedIds.sort(String::compareTo);
-            service.create(ISSUER, subject + "-other", "row-0", new AgentName("Other subject"));
-            service.create("https://other.example.test", subject, "row-0", new AgentName("Other issuer"));
+            var sameKey = new CreationKey("row-0");
+            service.create(ISSUER, subject + "-other", sameKey, new AgentName("Other subject"));
+            service.create("https://other.example.test", subject, sameKey, new AgentName("Other issuer"));
 
             var visible = Wrappers.lambdaQuery(AgentPageRow.class)
                     .select(AgentPageRow::getId)
@@ -245,6 +247,36 @@ class AgentCreationIT {
     }
 
     @Test
+    void validatesKeyAndNameBoundariesBeforeWriting() throws Exception {
+        String subject = UUID.randomUUID().toString();
+        String access = writer(subject);
+        String key = UUID.randomUUID() + "._:-" + "k".repeat(60);
+        assertThat(key).hasSize(100);
+        for (String invalid : List.of(key + "x", key.substring(0, 99) + "/", key.substring(0, 99) + "中")) {
+            var result = create(invalid, "Agent", access);
+            assertResult(result, 400, "VALIDATION_FAILED");
+            assertThat(json.readTree(result.getResponse().getContentAsByteArray()).path("message").asString())
+                    .isEqualTo("Idempotency-Key 应为 1 至 100 个字母、数字、点、下划线、冒号或连字符");
+        }
+        assertResult(create(key, "Agent\nName", access), 400, "VALIDATION_FAILED");
+        // Invalid keys may be unrepresentable in the ASCII column or truncated on insert.
+        assertThat(sql.queryForObject("SELECT COUNT(*) FROM agent WHERE creator_subject = ?", Integer.class, subject))
+                .isZero();
+        assertThat(assertResult(create(key, "Agent", access), 201, "OK")).isNotBlank();
+        assertThat(rowCount(key)).isOne();
+    }
+
+    @Test
+    void distinguishesTheSameSubjectAtDifferentIssuers() {
+        var key = new CreationKey(UUID.randomUUID().toString());
+        var name = new AgentName("Agent");
+        String first = service.create(ISSUER, "owner", key, name);
+        String second = service.create("https://other.example.test", "owner", key, name);
+        assertThat(second).isNotEqualTo(first);
+        assertThat(rowCount(key.value())).isEqualTo(2);
+    }
+
+    @Test
     void retiredAdminPathDoesNotCreateAnAgent() throws Exception {
         String key = UUID.randomUUID().toString();
         assertResult(createAt("/api/admin/agents", key, "Retired route", writer("owner")), 401, "UNAUTHENTICATED");
@@ -302,14 +334,14 @@ class AgentCreationIT {
 
     @Test
     void rolledBackCreationCanBeRetried() {
-        String key = UUID.randomUUID().toString();
+        var key = new CreationKey(UUID.randomUUID().toString());
         transaction.executeWithoutResult(tx -> {
             service.create(ISSUER, "retry-owner", key, new AgentName("First"));
             tx.setRollbackOnly();
         });
-        assertThat(rowCount(key)).isZero();
+        assertThat(rowCount(key.value())).isZero();
         service.create(ISSUER, "retry-owner", key, new AgentName("Second"));
-        assertThat(rowCount(key)).isOne();
+        assertThat(rowCount(key.value())).isOne();
     }
 
     @Test

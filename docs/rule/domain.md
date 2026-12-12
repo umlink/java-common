@@ -12,13 +12,14 @@
 
 | 位置 | 决定什么 |
 | --- | --- |
-| Admin Controller | 绑定必需的 `Idempotency-Key`，从认证主体取得创建者。 |
-| `AgentName` | 规范化名称并校验长度和控制字符。 |
-| `AgentCreationService` | 校验键格式，按不可变的初始名称判断重放或冲突。 |
+| Admin Controller | 绑定 `Idempotency-Key`，从认证主体取得创建者，将名称和创建键转换为值对象，并将校验失败映射到 HTTP 响应。 |
+| [AgentName](../../platform-agent/src/main/java/com/example/platform/agent/domain/AgentName.java) | 去除首尾空白，按 Unicode 码点校验长度，排除控制字符。 |
+| [CreationKey](../../platform-agent/src/main/java/com/example/platform/agent/domain/CreationKey.java) | 校验键的长度和字符范围，保留大小写，不裁剪空白。OpenAPI 复用其格式约束。 |
+| [AgentCreationService](../../platform-agent/src/main/java/com/example/platform/agent/service/management/AgentCreationService.java) | `create(issuer, subject, CreationKey, AgentName)` 接收已校验的值对象，在同一事务内写入、回读初始名称并判断重放或冲突。 |
 | 数据库 | `uk_agent_creation` 对签发方、主体和创建键保证唯一。事务与外部重试见[事务与并发](consistency.md)。 |
 
 ## 状态与验证
 
 有实际生命周期时再定义状态。对每个转换明确源状态、允许操作、目标、重复及非法结果。用例检查权限，实体执行转换，Mapper 用旧状态或版本条件更新并检查影响行数。
 
-纯 Java 测试覆盖允许、禁止、重复和边界输入；入口测试覆盖协议转换。用例测试覆盖权限与业务失败，回滚及并发冲突用真实事务验证。
+纯 Java 测试覆盖允许、禁止、重复和边界输入，例如[创建键测试](../../platform-agent/src/test/java/com/example/platform/agent/domain/CreationKeyTest.java)。入口测试覆盖协议转换。用例测试覆盖权限与业务失败，回滚及并发冲突用真实事务验证。

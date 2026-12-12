@@ -5,6 +5,7 @@ import com.example.platform.admin.dto.response.ApiFailureSchema;
 import com.example.platform.admin.dto.response.CreatedAgent;
 import com.example.platform.agent.AgentModule;
 import com.example.platform.agent.domain.AgentName;
+import com.example.platform.agent.domain.CreationKey;
 import com.example.platform.agent.service.management.AgentCreationService;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
@@ -75,14 +76,16 @@ public class AgentController {
                         content = @Content(schema = @Schema(implementation = ApiFailureSchema.class)))
             })
     public ApiResponse<CreatedAgent> create(
-                                            @Parameter(description = "1 至 100 个 ASCII 字母、数字或 ._:-")
-                                            @RequestHeader("Idempotency-Key") String key,
-                                            @RequestBody CreateAgentRequest request,
-                                            @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-                                            NativeWebRequest webRequest, HttpServletResponse response)
+            @Parameter(description = "区分大小写，允许 ASCII 字母、数字或 ._:-",
+                    schema = @Schema(minLength = 1, maxLength = CreationKey.MAX_LENGTH, pattern = CreationKey.PATTERN))
+            @RequestHeader("Idempotency-Key") String key,
+            @RequestBody CreateAgentRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
+            NativeWebRequest webRequest, HttpServletResponse response)
             throws HttpMediaTypeNotAcceptableException {
         requireJsonAccepted(webRequest);
-        String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), key, new AgentName(request.name()));
+        AgentName name = new AgentName(request.name());
+        String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), new CreationKey(key), name);
         return ApiResponse.success(new CreatedAgent(id), response.getHeader(ApiResponse.TRACE_HEADER));
     }
 
@@ -104,10 +107,13 @@ public class AgentController {
         }
     }
 
-    @ExceptionHandler({AgentName.InvalidAgentName.class, AgentCreationService.InvalidKey.class})
+    @ExceptionHandler({AgentName.InvalidAgentName.class, CreationKey.InvalidKey.class})
     public ResponseEntity<ApiResponse<Void>> invalidInput(IllegalArgumentException error, HttpServletResponse response) {
+        String message = error instanceof CreationKey.InvalidKey
+                ? "Idempotency-Key 应为 1 至 " + CreationKey.MAX_LENGTH + " 个字母、数字、点、下划线、冒号或连字符"
+                : error.getMessage();
         return ResponseEntity.status(ApiError.VALIDATION_FAILED.status()).body(ApiResponse.error(
-                ApiError.VALIDATION_FAILED, error.getMessage(), response.getHeader(ApiResponse.TRACE_HEADER)));
+                ApiError.VALIDATION_FAILED, message, response.getHeader(ApiResponse.TRACE_HEADER)));
     }
 
     @ExceptionHandler(AgentCreationService.KeyReused.class)
