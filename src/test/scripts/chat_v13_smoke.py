@@ -976,6 +976,7 @@ def exercise_native_auth(a, b, key, stream_log):
     with request(a, "/chat/", None, accept="text/html") as page:
         html = page.read().decode()
         assert page.status == 200 and page.headers.get("Cache-Control") == "no-store"
+        assert f'data-chat-api="{PREFIX}"' in html and f'data-auth-api="{base}"' in html
         files = re.findall(r'(?:src|href)="(/chat/assets/[^"]+)"', html)
         assert len(files) >= 2
     for file in files:

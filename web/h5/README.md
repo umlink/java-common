@@ -11,7 +11,9 @@ npm ci
 npm run dev
 ```
 
-打开 `http://localhost:5173/`。Vite 将 `/api/chat/h5/**` 和 `/api/user/h5/**` 代理到 `http://127.0.0.1:8080`。可在启动前设置 `H5_DEV_API_TARGET`。本地自签文件服务见[附件存储](../../docs/chat-storage.md)。前端配置不放凭证。
+打开 `http://localhost:5173/`。Vite 默认将 `/api/chat/h5/**` 和 `/api/user/h5/**` 代理到 `http://127.0.0.1:8080`。可在启动前设置 `H5_DEV_API_TARGET`。本地自签文件服务见[附件存储](../../docs/chat-storage.md)。前端配置不放凭证。
+
+后端使用自定义路径时，启动 Vite 前同步设置 `PLATFORM_API_PREFIX`、`PLATFORM_API_MODULES_CHAT` 和 `PLATFORM_API_MODULES_USER` 中已修改的值。页面请求与开发代理使用相同路径。打包后的 JAR 直接使用服务端[路由配置](../../docs/rule/http-api.md#路由与拦截)。
 
 ## 检查与构建
 

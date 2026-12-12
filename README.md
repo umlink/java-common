@@ -123,7 +123,7 @@ npm --prefix web/h5 run package:jar
 java -jar target/java-common-0.1.0-SNAPSHOT.jar --spring.profiles.active=chat,h5-auth
 ```
 
-通过 `/chat/` 访问。生产使用同源 HTTPS，本机 HTTP 登录需显式启用回环配置。详见 [H5 开发](web/h5/README.md)、[交互设计](web/h5/design.md)和[消息展示与验收](docs/chat-message-rendering-plan.md)。
+通过 `/chat/` 访问。整包页面从服务端获取聊天和登录 API 路径，修改公共根或模块段无需重新构建前端。生产使用同源 HTTPS，本机 HTTP 登录需显式启用回环配置。详见 [H5 开发](web/h5/README.md)、[交互设计](web/h5/design.md)和[消息展示与验收](docs/chat-message-rendering-plan.md)。
 
 ## MySQL 集成测试
 

@@ -1,5 +1,6 @@
-export const CHAT_BASE = "/api/chat/h5";
-export const AUTH_BASE = "/api/user/h5";
+const routes = globalThis.document?.documentElement.dataset;
+export const CHAT_BASE = routes?.chatApi ?? "/api/chat/h5";
+export const AUTH_BASE = routes?.authApi ?? "/api/user/h5";
 export const OUTPUT = { text: "text", image: "image" } as const;
 export const RUN = {
   pending: "PENDING",
