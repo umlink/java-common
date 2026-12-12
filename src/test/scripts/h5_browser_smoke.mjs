@@ -364,9 +364,34 @@ try {
     await checkCompaction(page);
     await checkGeneratedImage(page, primary, secondary);
   }
+  const peer = await context.newPage();
+  peer.on("pageerror", error => errors.push(error.message));
+  await peer.goto(page.url());
+  const reply = peer.locator("[data-message-id]").first();
+  await reply.waitFor({ state: "attached" });
+  // Simulate a suspended tab that missed a change of identity. Never send its cached bearer.
+  await peer.route("**/user/h5/session", route => route.fulfill({
+    json: { code: "OK", data: { userId: "different-user", accessToken: "different-token" } },
+  }), { times: 1 });
+  let staleReads = 0;
+  const countReads = req => { if (new URL(req.url()).pathname.startsWith(sessionsPath)) staleReads++; };
+  peer.on("request", countReads);
+  await peer.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await peer.getByRole("heading", { name: "登录" }).waitFor();
+  peer.off("request", countReads);
+  assert.equal(staleReads, 0);
+  assert.equal(await reply.count(), 0);
+  await peer.reload();
+  await reply.waitFor({ state: "attached" });
   await menu.click();
   await drawer.waitFor();
+  const signedOut = page.waitForResponse("**/user/h5/logout");
   await drawer.getByRole("button", { name: "退出登录", exact: true }).click();
+  assert.equal((await signedOut).status(), 200);
+  await peer.getByRole("heading", { name: "登录" }).waitFor();
+  assert.equal(await reply.count(), 0);
+  await peer.close();
+  console.log("Browser: logout clears a second tab, restored tabs verify identity before reading history.");
   await page.getByRole("heading", { name: "登录" }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: "登录" }).waitFor();

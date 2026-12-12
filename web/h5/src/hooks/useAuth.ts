@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { login, logout, restoreSession } from "../api/auth";
 import type { AuthSession } from "../api/auth";
 import { HttpError } from "../api/http";
+import { AUTH_BASE } from "../constants/chat";
 
 const message = (error: unknown) =>
   error instanceof HttpError && error.status === 401 ? "账号或密码错误"
@@ -17,27 +18,52 @@ export function useAuth() {
   const generation = useRef(0);
   const loginBusy = useRef(false);
   const refreshing = useRef<Promise<string> | null>(null);
+  const changes = useRef<BroadcastChannel | null>(null);
+  const needsCheck = useRef(false);
 
   const update = useCallback((value: AuthSession | null) => {
     current.current = value;
+    needsCheck.current = false;
     setSession(value);
   }, []);
 
+  const invalidate = useCallback(() => {
+    ++generation.current;
+    refreshing.current = null;
+    update(null);
+  }, [update]);
+
   useEffect(() => {
     const abort = new AbortController();
+    const epoch = generation.current;
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(AUTH_BASE);
+    changes.current = channel;
+    if (channel) channel.onmessage = invalidate;
+    // A suspended tab can miss the notification. Verify the shared cookie before resuming reads.
+    function checkOnResume() {
+      if (document.visibilityState === "visible") needsCheck.current = true;
+    }
+    window.addEventListener("pageshow", checkOnResume, true);
+    document.addEventListener("visibilitychange", checkOnResume, true);
     restoreSession(abort.signal)
-      .then(value => { if (!abort.signal.aborted) update(value); })
+      .then(value => { if (!abort.signal.aborted && epoch === generation.current) update(value); })
       .catch(e => {
         if (!abort.signal.aborted && (!(e instanceof HttpError) || e.status !== 401)) setError(message(e));
       })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
-    return () => abort.abort();
-  }, [update]);
+    return () => {
+      abort.abort();
+      channel?.close();
+      changes.current = null;
+      window.removeEventListener("pageshow", checkOnResume, true);
+      document.removeEventListener("visibilitychange", checkOnResume, true);
+    };
+  }, [invalidate, update]);
 
   const token = useCallback(async (reload: boolean) => {
     const previous = current.current;
     if (!previous) throw new HttpError(401, "SESSION_EXPIRED", null);
-    if (!reload) return previous.accessToken;
+    if (!reload && !needsCheck.current) return previous.accessToken;
     if (!refreshing.current) {
       const epoch = generation.current;
       const request = restoreSession().then(value => {
@@ -67,7 +93,10 @@ export function useAuth() {
     setError(null);
     try {
       const value = await login(username, password);
-      if (epoch === generation.current) update(value);
+      if (epoch === generation.current) {
+        update(value);
+        changes.current?.postMessage(null);
+      }
     } catch (e) {
       if (epoch === generation.current) setError(message(e));
     } finally {
@@ -77,9 +106,8 @@ export function useAuth() {
   }
 
   async function signOut() {
-    ++generation.current;
-    refreshing.current = null;
-    update(null);
+    invalidate();
+    changes.current?.postMessage(null);
     setBusy(true);
     setError(null);
     try {

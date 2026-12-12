@@ -58,7 +58,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     if (!history) return;
     const { messages } = history;
     const tail = previousTail.current;
-    const jumped = tail && messages.length > 0 && messages[0].messageSeq > tail.messageSeq + 1;
+    const jumped = tail && messages.length > 0 && messages[0].messageSeq > tail.messageSeq;
     previousTail.current = messages.at(-1);
     const loaded = new Map(messages.map(message => [message.id, message]));
     // A disconnected page owns a fresh cursor. Older replies must return through pagination.

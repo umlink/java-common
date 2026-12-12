@@ -219,15 +219,16 @@ export async function checkChatInputs(page) {
   await page.route("**/h5/models?includeImage=true", route => ok(route, [{
     modelId: "vision", displayName: "长模型名称-Vision-Example-2026", modelVersion: "v2",
     provider: "provider-a", supportsMultimodal: true, textFiles: true, reasoningEfforts: ["low"],
+    fileTypes: { images: ["jpg", "png"], text: ["txt", "md"], documents: ["pdf"] },
     inputBudget: { available: 14312, imageCost: 4096, textFileOverhead: 64, defaultPromptBytes: 36 },
   }, {
     modelId: "default", displayName: "默认模型", modelVersion: "v1", provider: "provider-a", reasoningEfforts: [],
   }]));
   await page.route("**/sessions/*/messages?*", route => {
     const before = new URL(route.request().url()).searchParams.get("beforeMessageSeq");
-    const end = before ? Number(before) - 1 : rows.length;
-    const start = Math.max(0, end - 20);
-    return ok(route, { messages: rows.slice(start, end), activeRun: null, nextBeforeMessageSeq: start ? start + 1 : null });
+    const older = before ? rows.filter(row => row.messageSeq < Number(before)) : rows;
+    const messages = older.slice(-20);
+    return ok(route, { messages, activeRun: null, nextBeforeMessageSeq: older.length > 20 ? messages[0].messageSeq : null });
   });
   await page.reload();
   await page.getByText("消息第2条", { exact: true }).waitFor();
@@ -327,6 +328,35 @@ export async function checkChatInputs(page) {
   assert.equal(repeated, 2);
   await page.unroute("**/runs/run-2/regenerate");
 
+  // Both history reads fail after submitting a document on top of an earlier plain-text turn.
+  rows = [row(1), row(2)];
+  await page.reload();
+  await page.getByText("消息第2条", { exact: true }).waitFor();
+  const pending = { runId: "pdf-run", userMessageId: "doc-question", assistantMessageId: "doc-reply" };
+  await page.route("**/h5/attachments", route => ok(route, pdf, 201), { times: 1 });
+  await page.route("**/sessions/*/runs", route => {
+    assert.deepEqual(route.request().postDataJSON().attachmentIds, [pdf.id]);
+    return ok(route, { ...pending, status: "PENDING" }, 202);
+  }, { times: 1 });
+  await page.route("**/runs/pdf-run", route => ok(route, { ...pending, status: "INTERRUPTED", text: "截断的文档回答",
+    errorCode: "OUTPUT_LIMIT", deliveryMode: "STREAM", snapshotSeq: 1 }));
+  await page.route("**/sessions/*/messages?*", route => route.fulfill({ status: 503 }), { times: 2 });
+  await page.route("**/runs/pdf-run/*", route => { repeated++; return route.abort(); });
+  await page.locator('input[type=file]').setInputFiles({
+    name: pdf.fileName, mimeType: pdf.mimeType, buffer: Buffer.from("%PDF-1.4"),
+  });
+  await page.getByRole("button", { name: "移除附件", exact: true }).waitFor();
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.getByText("暂时无法加载对话", { exact: true }).waitFor();
+  for (const name of ["重新生成", "继续生成"]) {
+    warning = null;
+    page.once("dialog", dialog => { warning = dialog.message(); return dialog.dismiss(); });
+    await page.getByRole("button", { name, exact: true }).click();
+    assert.equal(warning, "将重新上传并解析原文档。确认继续？");
+    assert.equal(repeated, 2);
+  }
+  console.log("Browser: failed history refresh preserves document confirmation for both retry actions.");
+
   // A failed thumbnail must not replace the filename with broken alt text or disable the original.
   const file = { id: "photo", fileName: "很长的截图文件名称.png", mimeType: "image/png", byteSize: 512 };
   rows = [{ ...row(1), attachments: [file] },
@@ -374,6 +404,20 @@ export async function checkChatInputs(page) {
   assert.deepEqual(continuations[0], continuations[1]);
   assert.equal(await page.getByText("回答前缀", { exact: true }).count(), 0);
   assert.equal(await resume.count(), 0);
+  // The next first page starts with the merged answer. The original question belongs to the older page.
+  rows = [row(1), { ...row(2), status: "INTERRUPTED", errorCode: "OUTPUT_LIMIT" }];
+  await page.reload();
+  await resume.waitFor();
+  rows = [row(1), { ...row(2), id: "merged", runId: "continued", messageSeq: 3, body: "另一端续写" },
+    { ...row(3), messageSeq: 4 }, { ...row(4), messageSeq: 5, status: "INTERRUPTED" },
+    ...Array.from({ length: 17 }, (_, i) => row(i + 6))];
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await page.locator('[data-message-id="merged"]').waitFor({ state: "attached" });
+  assert.equal(await page.locator('[data-message-id="msg-2"]').count(), 0);
+  await page.getByRole("button", { name: "加载更早消息" }).click();
+  await page.locator('[data-message-id="msg-1"]').waitFor({ state: "attached" });
+  assert.equal(await page.locator('[data-message-id="msg-2"]').count(), 0);
+  assert.equal(await page.locator('[data-message-id="merged"]').count(), 1);
   rows = [row(1), row(2)];
   await page.reload();
   await page.getByText("消息第2条", { exact: true }).waitFor();

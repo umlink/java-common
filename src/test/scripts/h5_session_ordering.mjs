@@ -107,6 +107,39 @@ export async function checkSessionOrdering(page) {
   assert.equal(await row("A").getAttribute("aria-current"), "true");
   assert.equal(await row("D").count(), 1);
   console.log("Browser: a new remote page restores the cursor without losing older loaded sessions.");
+
+  // Page with the old cursor during a refresh, then deliver the obsolete last page after the new head.
+  const head = Promise.withResolvers();
+  const tail = Promise.withResolvers();
+  const newest = ["H", "I", "J"].map((id, i) => ({
+    id, title: "排序会话 " + id, createdAt: date(4), updatedAt: date(i - 7),
+  }));
+  await page.route(url => url.pathname === "/api/chat/h5/sessions", async route => {
+    const cursor = new URL(route.request().url()).searchParams.get("beforeId");
+    if (!cursor) await head.promise;
+    if (cursor === "A") await tail.promise;
+    let rows = newest.slice(0, 2);
+    if (cursor === "A") rows = sessions.slice(2);
+    if (cursor === "I") rows = [newest[2], incoming[0]];
+    const next = cursor === "A" ? null : rows[1];
+    return route.fulfill({ json: { code: "OK", data: { sessions: rows,
+      nextBeforeId: next?.id ?? null, nextBeforeUpdatedAt: next?.updatedAt ?? null } } });
+  });
+  const refreshing = page.waitForRequest("**/h5/sessions?size=20");
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await refreshing;
+  const late = page.waitForRequest("**/h5/sessions?*beforeId=A");
+  await load.click();
+  const olderRequest = await late;
+  head.resolve();
+  await row("H").waitFor();
+  tail.resolve();
+  await (await olderRequest.response()).finished();
+  await load.click();
+  await row("J").waitFor();
+  assert.equal(await row("E").count(), 1);
+  console.log("Browser: a late last page cannot discard the replacement cursor.");
+
   await page.route("**/sessions/A/messages?*", route => route.fulfill({ status: 404, json: { code: "NOT_FOUND" } }));
   await page.route(url => url.pathname === "/api/chat/h5/sessions", route => route.fulfill({
     json: { code: "OK", data: { sessions: sessions.slice(2), nextBeforeId: null, nextBeforeUpdatedAt: null } },

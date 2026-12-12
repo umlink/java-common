@@ -22,6 +22,7 @@
 
 - [账号与密码](../src/main/java/com/example/platform/user/service/H5UserService.java)　账号名去首尾空白、转小写后为 3–64 位 ASCII 字母、数字或 `._-`，首字符须为字母或数字。密码至少 12 个 Unicode 码点，不能全为空白，UTF-8 最多 72 字节，原样校验。MySQL 仅保存 BCrypt 哈希。
 - [会话](../src/main/java/com/example/platform/user/service/H5SessionService.java)　有效期固定七天。Cookie 默认 Secure、HttpOnly、SameSite=Strict，仅限认证路径。Redis 以令牌摘要索引会话，不保存原始令牌或密码。访问 JWT 有效期五分钟，仅存于前端内存。退出后已签发的 JWT 仍可用至到期。当前不提供即时撤销 JWT、停用账号或重置密码的管理接口。
+- **多标签页**　浏览器支持 `BroadcastChannel` 时，登录成功或退出会通知同源、同认证路径的其他标签页清除旧身份和聊天视图，通知不含令牌或正文。无论是否收到通知，页面恢复可见后，首次访问聊天接口前都会重新核对登录会话，身份变化时停止旧请求。
 - **登录限流**　每分钟每个连接地址最多 30 次，同一账号与地址组合最多 8 次。超限返回 429。代理需核实来源 IP，勿信任客户端自行填写的转发头，网关另行限流。
 
 ## 验证

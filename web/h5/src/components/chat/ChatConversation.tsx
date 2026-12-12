@@ -102,10 +102,13 @@ export function ChatConversation({ api, sessionId, refreshSessions, onStarted, o
   function retry(continuation = false) {
     if (!retryRun) return;
     if (pending || !imageRetry) {
-      const original = history?.messages.findLast(message => message.role === ROLE.user);
-      if (!pending && original && hasPagedDocument(original.attachments)
+      // The receipt may already be terminal while history still ends at the previous question.
+      const originalId = inserts.find(item => item.value.runId === retryRun)?.value.userMessageId;
+      const original = originalId ? savedItems.find(item => item.id === originalId)
+        : history?.messages.findLast(message => message.role === ROLE.user);
+      if (!pending && original?.attachments && hasPagedDocument(original.attachments)
           && !window.confirm("将重新上传并解析原文档。确认继续？")) return;
-      if (!pending && !original && history?.nextBeforeMessageSeq != null
+      if (!pending && !original?.attachments
           && !window.confirm("原问题尚未加载。如有文档，将重新上传并解析。确认继续？")) return;
       void regenerate(retryRun, continuation ? undefined : inputs.retryOptions, continuation);
       return;

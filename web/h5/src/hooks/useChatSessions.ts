@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpError } from "../api/http";
+import { ROLE } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
 import type { ChatMessage, History, Session, SessionCursor } from "../types/chat";
 
@@ -29,6 +30,7 @@ export function useSessionList(api: ChatApi) {
     try {
       const result = await api.sessions(null, ctl.signal);
       if (!isCurrent()) return;
+      setLoading(false);
       // The refreshed page is authoritative inside its time range, including remote deletions.
       const boundary = result.sessions.at(-1);
       setSessions(list => result.next && boundary
@@ -38,14 +40,17 @@ export function useSessionList(api: ChatApi) {
       if (pagedFrom.current && result.next && boundary && byRecent(boundary, pagedFrom.current) >= 0) {
         pagedFrom.current = result.sessions[0];
       } else {
+        // A user may have paged with the old cursor while this refresh was in flight.
+        revision.current++;
         pagedFrom.current = undefined;
         setCursor(result.next);
       }
       setError(null);
     } catch {
-      if (isCurrent()) setError("暂时无法加载会话");
-    } finally {
-      if (isCurrent()) setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setError("暂时无法加载会话");
+      }
     }
   }, [api]);
 
@@ -69,7 +74,7 @@ export function useSessionList(api: ChatApi) {
         setCursor(result.next);
       }
     } catch {
-      if (!ctl.signal.aborted) setError("暂时无法加载更多会话");
+      if (!ctl.signal.aborted && request === revision.current) setError("暂时无法加载更多会话");
     } finally { paging.current = false; }
   };
 
@@ -120,10 +125,10 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
       setHistory(previous => {
         const tail = previous?.messages.at(-1);
         const head = value.messages[0];
-        // Another device may have appended more than one page while this tab was away.
-        // Replace a disconnected window so its fresh cursor can load the missing history.
-        if (!previous || !tail || !head || head.messageSeq > tail.messageSeq + 1) return value;
-        // A continuation replaces the truncated reply in the latest page.
+        if (!previous || !tail || !head) return value;
+        // An adjacent assistant reply may be a continuation that hides the previous tail.
+        if (head.messageSeq > tail.messageSeq + 1
+            || (head.messageSeq === tail.messageSeq + 1 && head.role === ROLE.assistant)) return value;
         const older = previous.messages.filter(message => message.messageSeq < head.messageSeq);
         return { ...value, nextBeforeMessageSeq: previous.nextBeforeMessageSeq,
           messages: [...older, ...value.messages] };
