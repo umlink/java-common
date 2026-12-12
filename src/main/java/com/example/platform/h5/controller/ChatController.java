@@ -1,0 +1,194 @@
+package com.example.platform.h5.controller;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatState.Accepted;
+import com.example.platform.chat.domain.ChatState.ActiveRun;
+import com.example.platform.chat.domain.ChatState.History;
+import com.example.platform.chat.domain.ChatState.Message;
+import com.example.platform.chat.domain.ChatState.SessionItem;
+import com.example.platform.chat.domain.ChatState.SessionPage;
+import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.service.ChatReadBudget;
+import com.example.platform.chat.service.ChatRunService;
+import com.example.platform.chat.service.ChatSessionService;
+import com.example.platform.common.web.ApiResponse;
+import com.example.platform.common.web.ErrorCode;
+import com.example.platform.h5.stream.ChatStream;
+import jakarta.servlet.http.HttpServletResponse;
+import java.time.LocalDateTime;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.TransactionException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+@RestController
+@Profile(ChatSettings.PROFILE)
+@RequestMapping(ChatRoutes.ROOT)
+public class ChatController {
+    private static final String JSON = MediaType.APPLICATION_JSON_VALUE;
+    private final ChatSessionService sessions;
+    private final ChatRunService runs;
+    private final ChatStream stream;
+    private final ChatReadBudget reads;
+
+    public ChatController(ChatSessionService sessions, ChatRunService runs, ChatStream stream, ChatReadBudget reads) {
+        this.sessions = sessions;
+        this.runs = runs;
+        this.stream = stream;
+        this.reads = reads;
+    }
+
+    @PostMapping(value = "/sessions", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<SessionItem>> create(@AuthenticationPrincipal Jwt actor,
+            @RequestBody(required = false) CreateSession request, HttpServletResponse response) {
+        return result(HttpStatus.CREATED, sessions.create(owner(actor), request == null ? null : request.title()), response);
+    }
+
+    @GetMapping(value = "/sessions", produces = JSON)
+    public ResponseEntity<ApiResponse<SessionPage>> sessions(@AuthenticationPrincipal Jwt actor,
+            @RequestParam(required = false) LocalDateTime beforeUpdatedAt,
+            @RequestParam(required = false) String beforeId, @RequestParam(defaultValue = "20") int size,
+            HttpServletResponse response) {
+        return result(HttpStatus.OK, reads.read(() -> sessions.list(owner(actor), beforeUpdatedAt, beforeId, size)), response);
+    }
+
+    @GetMapping(value = "/sessions/{id}/messages", produces = JSON)
+    public ResponseEntity<ApiResponse<HistoryResult>> history(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            @RequestParam(required = false) Long beforeMessageSeq, @RequestParam(defaultValue = "20") int size,
+            HttpServletResponse response) {
+        return result(HttpStatus.OK, new HistoryResult(reads.read(() -> sessions.history(owner(actor), id, beforeMessageSeq, size))), response);
+    }
+
+    @PostMapping(value = "/sessions/{id}/runs", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<RunAccepted>> send(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            @RequestBody Send request, HttpServletResponse response) {
+        return accepted(runs.send(owner(actor), actor.getExpiresAt(), id, request.clientRequestId(), request.text()),
+                response);
+    }
+
+    @GetMapping(value = "/runs/{id}", produces = JSON)
+    public ResponseEntity<ApiResponse<RunResult>> state(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            HttpServletResponse response) {
+        return result(HttpStatus.OK, new RunResult(runs.view(owner(actor), id)), response);
+    }
+
+    @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> events(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId, HttpServletResponse response) {
+        SseEmitter emitter = stream.subscribe(owner(actor), id, actor.getExpiresAt(), lastEventId,
+                response::isCommitted);
+        if (emitter == null) {
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("X-Accel-Buffering", "no").body(emitter);
+    }
+
+    @PostMapping(value = "/runs/{id}/cancel", produces = JSON)
+    public ResponseEntity<ApiResponse<RunResult>> cancel(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            HttpServletResponse response) {
+        return result(HttpStatus.OK, new RunResult(runs.cancel(owner(actor), id)), response);
+    }
+
+    @PostMapping(value = "/runs/{id}/regenerate", produces = JSON, consumes = JSON)
+    public ResponseEntity<ApiResponse<RunAccepted>> regenerate(@AuthenticationPrincipal Jwt actor, @PathVariable String id,
+            @RequestBody Regenerate request, HttpServletResponse response) {
+        return accepted(runs.regenerate(owner(actor), actor.getExpiresAt(), id, request.clientRequestId()), response);
+    }
+
+    @ExceptionHandler(ChatFailure.class)
+    ResponseEntity<ApiResponse<Void>> error(ChatFailure failure, HttpServletResponse response) {
+        ChatError reason = failure.error();
+        ChatHttpError error = switch (reason) {
+            case INVALID_INPUT -> new ChatHttpError(reason.code(), 400, "请求参数无效");
+            case NOT_FOUND -> new ChatHttpError(reason.code(), 404, "资源不存在");
+            case SESSION_BUSY, KEY_CONFLICT, RETRY_NOT_ALLOWED -> new ChatHttpError(reason.code(), 409, "操作与当前状态冲突");
+            case TOO_MANY_REQUESTS -> new ChatHttpError(reason.code(), 429, "请求过多，请稍后重试");
+            default -> new ChatHttpError(ChatError.DEPENDENCY_UNAVAILABLE.code(), 503, "服务暂时不可用");
+        };
+        var builder = ResponseEntity.status(error.status()).contentType(MediaType.APPLICATION_JSON)
+                .cacheControl(CacheControl.noStore());
+        if (reason == ChatError.TOO_MANY_REQUESTS) {
+            builder.header("Retry-After", "2");
+        }
+        return builder.body(ApiResponse.error(error, response.getHeader(ApiResponse.TRACE_HEADER)));
+    }
+
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    ResponseEntity<ApiResponse<Void>> unavailable(HttpServletResponse response) {
+        return error(new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE), response);
+    }
+
+    private static String owner(Jwt actor) {
+        return ChatIdentity.owner(actor.getClaimAsString("iss"), actor.getSubject());
+    }
+
+    private static ResponseEntity<ApiResponse<RunAccepted>> accepted(Accepted value, HttpServletResponse response) {
+        return result(value.replayed() ? HttpStatus.OK : HttpStatus.ACCEPTED,
+                new RunAccepted(value.runId(), value.status().code(), value.userMessageId(), value.assistantMessageId()),
+                response);
+    }
+
+    private static <T> ResponseEntity<ApiResponse<T>> result(HttpStatus status, T data, HttpServletResponse response) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(data, response.getHeader(ApiResponse.TRACE_HEADER)));
+    }
+
+    public record CreateSession(String title) {}
+
+    public record Send(String text, String clientRequestId) {}
+
+    public record Regenerate(String clientRequestId) {}
+
+    public record RunAccepted(String runId, String status, String userMessageId, String assistantMessageId) {}
+
+    public record RunResult(String runId, String assistantMessageId, String status, String deliveryMode,
+                            String text, long snapshotSeq, String errorCode) {
+        RunResult(View view) {
+            this(view.runId(), view.assistantMessageId(), view.status().code(), view.deliveryMode().code(),
+                    view.text(), view.snapshotSeq(), view.errorCode());
+        }
+    }
+
+    public record HistoryResult(List<MessageResult> messages, Long nextBeforeMessageSeq, ActiveResult activeRun) {
+        HistoryResult(History history) {
+            this(history.messages().stream().map(MessageResult::new).toList(), history.nextBeforeMessageSeq(),
+                    history.activeRun() == null ? null : new ActiveResult(history.activeRun()));
+        }
+    }
+
+    public record MessageResult(String id, long messageSeq, String role, String body, LocalDateTime createdAt,
+                                String runId, String status, Long snapshotSeq) {
+        MessageResult(Message message) {
+            this(message.id(), message.messageSeq(), message.role(), message.body(), message.createdAt(),
+                    message.runId(), message.status() == null ? null : message.status().code(), message.snapshotSeq());
+        }
+    }
+
+    public record ActiveResult(String runId, String assistantMessageId, String status) {
+        ActiveResult(ActiveRun active) {
+            this(active.runId(), active.assistantMessageId(), active.status().code());
+        }
+    }
+
+    private record ChatHttpError(String code, int status, String message) implements ErrorCode {}
+}

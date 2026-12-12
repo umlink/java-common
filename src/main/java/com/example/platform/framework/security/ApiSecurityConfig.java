@@ -1,5 +1,6 @@
 package com.example.platform.framework.security;
 
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -29,6 +30,7 @@ public class ApiSecurityConfig {
                 && environment.getProperty("springdoc.swagger-ui.enabled", boolean.class, false);
         return stateless(http, errors)
                 .authorizeHttpRequests(routes -> {
+                    routes.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
                     if (apiDocsEnabled) {
                         routes.requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs.yaml").permitAll();
                     }

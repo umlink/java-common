@@ -1,5 +1,5 @@
 # 复制为运行目录下的 config/application.yml，填写需要启用的部分。
-# 示例：active: [agent, redis]。本地查看 OpenAPI 可添加 docs。
+# 示例：active: [agent]、[chat] 或 [chat, h5-auth]。查看接口文档可添加 docs。
 # 空列表启动 Web 基座，无需任何中间件。
 spring:
   profiles:
@@ -19,12 +19,12 @@ spring:
 spring:
   config:
     activate:
-      on-profile: agent
+      on-profile: "agent | h5-auth"
 agent:
   security:
-    issuer: ""
-    audience: ""
-    jwk-set-uri: ""
+    issuer: ${AGENT_JWT_ISSUER:}
+    audience: ${AGENT_JWT_AUDIENCE:}
+    jwk-set-uri: ${AGENT_JWT_JWK_SET_URI:}
 
 ---
 spring:
@@ -36,7 +36,7 @@ spring:
       host: ""
       port: 6379
       connect-timeout: 2s
-      timeout: 2s
+      timeout: 5s
       # username:
       # password:
       # ssl.enabled: true
@@ -50,3 +50,27 @@ spring:
     uris: []
     # username:
     # password:
+
+---
+spring:
+  config:
+    activate:
+      on-profile: chat
+chat:
+  redis-namespace: ${CHAT_REDIS_NAMESPACE:}
+  model-url: ""
+  model: ""
+  # api-key 通过 CHAT_MODEL_API_KEY 环境变量设置。
+  security:
+    issuer: ${CHAT_JWT_ISSUER:}
+    audience: ${CHAT_JWT_AUDIENCE:}
+    jwk-set-uri: ${CHAT_JWT_JWK_SET_URI:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: h5-auth
+# 与 chat 一起激活时使用 CHAT_JWT_ISSUER、CHAT_JWT_AUDIENCE 统一签发与验签。
+# 管理员建号使用现有管理端 issuer、audience 和 JWKS，令牌必须具备 user.write。
+# H5_JWT_PRIVATE_KEY、H5_JWT_PUBLIC_KEY 指向实例共用的外部 file: 密钥。

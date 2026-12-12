@@ -1,7 +1,6 @@
 spring:
   flyway:
     enabled: true
-    locations: classpath:db/migration/agent
   datasource:
     url: ${AGENT_DB_URL:}
     username: ${AGENT_DB_USERNAME:}

@@ -1,0 +1,33 @@
+export const CHAT_BASE = "/api/chat/h5";
+export const AUTH_BASE = "/api/user/h5";
+export const RUN = {
+  pending: "PENDING",
+  running: "RUNNING",
+  completed: "COMPLETED",
+  failed: "FAILED",
+  interrupted: "INTERRUPTED",
+  cancelled: "CANCELLED",
+} as const;
+export const DELIVERY = { stream: "STREAM", snapshot: "SNAPSHOT_ONLY" } as const;
+export const EVENT = { delta: "delta", terminal: "terminal" } as const;
+export const ROLE = { user: "user", assistant: "assistant" } as const;
+export const CHAT_ERROR = {
+  busy: "SESSION_BUSY",
+  conflict: "KEY_CONFLICT",
+  retryNotAllowed: "RETRY_NOT_ALLOWED",
+  throttled: "TOO_MANY_REQUESTS",
+  queueTimeout: "QUEUE_TIMEOUT",
+  outputLimit: "OUTPUT_LIMIT",
+} as const;
+
+export const PAGE_SIZE = 20;
+export const SILENCE_MS = 20_000;
+export const RECOVERY_MAX_MS = 8_000;
+export const RECONNECT_MIN_MS = 500;
+export const POLL_MIN_MS = 2_000;
+export const MAX_SSE_EVENT_BYTES = 256 * 1024;
+
+export const isActive = (status: (typeof RUN)[keyof typeof RUN]) =>
+  status === RUN.pending || status === RUN.running;
+export const isRetryable = (status: (typeof RUN)[keyof typeof RUN] | null) =>
+  status === RUN.failed || status === RUN.interrupted || status === RUN.cancelled;

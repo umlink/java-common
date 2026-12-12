@@ -1,0 +1,251 @@
+package com.example.platform.chat.service;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatDeliveryMode;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Accepted;
+import com.example.platform.chat.domain.ChatState.Finalized;
+import com.example.platform.chat.domain.ChatState.Lease;
+import com.example.platform.chat.domain.ChatState.Run;
+import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.mapper.ChatMapper;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Profile(ChatSettings.PROFILE)
+public class ChatRunTransactions {
+    private final ChatMapper mapper;
+    private final ChatSettings settings;
+
+    public ChatRunTransactions(ChatMapper mapper, ChatSettings settings) {
+        this.mapper = mapper;
+        this.settings = settings;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true, timeout = 3)
+    public Accepted existing(String owner, String session, String key, String hash) {
+        if (mapper.session(session, owner) == null) {
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        Run run = mapper.request(session, key, false);
+        return run == null ? null : replay(run, hash);
+    }
+
+    @Transactional(timeout = 3)
+    public Accepted accept(String owner, String sessionId, String id, String key, String hash,
+                           String text, String retryId) {
+        var session = mapper.lockSession(sessionId, owner);
+        if (session == null) {
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        var prior = mapper.request(sessionId, key, true);
+        if (prior != null) {
+            return replay(prior, hash);
+        }
+        if (session.activeRunId() != null) {
+            throw new ChatFailure(ChatError.SESSION_BUSY);
+        }
+        long seq = session.nextMessageSeq();
+        String userId;
+        if (retryId == null) {
+            userId = ChatIdentity.id();
+            mapper.insertMessage(userId, sessionId, seq++, "user", text);
+        } else {
+            var target = mapper.lockRun(retryId);
+            if (target == null || !sessionId.equals(target.sessionId()) || !target.status().retryable()
+                    || mapper.message(target.assistantMessageId()).messageSeq() != seq - 1) {
+                throw new ChatFailure(ChatError.RETRY_NOT_ALLOWED);
+            }
+            userId = target.userMessageId();
+        }
+        String assistant = ChatIdentity.id();
+        mapper.insertMessage(assistant, sessionId, seq, "assistant", "");
+        mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS);
+        if (mapper.occupy(sessionId, id, seq + 1) != 1) {
+            throw new IllegalStateException("Locked chat session could not be occupied");
+        }
+        return new Accepted(id, ChatRunStatus.PENDING, userId, assistant, false);
+    }
+
+    @Transactional(timeout = 3)
+    public Lease claim(String id, String instance) {
+        Run run = mapper.lockRun(id);
+        LocalDateTime now = mapper.databaseNow();
+        if (run == null || run.status() != ChatRunStatus.PENDING || run.expired(now)) {
+            return null;
+        }
+        LocalDateTime deadline = now.plus(settings.generationTimeout());
+        LocalDateTime lease = limit(now.plusSeconds(ChatSettings.LEASE_SECONDS), deadline);
+        return mapper.claim(id, instance, lease, deadline, now) == 1 ? new Lease(now, lease, deadline) : null;
+    }
+
+    @Transactional(timeout = 3)
+    public Lease renew(String id, String instance) {
+        Run run = mapper.lockRun(id);
+        LocalDateTime now = mapper.databaseNow();
+        if (run == null || !run.mayWrite(instance, now)) {
+            return null;
+        }
+        LocalDateTime lease = limit(now.plusSeconds(ChatSettings.LEASE_SECONDS), run.deadlineAt());
+        // Once capped at the round deadline a no-op update is not a lost lease.
+        if (lease.isAfter(run.leaseUntil()) && mapper.renew(id, instance, lease, now) != 1) {
+            return null;
+        }
+        return new Lease(now, lease, run.deadlineAt());
+    }
+
+    @Transactional(timeout = 3)
+    public boolean snapshot(String id, String instance, Snapshot snap, ChatDeliveryMode mode) {
+        Run run = mapper.lockRun(id);
+        if (run == null || !run.mayWrite(instance, mapper.databaseNow())) {
+            return false;
+        }
+        if (run.snapshotSeq() > snap.seq()) {
+            return mode == run.deliveryMode();
+        }
+        if (mode == ChatDeliveryMode.STREAM && run.deliveryMode() == ChatDeliveryMode.SNAPSHOT_ONLY) {
+            return false;
+        }
+        if (run.snapshotSeq() == snap.seq()) {
+            if (!Objects.equals(mapper.message(run.assistantMessageId()).body(), snap.text())) {
+                throw new IllegalStateException("One snapshot sequence cannot refer to two texts");
+            }
+        } else {
+            mapper.saveBody(run.assistantMessageId(), snap.text());
+        }
+        if (run.snapshotSeq() != snap.seq() || run.deliveryMode() != mode) {
+            mapper.progress(id, snap.seq(), mode.code());
+        }
+        return true;
+    }
+
+    @Transactional(timeout = 3)
+    public Finalized finish(String id, String instance, ChatRunStatus status, ChatError error,
+                            Snapshot snapshot, Integer usage, String providerId) {
+        return terminal(id, null, instance, status, error, snapshot, usage, providerId);
+    }
+
+    @Transactional(timeout = 3)
+    public Finalized cancel(String id, String owner) {
+        return terminal(id, owner, null, ChatRunStatus.CANCELLED, ChatError.USER_CANCELLED, null, null, null);
+    }
+
+    @Transactional(timeout = 3)
+    public Finalized reject(String id) {
+        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, ChatError.EXECUTOR_REJECTED, null, null, null);
+    }
+
+    @Transactional(timeout = 3)
+    public Finalized reap(String id) {
+        return terminal(id, null, null, ChatRunStatus.INTERRUPTED, null, null, null, null);
+    }
+
+    private Finalized terminal(String id, String owner, String instance, ChatRunStatus status, ChatError error,
+                                Snapshot finalSnapshot, Integer usage, String providerId) {
+        Run observed = mapper.run(id);
+        var session = observed == null ? null : mapper.lockSession(observed.sessionId(), owner);
+        if (session == null) {
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        Run run = mapper.lockRun(id);
+        if (run.status().terminal()) {
+            return new Finalized(id, run.status(), run.deliveryMode(), run.errorCode(), false);
+        }
+        if (!id.equals(session.activeRunId())) {
+            return null;
+        }
+        LocalDateTime now = mapper.databaseNow();
+        boolean expired = run.expired(now);
+        if (!expired && !mayFinish(run, instance, owner, error, now)) {
+            return null;
+        }
+        long seq = run.snapshotSeq();
+        if (expired) {
+            status = ChatRunStatus.INTERRUPTED;
+            error = expiryError(run, now);
+            usage = null;
+            providerId = null;
+        } else if (finalSnapshot != null) {
+            if (finalSnapshot.seq() < seq) {
+                throw new IllegalStateException("Final snapshot cannot move backward");
+            }
+            mapper.saveBody(run.assistantMessageId(), finalSnapshot.text());
+            seq = finalSnapshot.seq();
+        }
+        String code = error == null ? null : error.code();
+        mapper.finish(id, status.code(), code, seq, usage, providerId);
+        mapper.release(run.sessionId(), id);
+        return new Finalized(id, status, run.deliveryMode(), code, true);
+    }
+
+    private static boolean mayFinish(Run run, String instance, String owner, ChatError error, LocalDateTime now) {
+        if (owner != null) {
+            return true;
+        }
+        if (instance != null) {
+            return run.mayWrite(instance, now);
+        }
+        return error == ChatError.EXECUTOR_REJECTED && run.status() == ChatRunStatus.PENDING;
+    }
+
+    private static ChatError expiryError(Run run, LocalDateTime now) {
+        if (run.status() == ChatRunStatus.PENDING) {
+            return ChatError.QUEUE_TIMEOUT;
+        }
+        return run.deadlineAt().isAfter(now) ? ChatError.LEASE_EXPIRED : ChatError.MODEL_TIMEOUT;
+    }
+
+    public View view(String id, String owner) {
+        var view = mapper.view(id, owner);
+        if (view == null) {
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        return view;
+    }
+
+    public String sessionOf(String runId, String owner) {
+        Run run = mapper.run(runId);
+        if (run == null || mapper.session(run.sessionId(), owner) == null) {
+            throw new ChatFailure(ChatError.NOT_FOUND);
+        }
+        return run.sessionId();
+    }
+
+    public Run run(String id) {
+        return mapper.run(id);
+    }
+
+    public List<String> expiredPending() {
+        return mapper.expiredPending(ChatSettings.REAP_BATCH);
+    }
+
+    public List<String> expiredRunning() {
+        return mapper.expiredRunning(ChatSettings.REAP_BATCH);
+    }
+
+    private static Accepted replay(Run run, String hash) {
+        if (!run.requestHash().equals(hash)) {
+            throw new ChatFailure(ChatError.KEY_CONFLICT);
+        }
+        return new Accepted(run.id(), run.status(), run.userMessageId(), run.assistantMessageId(), true);
+    }
+
+    private static LocalDateTime limit(LocalDateTime requested, LocalDateTime deadline) {
+        return requested.isBefore(deadline) ? requested : deadline;
+    }
+
+    public static Duration remaining(Lease lease) {
+        return Duration.between(lease.now(), lease.leaseUntil());
+    }
+}

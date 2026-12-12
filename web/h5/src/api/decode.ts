@@ -1,0 +1,73 @@
+import { DELIVERY, ROLE, RUN } from "../constants/chat.ts";
+import type { AcceptedRun, ActiveRun, ChatMessage, History, RunSnapshot, Session, SessionPage } from "../types/chat.ts";
+
+export type Decoder<T> = (x: unknown) => T;
+export function object(x: unknown): Record<string, unknown> {
+  if (!x || typeof x !== "object" || Array.isArray(x)) throw new Error("Invalid JSON object");
+  return x as Record<string, unknown>;
+}
+export function string(x: unknown): string {
+  if (typeof x !== "string") throw new Error("Invalid string");
+  return x;
+}
+export function seq(x: unknown): number {
+  if (typeof x !== "number" || !Number.isSafeInteger(x) || x < 0) throw new Error("Invalid sequence");
+  return x;
+}
+function member<T extends string>(x: unknown, choices: readonly T[]): T {
+  const match = choices.find(value => value === x);
+  if (!match) throw new Error("Unknown protocol value");
+  return match;
+}
+function nullable<T>(x: unknown, decode: Decoder<T>): T | null {
+  return x === null ? null : decode(x);
+}
+function array<T>(x: unknown, decode: Decoder<T>): T[] {
+  if (!Array.isArray(x)) throw new Error("Invalid list");
+  return x.map(decode);
+}
+export function session(value: unknown): Session {
+  const x = object(value);
+  return { id: string(x.id), title: string(x.title), createdAt: string(x.createdAt), updatedAt: string(x.updatedAt) };
+}
+export function sessionPage(value: unknown): SessionPage {
+  const x = object(value);
+  const beforeUpdatedAt = nullable(x.nextBeforeUpdatedAt, string);
+  const beforeId = nullable(x.nextBeforeId, string);
+  if ((beforeUpdatedAt === null) !== (beforeId === null)) throw new Error("Unpaired cursor");
+  return { sessions: array(x.sessions, session), next: beforeUpdatedAt && beforeId ? { beforeUpdatedAt, beforeId } : null };
+}
+function active(value: unknown): ActiveRun {
+  const x = object(value);
+  return {
+    runId: string(x.runId),
+    assistantMessageId: string(x.assistantMessageId),
+    status: member(x.status, Object.values(RUN)),
+  };
+}
+function message(value: unknown): ChatMessage {
+  const x = object(value);
+  return {
+    id: string(x.id), messageSeq: seq(x.messageSeq), role: member(x.role, Object.values(ROLE)),
+    body: string(x.body), createdAt: string(x.createdAt), runId: nullable(x.runId, string),
+    status: nullable(x.status, s => member(s, Object.values(RUN))), snapshotSeq: nullable(x.snapshotSeq, seq),
+  };
+}
+export function history(value: unknown): History {
+  const x = object(value);
+  return {
+    messages: array(x.messages, message),
+    nextBeforeMessageSeq: nullable(x.nextBeforeMessageSeq, seq),
+    activeRun: nullable(x.activeRun, active),
+  };
+}
+export function accepted(value: unknown): AcceptedRun {
+  return { ...active(value), userMessageId: string(object(value).userMessageId) };
+}
+export function snapshot(value: unknown): RunSnapshot {
+  const x = object(value);
+  return {
+    ...active(value), deliveryMode: member(x.deliveryMode, Object.values(DELIVERY)),
+    text: string(x.text), snapshotSeq: seq(x.snapshotSeq), errorCode: nullable(x.errorCode, string),
+  };
+}

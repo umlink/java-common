@@ -14,6 +14,8 @@ src/
 │   │   ├── PlatformApplication.java    启动入口
 │   │   ├── admin/                      管理端路由、鉴权和 HTTP DTO
 │   │   ├── agent/                      Agent 用例、领域规则和 Mapper
+│   │   ├── chat/                       会话、任务、模型与持久化
+│   │   ├── h5/                         用户端 HTTP、SSE 与路由权限
 │   │   ├── common/                     JSON 响应、错误码等公共契约
 │   │   ├── framework/                  Spring MVC、安全响应与追踪
 │   │   └── infrastructure/             MySQL、Redis、Elasticsearch 按需装配
@@ -82,6 +84,7 @@ Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用�
 | --- | --- |
 | `mysql` | 数据源使用 `spring.datasource.*`。单独启用提供数据库基础设施，Agent Mapper、分页及业务迁移仍由 `agent` 装配。 |
 | `agent` | 启用 Agent 管理 API、MySQL、业务迁移和分页，须配置数据源与 `agent.security.*`。 |
+| `chat` | 启用用户端对话 API，使用 MySQL 和 Redis。 |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
 
@@ -100,7 +103,7 @@ Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用�
 
 创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动应用。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
 
-Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.xml`。
+Agent 的 Mapper XML 位于 `mybatis/agent/`，对话的 Mapper XML 位于 `mybatis/chat/`。共用一份 Flyway 迁移历史。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -141,3 +144,41 @@ Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.
 ```
 
 测试会迁移并写入样本记录，使用本地临时签名密钥和公钥服务，验证 JWT、事务、同键同参及异参并发、幂等重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建及跨实例重放。合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。
+
+## 文本对话 API
+
+在 `config/application.yml` 启用 `chat`，填写 MySQL、Redis、用户端 JWT issuer 和 audience。外部认证填写 JWKS 地址；仓库内置登录时同时启用 `h5-auth`，见 [H5 用户与登录](docs/h5-user-auth.md)。每个部署设定自己的 `CHAT_REDIS_NAMESPACE`。外部模型配置为完整的 Chat Completions 流式 URL（`CHAT_MODEL_URL`）、模型名（`CHAT_MODEL`）和凭证（`CHAT_MODEL_API_KEY`）。同一应用部署多个副本；无需粘性会话。
+
+默认不允许新生成，直到在配置的 Redis 中将 `<namespace>:chat:v13:admission` 设为 `OPEN`。设置为 `PAUSED` 可停收和停止新认领前的模型调用。开放前应确认供应商或网关硬额度、主库归属和 Redis 状态。Redis 键不可确认时默认拒绝新生成；有资格的在途任务可以降级。数据库和 Redis 不要配置成生产资源来运行故障验收。
+
+默认根路径：`/api/chat/h5`。JSON 接口沿用 `ApiResponse` 和 `traceId`。所有接口先验 Bearer 令牌，访问其他人的记录返回 404。
+
+| 方法和路径 | 契约 |
+| --- | --- |
+| `POST /sessions` | 可选 `title`，返回 201。 |
+| `GET /sessions` | `size`、`beforeUpdatedAt`、`beforeId`，不带正文。 |
+| `GET /sessions/{id}/messages` | `size`、`beforeMessageSeq`，返回消息、下一页游标及同快照的 `activeRun`。 |
+| `POST /sessions/{id}/runs` | `text`、`clientRequestId`；首次 202，同键同参 200，同键异参 409。 |
+| `GET /runs/{id}` | 正文、快照序号、状态、模式、原因码，读主库。 |
+| `GET /runs/{id}/events` | SSE，`Last-Event-ID` 是已应用的十进制序号。活跃但已降级返回 204。 |
+| `POST /runs/{id}/cancel` | 停止任务，返回实际状态。重复取消可读取同一终态。 |
+| `POST /runs/{id}/regenerate` | 新 `clientRequestId`。仅最新失败、中断或取消回复可重试，保留原问题。 |
+
+SSE 发送 `delta` 与 `terminal`。增量有十进制 id；终态通知没有 id，收到后通过任务查询校正正文。跳号、静默、EOF 和断线不能当作完成；客户端保留连续前缀、限频查快照。取消或中断允许主库正文短于已显示内容。普通断线不会取消生成。
+
+排队固定 30 秒。其余为联调起点。上下文预算以 UTF-8 字节数作保守估算，为输出、系统提示和消息封装预留空间；按实际供应商模型配置预算。生产配置要限制请求体、代理写超时并关闭 SSE 缓冲。
+
+### 双实例联调
+
+使用本机隔离的 MySQL 8.4（库名须以 `_test` 结尾）和 Redis，设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`、`CHAT_TEST_REDIS_PORT`。测试客户端需要 Python 3 和 OpenSSL。
+
+```sh
+sh ./mvnw -Pmysql-it clean verify
+python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
+```
+
+测试启动两份 JAR，使用临时 JWKS 和可控假模型，覆盖幂等、跨实例推流、续读、终态查询、归属隔离、取消、手动重试和上下文。不调用真实供应商。V1.3 的主从切换、慢连接和容量故障演练在专用环境执行。
+
+## H5 用户端
+
+前端源码在 `web/h5/`，不需要独立 Node 生产服务。管理端没有新增前端页面。账号由具有 `user.write` 权限的管理员开通，H5 只提供登录。配置、部署与验收见 [H5 工程 README](web/h5/README.md)和 [V1.3 H5 实施方案](docs/chat-v1.3-h5-implementation.md)。

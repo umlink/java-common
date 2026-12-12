@@ -1,0 +1,45 @@
+platform:
+  api:
+    modules:
+      chat: chat
+
+spring:
+  flyway:
+    enabled: true
+  data:
+    redis:
+      timeout: 5s
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db,redis
+
+chat:
+  redis-namespace: ${CHAT_REDIS_NAMESPACE:}
+  model-url: ${CHAT_MODEL_URL:}
+  model: ${CHAT_MODEL:}
+  api-key: ${CHAT_MODEL_API_KEY:}
+  system-prompt: ${CHAT_SYSTEM_PROMPT:}
+  require-hard-quota: ${CHAT_REQUIRE_HARD_QUOTA:true}
+  generation-slots: 4
+  pending-slots: 16
+  subscribers: 24
+  per-owner-runs: 2
+  per-owner-streams: 5
+  requests-per-minute: 10
+  max-input-bytes: 8192
+  context-tokens: 16384
+  max-output-tokens: 2048
+  max-output-bytes: 65536
+  max-history-scan: 100
+  recovery-readers: 4
+  generation-timeout: 120s
+  model-idle: 30s
+  stream-timeout: 150s
+  security:
+    issuer: ${CHAT_JWT_ISSUER:}
+    audience: ${CHAT_JWT_AUDIENCE:}
+    jwk-set-uri: ${CHAT_JWT_JWK_SET_URI:}

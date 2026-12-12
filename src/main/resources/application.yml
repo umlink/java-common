@@ -4,11 +4,14 @@ spring:
   profiles:
     group:
       agent: mysql
+      chat: [mysql, redis]
+      h5-auth: [mysql, redis]
   flyway:
     enabled: false
+    locations: classpath:db/migration
   application:
     name: java-common
 
 springdoc:
-  packages-to-scan: com.example.platform.admin
+  packages-to-scan: com.example.platform.admin,com.example.platform.h5
 

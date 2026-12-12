@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Two-instance V1.3 smoke test against disposable loopback MySQL and Redis."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import base64
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+DB_URL = os.environ["AGENT_TEST_DB_URL"]
+if not re.fullmatch(r"jdbc:mysql://127\.0\.0\.1:\d+/[a-zA-Z0-9_]+_test", DB_URL):
+    raise SystemExit("Provide a disposable loopback MySQL database with an _test suffix.")
+REDIS_PORT = int(os.environ["CHAT_TEST_REDIS_PORT"])
+JAR = str(Path(sys.argv[1]).resolve(strict=True))
+JAVA = str(Path(os.environ["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in os.environ else "java"
+NAMESPACE = "ittest-" + uuid.uuid4().hex
+GATE = NAMESPACE + ":chat:v13:admission"
+ISSUER = "https://chat-it.example.test"
+AUD = "chat-integration"
+PREFIX = "/api/chat/h5"
+AUTH = os.environ.get("CHAT_TEST_LOCAL_AUTH") == "1"
+ADMIN_ISSUER = "https://admin-it.example.test"
+ADMIN_AUD = "admin-integration"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def redis(*parts):
+    wire = b"*%d\r\n" % len(parts)
+    for part in parts:
+        text = str(part).encode()
+        wire += b"$%d\r\n" % len(text) + text + b"\r\n"
+    with socket.create_connection(("127.0.0.1", REDIS_PORT), 3) as conn:
+        conn.sendall(wire)
+        data = conn.recv(1024)
+        assert data[:1] in (b"+", b":"), data
+        return data
+
+
+def b64(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def jwt(key, subject, issuer=ISSUER, audience=AUD, scope=None):
+    now = int(time.time())
+    parts = [{"alg": "RS256", "typ": "JWT", "kid": "it"},
+             {"iss": issuer, "aud": audience, "sub": subject, "iat": now, "exp": now + 600}]
+    if scope:
+        parts[1]["scope"] = scope
+    data = ".".join(b64(json.dumps(x).encode()) for x in parts)
+    sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", str(key)], input=data.encode())
+    return data + "." + b64(sig)
+
+
+def request(base, path, token, body=None, *, method=None, accept="application/json", cursor=None, extra=None):
+    headers = {"Accept": accept}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    headers.update(extra or {})
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if cursor is not None:
+        headers["Last-Event-ID"] = str(cursor)
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers=headers, method=method)
+    try:
+        return OPENER.open(req, timeout=20)
+    except urllib.error.HTTPError as exc:
+        return exc
+
+
+def api(base, path, token, expected, body=None, method=None):
+    with request(base, path, token, body, method=method) as response:
+        result = json.load(response)
+        assert response.status == expected, (path, expected, response.status, result.get("code"))
+        return result["data"] if expected < 400 else result["code"]
+
+
+def until(read, predicate, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = read()
+        if predicate(value):
+            return value
+        time.sleep(.15)
+    raise AssertionError("timed out waiting for backend state")
+
+
+def frame(stream):
+    items = {}
+    for raw in iter(stream.readline, b""):
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if not line and "event" in items:
+            items["data"] = json.loads(items["data"])
+            return items
+        if not line or line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        items[field] = value.removeprefix(" ")
+    return None
+
+
+class Model(BaseHTTPRequestHandler):
+    keyset = b""
+    pause = threading.Event()
+    requests = []
+    lock = threading.Lock()
+
+    def do_GET(self):
+        if self.path != "/jwks":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(self.keyset)))
+        self.end_headers()
+        self.wfile.write(self.keyset)
+
+    def do_POST(self):
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with self.lock:
+            self.requests.append(payload)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            self.emit({"choices": [{"delta": {"content": "总价"}}]})
+            self.pause.wait(15)
+            self.emit({"choices": [{"delta": {"content": "不是100元"}, "finish_reason": "stop"}]})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass  # a cancelled generation closes the fake upstream
+
+    def emit(self, data):
+        self.wfile.write(b"data: " + json.dumps(data, ensure_ascii=False).encode() + b"\r\n\r\n")
+        self.wfile.flush()
+
+    def log_message(self, *_):
+        pass
+
+
+@contextmanager
+def packaged(root, label, upstream):
+    work = root / label
+    work.mkdir()
+    env = os.environ | {
+        "SPRING_PROFILES_ACTIVE": "chat",
+        "SPRING_DATASOURCE_URL": DB_URL,
+        "SPRING_DATASOURCE_USERNAME": os.environ["AGENT_TEST_DB_USERNAME"],
+        "SPRING_DATASOURCE_PASSWORD": os.environ["AGENT_TEST_DB_PASSWORD"],
+        "SPRING_DATA_REDIS_HOST": "127.0.0.1",
+        "SPRING_DATA_REDIS_PORT": str(REDIS_PORT),
+        "CHAT_REDIS_NAMESPACE": NAMESPACE,
+        "CHAT_MODEL": "controlled-fake",
+        "CHAT_MODEL_URL": upstream + "/v1/chat/completions",
+        "CHAT_MODEL_API_KEY": "",
+        "CHAT_JWT_ISSUER": ISSUER,
+        "CHAT_JWT_AUDIENCE": AUD,
+        "CHAT_JWT_JWK_SET_URI": upstream + "/jwks",
+    }
+    if AUTH:
+        env.update({
+            "SPRING_PROFILES_ACTIVE": "chat,h5-auth",
+            "AGENT_JWT_ISSUER": ADMIN_ISSUER,
+            "AGENT_JWT_AUDIENCE": ADMIN_AUD,
+            "AGENT_JWT_JWK_SET_URI": upstream + "/jwks",
+            "H5_JWT_PRIVATE_KEY": (root / "h5-private.pem").as_uri(),
+            "H5_JWT_PUBLIC_KEY": (root / "h5-public.pem").as_uri(),
+        })
+    log = work / "app.log"
+    with log.open("wb") as out:
+        p = subprocess.Popen([JAVA, "-jar", JAR, "--server.address=127.0.0.1", "--server.port=0"],
+                             cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            def address():
+                content = log.read_text(errors="replace")
+                if p.poll() is not None:
+                    raise RuntimeError(content[-4500:])
+                match = re.search(r"Tomcat started on port (\d+)", content)
+                if match and "Started PlatformApplication in" in content:
+                    return "http://127.0.0.1:" + match.group(1)
+                return None
+            yield until(address, bool, 60)
+        finally:
+            p.terminate()
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def scenario(a, b, owner, stranger):
+    def state(base, rid, token=owner, status=200):
+        return api(base, PREFIX + "/runs/" + rid, token, status)
+    session = api(a, PREFIX + "/sessions", owner, 201, {"title": "测试"})["id"]
+    run_endpoint = PREFIX + "/sessions/" + session + "/runs"
+    question = {"text": "总价测试", "clientRequestId": "one"}
+    def send(base):
+        with request(base, run_endpoint, owner, question) as assigned:
+            body = json.load(assigned)
+            assert assigned.status in (200, 202), body
+            return assigned.status, body["data"]
+
+    with ThreadPoolExecutor(max_workers=2) as both:
+        assigned = list(both.map(send, [a, b]))
+    assert sorted(x[0] for x in assigned) == [200, 202]
+    rid = assigned[0][1]["runId"]
+    assert assigned[1][1]["runId"] == rid
+    assert api(b, run_endpoint, owner, 409, {**question, "text": "另一问题"}) == "KEY_CONFLICT"
+    assert api(b, run_endpoint, owner, 409, {**question, "clientRequestId": "busy"}) == "SESSION_BUSY"
+    assert state(b, rid, stranger, 404) == "NOT_FOUND"
+    with request(b, PREFIX + "/runs/" + rid + "/events", stranger, accept="text/event-stream") as denied:
+        assert denied.status == 404
+    with request(b, PREFIX + "/runs/" + rid + "/events", owner, accept="text/event-stream") as reader:
+        assert reader.status == 200
+        initial = frame(reader)
+        assert initial["event"] == "delta" and initial["id"] == "1" and initial["data"]["text"] == "总价"
+    running = state(b, rid)
+    assert running["status"] == "RUNNING"
+    Model.pause.set()
+    with request(b, PREFIX + "/runs/" + rid + "/events", owner, accept="text/event-stream", cursor=1) as reader:
+        if (second := frame(reader)) and second["event"] == "delta":
+            assert second["id"] == "2" and second["data"]["text"] == "不是100元"
+            second = frame(reader)
+        assert second["event"] == "terminal" and "id" not in second
+    done = until(lambda: state(a, rid), lambda v: v["status"] == "COMPLETED")
+    assert done["text"] == "总价不是100元" and done["snapshotSeq"] == 2 and len(Model.requests) == 1
+
+    Model.pause.clear()
+    question = {"text": "停止测试", "clientRequestId": "two"}
+    task = api(a, run_endpoint, owner, 202, question)
+    rid = task["runId"]
+    until(lambda: state(b, rid), lambda v: v["snapshotSeq"] == 1)
+    cancel = PREFIX + "/runs/" + rid + "/cancel"
+    assert api(b, cancel, owner, 200, method="POST")["status"] == "CANCELLED"
+    assert api(a, cancel, owner, 200, method="POST")["text"] == "总价"
+    Model.pause.set()
+    retry = api(b, PREFIX + "/runs/" + rid + "/regenerate", owner, 202, {"clientRequestId": "three"})
+    assert retry["userMessageId"] == task["userMessageId"] and retry["assistantMessageId"] != task["assistantMessageId"]
+    until(lambda: state(a, retry["runId"]), lambda v: v["status"] == "COMPLETED")
+    messages = api(b, PREFIX + "/sessions/" + session + "/messages", owner, 200)
+    assert messages["activeRun"] is None and len(messages["messages"]) == 5
+    assert len(Model.requests) == 3
+    assert [m["content"] for m in Model.requests[-1]["messages"]] == ["总价测试", "总价不是100元", "停止测试"]
+    print("Two real JARs: idempotent send, cross-instance SSE and resume, terminal GET, ownership, cancellation, retry, context.")
+
+
+def exercise_native_auth(a, b, key):
+    base = "/api/user/h5"
+    admin = "/api/user/admin/users"
+    privileged = jwt(key, "root", ADMIN_ISSUER, ADMIN_AUD, "user.write")
+    limited = jwt(key, "limited", ADMIN_ISSUER, ADMIN_AUD, "agent.write")
+    creds = [{"username": "h5-" + uuid.uuid4().hex, "password": uuid.uuid4().hex} for _ in range(2)]
+
+    assert api(a, admin, limited, 403, creds[0]) == "FORBIDDEN"
+    assert api(a, admin, privileged, 201, creds[0])["username"] == creds[0]["username"]
+    assert api(b, admin, privileged, 409, creds[0]) == "USER_EXISTS"
+    assert api(b, admin, privileged, 201, creds[1])["username"] == creds[1]["username"]
+    with request(a, base + "/register", None, creds[0]) as denied:
+        assert denied.status >= 400
+    with request(a, base + "/login", None, creds[0]) as denied:
+        assert denied.status == 403
+
+    def access(server, path, raw=None, payload=None, status=200):
+        headers = {"X-H5-Client": "web", "Sec-Fetch-Site": "same-origin"}
+        if raw:
+            headers["Cookie"] = raw
+        with request(server, base + path, None, {} if payload is None else payload, extra=headers) as response:
+            assert response.status == status, (path, status, response.status, response.read())
+            result = json.load(response)
+            return result.get("data"), response.headers.get("Set-Cookie")
+
+    access(a, "/login", payload={**creds[0], "password": "wrong-secret"}, status=401)
+    owner, cookie = access(a, "/login", payload=creds[0])
+    stranger, _ = access(b, "/login", payload=creds[1])
+    assert cookie and all(part.lower() in cookie.lower() for part in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/api/user/h5"))
+    assert privileged not in cookie and owner["accessToken"] not in cookie
+    raw = cookie.split(";", 1)[0]
+    restored, _ = access(b, "/session", raw)
+    assert owner["userId"] == restored["userId"]
+    with request(a, "/chat/", None, accept="text/html") as page:
+        html = page.read().decode()
+        assert page.status == 200 and page.headers.get("Cache-Control") == "no-store"
+        files = re.findall(r'(?:src|href)="(/chat/assets/[^"]+)"', html)
+        assert len(files) >= 2
+    for file in files:
+        with request(b, file, None, accept="*/*") as asset:
+            assert asset.status == 200 and "text/html" not in asset.headers.get("Content-Type", "")
+    with request(a, PREFIX + "/not-a-route", owner["accessToken"]) as missing:
+        assert missing.status == 404, missing.status
+    assert api(a, admin, owner["accessToken"], 401, creds[0]) == "UNAUTHENTICATED"
+    scenario(a, b, restored["accessToken"], stranger["accessToken"])
+    _, cleared = access(b, "/logout", raw)
+    assert cleared and "Max-Age=0" in cleared
+    access(a, "/session", raw, status=401)
+    print("Native auth: scoped admin creation, inaccessible registration, one login across JARs, cookie attributes and revocation, H5 assets.")
+    if os.environ.get("CHAT_H5_PLAYWRIGHT"):
+        browser_user = {"username": "h5-" + uuid.uuid4().hex, "password": uuid.uuid4().hex}
+        api(a, admin, privileged, 201, browser_user)
+        Model.pause.clear()
+        start = len(Model.requests)
+        env = os.environ | {"CHAT_H5_SMOKE_USERNAME": browser_user["username"],
+                            "CHAT_H5_SMOKE_PASSWORD": browser_user["password"]}
+        script = Path(__file__).with_name("h5_browser_smoke.mjs")
+        with subprocess.Popen(["node", str(script), a, b], env=env, stdout=subprocess.PIPE,
+                              text=True) as browser:
+            try:
+                for line in browser.stdout:
+                    if line.strip() == "BROWSER_PARTIAL":
+                        Model.pause.set()
+                    else:
+                        print(line.rstrip())
+                assert browser.wait(timeout=15) == 0, "H5 browser smoke failed"
+            finally:
+                Model.pause.set()
+                if browser.poll() is None:
+                    browser.kill()
+        assert len(Model.requests) == start + 1, "Reload or IME submitted an extra model request"
+
+
+
+with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
+    root = Path(tmp)
+    key = root / "test-key.pem"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                    "-out", str(key)], check=True, stderr=subprocess.DEVNULL)
+    if AUTH:
+        h5key = root / "h5-private.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                        "-out", str(h5key)], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(["openssl", "pkey", "-in", str(h5key), "-pubout", "-out", str(root / "h5-public.pem")], check=True)
+    mod = subprocess.check_output(["openssl", "rsa", "-in", str(key), "-modulus", "-noout"], text=True)
+    Model.keyset = json.dumps({"keys": [{"kty": "RSA", "kid": "it", "use": "sig", "alg": "RS256",
+                                         "n": b64(bytes.fromhex(mod.strip().partition("=")[2])), "e": "AQAB"}]}).encode()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as provider:
+        server = threading.Thread(target=provider.serve_forever, daemon=True)
+        server.start()
+        try:
+            redis("SET", GATE, "OPEN", "EX", "300")
+            with ExitStack() as stack:
+                url = f"http://127.0.0.1:{provider.server_port}"
+                a = stack.enter_context(packaged(root, "a", url))
+                b = stack.enter_context(packaged(root, "b", url))
+                if AUTH:
+                    exercise_native_auth(a, b, key)
+                else:
+                    scenario(a, b, jwt(key, "owner"), jwt(key, "stranger"))
+        finally:
+            Model.pause.set()
+            provider.shutdown()
+            redis("DEL", GATE)

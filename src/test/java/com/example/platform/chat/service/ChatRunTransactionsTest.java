@@ -1,0 +1,83 @@
+package com.example.platform.chat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatDeliveryMode;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Run;
+import com.example.platform.chat.domain.ChatState.Session;
+import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.mapper.ChatMapper;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+class ChatRunTransactionsTest {
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 12, 5, 0);
+    private final ChatMapper mapper = Mockito.mock(ChatMapper.class);
+    private ChatRunTransactions tx;
+
+    @BeforeEach
+    void setup() {
+        ChatSettings settings = Mockito.mock(ChatSettings.class);
+        when(settings.generationTimeout()).thenReturn(Duration.ofSeconds(120));
+        tx = new ChatRunTransactions(mapper, settings);
+        when(mapper.databaseNow()).thenReturn(NOW);
+    }
+
+    @Test
+    void pendingExactlyAtDeadlineCannotClaim() {
+        when(mapper.lockRun("r")).thenReturn(run(ChatRunStatus.PENDING, 0, NOW));
+        assertThat(tx.claim("r", "a")).isNull();
+        verify(mapper, never()).claim(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void staleOrOutOfOrderSnapshotsDoNotOverwriteText() {
+        when(mapper.lockRun("r")).thenReturn(run(ChatRunStatus.RUNNING, 11, NOW.plusSeconds(15)));
+        assertThat(tx.snapshot("r", "wrong", new Snapshot(12, "wrong"), ChatDeliveryMode.STREAM)).isFalse();
+        assertThat(tx.snapshot("r", "a", new Snapshot(10, "old"), ChatDeliveryMode.STREAM)).isTrue();
+        verify(mapper, never()).saveBody(anyString(), anyString());
+    }
+
+    @Test
+    void cancellingPreservesLastSnapshotAndReleasesMatchingRun() {
+        Run run = run(ChatRunStatus.RUNNING, 8, NOW.plusSeconds(20));
+        when(mapper.run("r")).thenReturn(run);
+        when(mapper.lockRun("r")).thenReturn(run);
+        when(mapper.lockSession("s", "owner")).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
+        var result = tx.cancel("r", "owner");
+        assertThat(result.status()).isEqualTo(ChatRunStatus.CANCELLED);
+        verify(mapper).finish("r", "CANCELLED", ChatError.USER_CANCELLED.code(), 8, null, null);
+        verify(mapper).release("s", "r");
+        verify(mapper, never()).saveBody(anyString(), anyString());
+    }
+
+    @Test
+    void admissionReturnsExistingTaskBeforeCheckingOccupancy() {
+        when(mapper.lockSession("s", "owner")).thenReturn(new Session("s", "owner", "", NOW, NOW, "r", 3));
+        when(mapper.request("s", "key", true)).thenReturn(run(ChatRunStatus.RUNNING, 8, NOW.plusSeconds(20)));
+        assertThat(tx.accept("owner", "s", "new", "key", "hash", "text", null).runId()).isEqualTo("r");
+        assertThatThrownBy(() -> tx.accept("owner", "s", "new", "key", "different", "changed", null))
+                .isInstanceOfSatisfying(ChatFailure.class, f -> assertThat(f.error()).isEqualTo(ChatError.KEY_CONFLICT));
+        verify(mapper, never()).insertRun(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyInt());
+    }
+
+    private static Run run(ChatRunStatus status, long seq, LocalDateTime deadline) {
+        return new Run("r", "s", "u", "a1", "key", "hash", status, "a", deadline, deadline, deadline,
+                seq, ChatDeliveryMode.STREAM, null);
+    }
+}

@@ -1,0 +1,177 @@
+package com.example.platform.chat.service;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Finalized;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.stream.ByteRecord;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.stereotype.Component;
+
+@Component
+@Profile(ChatSettings.PROFILE)
+public class ChatRedis {
+    private static final DefaultRedisScript<String> APPEND = new DefaultRedisScript<>("""
+            local id = redis.call('XADD', KEYS[1], 'MAXLEN', '=', ARGV[1], ARGV[2],
+                                  'type', ARGV[4], 'text', ARGV[5], 'status', ARGV[6], 'error', ARGV[7])
+            redis.call('EXPIRE', KEYS[1], ARGV[3])
+            return id
+            """, String.class);
+    private static final DefaultRedisScript<Long> RESERVE = new DefaultRedisScript<>("""
+            local t = redis.call('TIME')
+            local now = t[1] * 1000 + math.floor(t[2] / 1000)
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+            if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+            local ttl = tonumber(ARGV[3])
+            if ARGV[4] == 'generation' then
+              redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+              if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return 0 end
+              redis.call('ZADD', KEYS[2], now + 60000, ARGV[1])
+              redis.call('PEXPIRE', KEYS[2], 60001)
+            end
+            redis.call('ZADD', KEYS[1], now + ttl, ARGV[1])
+            local current = redis.call('PTTL', KEYS[1])
+            if current < ttl then redis.call('PEXPIRE', KEYS[1], ttl + 1000) end
+            return 1
+            """, Long.class);
+    private static final DefaultRedisScript<Long> RELEASE = new DefaultRedisScript<>("""
+            redis.call('ZREM', KEYS[1], ARGV[1])
+            if ARGV[2] == 'true' then redis.call('ZREM', KEYS[2], ARGV[1]) end
+            return 1
+            """, Long.class);
+    private final StringRedisTemplate redis;
+    private final RedisConnectionFactory factory;
+    private final ChatSettings settings;
+
+    public ChatRedis(StringRedisTemplate redis, RedisConnectionFactory factory, ChatSettings settings) {
+        this.redis = redis;
+        this.factory = factory;
+        this.settings = settings;
+    }
+
+    public void reserveRun(String owner, String id) {
+        long ttl = Duration.ofSeconds(ChatSettings.QUEUE_SECONDS + 15).plus(settings.generationTimeout()).toMillis();
+        reserve(owner, id, settings.perOwnerRuns(), ttl, "generation");
+    }
+
+    public void reserveSubscription(String owner, String id, long ttl) {
+        reserve(owner, id, settings.perOwnerStreams(), ttl, "subscription");
+    }
+
+    private void reserve(String owner, String id, int max, long ttl, String type) {
+        try {
+            // The deployment gate is not in the account hash slot; the worker rechecks before the call.
+            if ("generation".equals(type) && !mayStart()) {
+                throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+            }
+            var result = redis.execute(RESERVE, List.of(slots(owner, type), rate(owner)), id,
+                    Integer.toString(max), Long.toString(ttl), type, Integer.toString(settings.requestsPerMinute()));
+            if (result == null || result < 0) {
+                throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+            }
+            if (result == 0) {
+                throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            }
+        } catch (DataAccessException ex) {
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    public boolean mayStart() {
+        String gateValue = redis.opsForValue().get(gate());
+        return !"PAUSED".equals(gateValue) && (!settings.requireHardQuota() || "OPEN".equals(gateValue));
+    }
+
+    public void releaseRun(String owner, String id, boolean releaseFrequency) {
+        release(owner, id, "generation", releaseFrequency);
+    }
+
+    public void releaseSubscription(String owner, String id) {
+        release(owner, id, "subscription", false);
+    }
+
+    private void release(String owner, String id, String type, boolean releaseFrequency) {
+        try {
+            redis.execute(RELEASE, List.of(slots(owner, type), rate(owner)), id, Boolean.toString(releaseFrequency));
+        } catch (DataAccessException ignored) {
+            // The reservation expires even if Redis is unavailable during cleanup.
+        }
+    }
+
+    public void delta(String id, long seq, String text) {
+        append(id, seq + "-0", ChatSettings.ACTIVE_TTL_SECONDS, "delta", text, "", "");
+    }
+
+    public void terminal(Finalized result) {
+        int ttl = result.status() == ChatRunStatus.COMPLETED
+                ? ChatSettings.DONE_TTL_SECONDS : ChatSettings.OTHER_TTL_SECONDS;
+        append(result.runId(), "*", ttl, "terminal", "", result.status().code(),
+                result.errorCode() == null ? "" : result.errorCode());
+    }
+
+    private void append(String id, String entryId, int ttl, String event, String text, String status, String error) {
+        String result = redis.execute(APPEND, List.of(stream(id)), Integer.toString(ChatSettings.STREAM_ENTRIES),
+                entryId, Integer.toString(ttl), event, text, status, error);
+        if (result == null) {
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    public List<Event> read(String id, String cursor) {
+        // An exclusively borrowed connection is held only for one bounded blocking read.
+        try (RedisConnection connection = factory.getConnection()) {
+            byte[] key = bytes(stream(id));
+            List<ByteRecord> rows = read(connection,
+                    StreamOffset.create(key, ReadOffset.from(cursor)));
+            return rows == null ? List.of() : rows.stream().map(ChatRedis::event).toList();
+        }
+    }
+
+    @SafeVarargs
+    private static List<ByteRecord> read(RedisConnection connection, StreamOffset<byte[]>... offsets) {
+        return connection.streamCommands().xRead(StreamReadOptions.empty().count(64)
+                .block(Duration.ofMillis(ChatSettings.BLOCK_READ_MILLIS)), offsets);
+    }
+
+    private static Event event(ByteRecord record) {
+        Map<String, String> decoded = new java.util.HashMap<>();
+        record.getValue().forEach((key, value) -> decoded.put(new String(key, StandardCharsets.UTF_8),
+                new String(value, StandardCharsets.UTF_8)));
+        return new Event(record.getId().getValue(), decoded.get("type"), decoded.get("text"));
+    }
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String stream(String run) {
+        return settings.redisNamespace() + ":chat:v13:run:" + run;
+    }
+
+    private String gate() {
+        return settings.redisNamespace() + ":chat:v13:admission";
+    }
+
+    private String slots(String owner, String type) {
+        return settings.redisNamespace() + ":chat:v13:account:{" + owner + "}:" + type;
+    }
+
+    private String rate(String owner) {
+        return slots(owner, "rate");
+    }
+
+    public record Event(String id, String type, String text) {}
+}

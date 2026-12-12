@@ -5,8 +5,9 @@
 | 包 | 职责 |
 | --- | --- |
 | `PlatformApplication` | 唯一启动入口，装配访问端、业务和公共 Web 能力。 |
-| `admin/` | 管理端 Controller、HTTP DTO 和路由鉴权。添加第一个用户端接口时再建立平级的 `h5/`，单独定义它的路由与权限。 |
+| `admin/` | 管理端 Controller、HTTP DTO 和路由鉴权。用户端的 HTTP、SSE 与路由权限归平级的 `h5/`。 |
 | `agent/` | Agent 用例、领域规则和 Mapper；SQL 迁移和 XML 按业务目录放入资源路径。 |
+| `chat/` | 会话、生成任务、上下文、模型流与持久化。 |
 | `common/` | 需要共同维持兼容的基础契约，如 `ApiResponse`。 |
 | `framework/` | 共享的 Spring Web 异常映射、认证响应和追踪。 |
 | `infrastructure/` | 基础设施的按 profile 装配及端点校验。 |

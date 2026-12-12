@@ -1,6 +1,7 @@
 package com.example.platform.admin.config;
 
 import com.example.platform.agent.AgentModule;
+import com.example.platform.user.config.H5AuthSettings;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,7 +15,7 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
 @Configuration(proxyBeanMethods = false)
-@Profile(AgentModule.PROFILE)
+@Profile({AgentModule.PROFILE, H5AuthSettings.PROFILE})
 @EnableConfigurationProperties(AgentJwtProperties.class)
 class AgentJwtConfig {
     @Bean

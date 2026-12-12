@@ -155,6 +155,20 @@
 
     <profiles>
         <profile>
+            <id>h5-web</id>
+            <build>
+                <resources>
+                    <resource>
+                        <directory>src/main/resources</directory>
+                    </resource>
+                    <resource>
+                        <directory>web/h5/dist</directory>
+                        <targetPath>static/chat</targetPath>
+                    </resource>
+                </resources>
+            </build>
+        </profile>
+        <profile>
             <id>mysql-it</id>
             <activation>
                 <property>

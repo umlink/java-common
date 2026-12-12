@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSseParser, readEvents } from "../src/api/chatStream.ts";
+import { createChatApi } from "../src/api/chat.ts";
+import { DELIVERY, EVENT, RUN } from "../src/constants/chat.ts";
+import { initialRun, reduceRun } from "../src/state/chatRunReducer.ts";
+import { followChatRun } from "../src/state/followChatRun.ts";
+
+const runId = "r7";
+const assistantMessageId = "m8";
+const running = () => initialRun({ runId, assistantMessageId, status: RUN.running });
+const delta = (seq, text, id = runId) => ({ kind: "delta", value: { kind: EVENT.delta, runId: id, seq, text } });
+const snapshot = (snapshotSeq, text, status = RUN.running, deliveryMode = DELIVERY.stream) => ({
+  kind: "snapshot", value: { runId, assistantMessageId, snapshotSeq, text, deliveryMode, status, errorCode: null },
+});
+
+test("gap stops append until an authoritative snapshot covers the missing segment", () => {
+  let s = reduceRun(running(), delta(1, "总价"));
+  s = reduceRun(s, delta(3, "100元"));
+  assert.equal(s.missing, 2);
+  s = reduceRun(s, delta(2, "不是"));
+  assert.equal(s.text, "总价");
+  s = reduceRun(s, snapshot(1, "总价"));
+  assert.equal(s.missing, 2);
+  s = reduceRun(s, snapshot(2, "总价不是"));
+  assert.equal(s.missing, null);
+  s = reduceRun(s, delta(3, "100元"));
+  assert.equal(s.text, "总价不是100元");
+});
+
+test("duplicate or stale run deltas and stale snapshots do not regress the visible prefix", () => {
+  let s = reduceRun(running(), delta(1, "新"));
+  s = reduceRun(s, delta(1, "重复"));
+  s = reduceRun(s, delta(2, "旧任务", "r1"));
+  s = reduceRun(s, snapshot(0, ""));
+  assert.equal(s.text, "新");
+  assert.equal(s.snapshotSeq, 1);
+});
+
+test("same-seq degradation is irreversible for that active run", () => {
+  let s = reduceRun(running(), delta(1, "前缀"));
+  s = reduceRun(s, snapshot(1, "前缀", RUN.running, DELIVERY.snapshot));
+  s = reduceRun(s, snapshot(1, "前缀"));
+  s = reduceRun(s, delta(2, "迟到"));
+  assert.equal(s.deliveryMode, DELIVERY.snapshot);
+  assert.equal(s.text, "前缀");
+});
+
+test("terminal response may shorten the body and permanently rejects stale updates", () => {
+  let s = reduceRun(running(), delta(1, "已显示的内容"));
+  s = reduceRun(s, snapshot(0, "", RUN.cancelled));
+  assert.equal(s.text, "");
+  assert.equal(s.connection, "closed");
+  assert.equal(reduceRun(s, snapshot(1, "旧快照")), s);
+  assert.equal(reduceRun(s, delta(2, "迟到")), s);
+});
+
+test("UTF-8 characters, CRLF, and multiline data survive arbitrary byte splitting", async () => {
+  const body = "id: 1\r\nevent: delta\r\ndata: {\"runId\":\"r7\",\r\ndata: \"seq\":1,\"text\":\"你好\"}\r\n\r\n"
+    + ":heartbeat\r\r" + "event: terminal\ndata: {\"runId\":\"r7\"}\n\n";
+  const bytes = new TextEncoder().encode(body);
+  const stream = new ReadableStream({ start(c) {
+    for (const v of bytes) c.enqueue(Uint8Array.of(v));
+    c.close();
+  } });
+  const events = [];
+  for await (const value of readEvents(new Response(stream, { headers: { "Content-Type": "text/event-stream" } }))) events.push(value);
+  assert.deepEqual(events, [
+    { kind: "delta", runId, seq: 1, text: "你好" }, { kind: "terminal", runId },
+  ]);
+});
+
+test("raw Redis IDs and ids on terminal are rejected, EOF discards an incomplete event", () => {
+  const parse = createSseParser();
+  assert.throws(() => parse("id: 1-0\nevent: delta\ndata: {\"runId\":\"r7\",\"seq\":1,\"text\":\"a\"}\n\n"));
+  assert.throws(() => createSseParser()("id: 3\nevent: terminal\ndata: {\"runId\":\"r7\"}\n\n"));
+  assert.deepEqual(createSseParser()("event: terminal\ndata: {\"runId\":\"r7\"}", true), []);
+});
+
+test("terminal only notifies; follower fetches final body without sending another run", async () => {
+  const events = new Response("id: 1\nevent: delta\ndata: {\"runId\":\"r7\",\"seq\":1,\"text\":\"即将取消\"}\n\n"
+    + "event: terminal\ndata: {\"runId\":\"r7\"}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+  const seen = [];
+  let state = running();
+  let reads = 0;
+  await followChatRun({
+    api: {
+      events: async (id, cursor) => { seen.push([id, cursor]); return events; },
+      state: async () => (++reads === 1 ? snapshot(0, "").value : snapshot(0, "", RUN.cancelled).value),
+    },
+    signal: new AbortController().signal, state: () => state,
+    apply: action => { state = reduceRun(state, action); }, blocked: assert.fail,
+  });
+  assert.deepEqual(seen, [[runId, 0]]);
+  assert.equal(reads, 2);
+  assert.equal(state.status, RUN.cancelled);
+  assert.equal(state.text, "");
+});
+
+test("401 reauthentication retries the exact same mutation and request key once", async t => {
+  const observed = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    observed.push({ url, body: init.body, auth: init.headers.get("Authorization") });
+    return observed.length === 1 ? new Response(null, { status: 401 })
+      : Response.json({ code: "OK", data: { runId, assistantMessageId, userMessageId: "m7", status: RUN.pending } }, { status: 202 });
+  });
+  const api = createChatApi(async reload => reload ? "new-token" : "old-token");
+  assert.equal((await api.send("s1", "仍是同一操作", "same-key")).runId, runId);
+  assert.deepEqual(observed.map(x => x.auth), ["Bearer old-token", "Bearer new-token"]);
+  assert.equal(observed[0].body, observed[1].body);
+  assert.equal(JSON.parse(observed[1].body).clientRequestId, "same-key");
+});

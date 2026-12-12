@@ -1,0 +1,285 @@
+package com.example.platform.h5.stream;
+
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatDeliveryMode;
+import com.example.platform.chat.domain.ChatError;
+import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatState.View;
+import com.example.platform.chat.service.ChatRedis;
+import com.example.platform.chat.service.ChatRunService;
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+@Component
+@Profile(ChatSettings.PROFILE)
+public class ChatStream {
+    private static final Logger LOG = LoggerFactory.getLogger(ChatStream.class);
+    private static final String DELTA = "delta";
+    private static final String TERMINAL = "terminal";
+    private static final MediaType JSON = MediaType.APPLICATION_JSON;
+    private final ChatRunService runs;
+    private final ChatRedis redis;
+    private final ChatSettings settings;
+    private final ThreadPoolExecutor readPool;
+    private final ThreadPoolExecutor writePool;
+
+    public ChatStream(ChatRunService runs, ChatRedis redis, ChatSettings settings) {
+        this.runs = runs;
+        this.redis = redis;
+        this.settings = settings;
+        readPool = pool(settings.subscribers(), "chat-stream-read-");
+        writePool = pool(settings.subscribers(), "chat-stream-write-");
+    }
+
+    @PreDestroy
+    void shutdown() {
+        readPool.shutdownNow();
+        writePool.shutdownNow();
+    }
+
+    /** Null means 204; a confirmed terminal always wins over the delivery mode. */
+    public SseEmitter subscribe(String owner, String run, Instant expiry, String lastEventId, BooleanSupplier responseCommitted) {
+        long seq = cursor(lastEventId);
+        View status = runs.view(owner, run);
+        if (status.status().terminal()) {
+            var answer = new SseEmitter(3000L);
+            try {
+                answer.send(terminal(status));
+                answer.complete();
+            } catch (IOException ex) {
+                answer.completeWithError(ex);
+            }
+            return answer;
+        }
+        if (status.deliveryMode() == ChatDeliveryMode.SNAPSHOT_ONLY) {
+            return null;
+        }
+        long ttl = Math.min(Duration.between(Instant.now(), expiry).toMillis(), settings.streamTimeout().toMillis());
+        if (ttl <= 0) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+        String slot = ChatIdentity.id();
+        redis.reserveSubscription(owner, slot, ttl + 5000);
+        var connection = new Connection(owner, run, slot, ttl, responseCommitted);
+        try {
+            writePool.execute(connection::write);
+        } catch (RejectedExecutionException ex) {
+            redis.releaseSubscription(owner, slot);
+            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+        }
+        try {
+            readPool.execute(() -> connection.read(seq));
+        } catch (RejectedExecutionException ex) {
+            connection.abort();
+            connection.partDone();
+            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+        }
+        return connection.emitter;
+    }
+
+    static long cursor(String value) {
+        if (value == null || value.isEmpty()) {
+            return 0;
+        }
+        if (!value.matches("0|[1-9][0-9]{0,18}")) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+        try {
+            long seq = Long.parseLong(value);
+            if (seq == Long.MAX_VALUE) {
+                throw new ChatFailure(ChatError.INVALID_INPUT);
+            }
+            return seq;
+        } catch (NumberFormatException ex) {
+            throw new ChatFailure(ChatError.INVALID_INPUT);
+        }
+    }
+
+    static SseEmitter.SseEventBuilder terminal(View view) {
+        return SseEmitter.event().name(TERMINAL)
+                .data(new Terminal(view.runId(), view.status().code(), view.errorCode()), JSON);
+    }
+
+    public record Delta(String runId, long seq, String text) {}
+
+    public record Terminal(String runId, String status, String errorCode) {}
+
+    private record Frame(SseEmitter.SseEventBuilder event, int bytes) {}
+
+    private final class Connection {
+        final SseEmitter emitter;
+        final String owner;
+        final String run;
+        final String slot;
+        final long deadline;
+        final BooleanSupplier responseCommitted;
+        final AtomicInteger parts = new AtomicInteger(2);
+        final ArrayDeque<Frame> queue = new ArrayDeque<>();
+        boolean aborted;
+        boolean readDone;
+        int queuedBytes;
+
+        Connection(String owner, String run, String slot, long ttl, BooleanSupplier responseCommitted) {
+            this.owner = owner;
+            this.run = run;
+            this.slot = slot;
+            this.responseCommitted = responseCommitted;
+            deadline = System.nanoTime() + Duration.ofMillis(ttl).toNanos();
+            emitter = new SseEmitter(ttl);
+            emitter.onCompletion(this::abort);
+            emitter.onTimeout(this::abort);
+            emitter.onError(ex -> abort());
+        }
+
+        void read(long initial) {
+            long boundary = initial;
+            long lastCheck = System.nanoTime();
+            long lastHeartbeat = lastCheck;
+            try {
+                while (live()) {
+                    var entries = redis.read(run, boundary + "-0");
+                    if (!live()) {
+                        break;
+                    }
+                    for (var e : entries) {
+                        if (TERMINAL.equals(e.type())) {
+                            settled();
+                            return;
+                        }
+                        if (!DELTA.equals(e.type()) || !e.id().equals((boundary + 1) + "-0") || e.text() == null) {
+                            LOG.info("chat_stream_gap runId={} appliedSeq={}", run, boundary);
+                            return;
+                        }
+                        long next = boundary + 1;
+                        int weight = 256 + 6 * e.text().getBytes(StandardCharsets.UTF_8).length;
+                        if (!offer(new Frame(SseEmitter.event().id(Long.toString(next)).name(DELTA)
+                                .data(new Delta(run, next, e.text()), JSON), weight))) {
+                            return;
+                        }
+                        boundary = next;
+                    }
+                    long now = System.nanoTime();
+                    if (now - lastCheck >= TimeUnit.MILLISECONDS.toNanos(ChatSettings.BLOCK_READ_MILLIS)) {
+                        if (settled()) {
+                            break;
+                        }
+                        lastCheck = now;
+                    }
+                    if (now - lastHeartbeat >= TimeUnit.SECONDS.toNanos(ChatSettings.HEARTBEAT_SECONDS)) {
+                        if (!offer(new Frame(SseEmitter.event().comment("heartbeat"), 32))) {
+                            break;
+                        }
+                        lastHeartbeat = now;
+                    }
+                }
+            } catch (RuntimeException ex) {
+                LOG.info("chat_stream_read_closed runId={} error={}", run, ex.getClass().getSimpleName());
+            } finally {
+                readerDone();
+                partDone();
+            }
+        }
+
+        boolean settled() {
+            View state = runs.view(owner, run);
+            if (state.status().terminal()) {
+                offer(new Frame(terminal(state), 256));
+                return true;
+            }
+            return state.deliveryMode() == ChatDeliveryMode.SNAPSHOT_ONLY;
+        }
+
+        void write() {
+            try {
+                for (Frame frame; (frame = next()) != null; ) {
+                    emitter.send(frame.event());
+                    // MVC may buffer the first event before the handler is installed. Do not drain the
+                    // bounded queue into that internal buffer while the response is still uncommitted.
+                    while (live() && !responseCommitted.getAsBoolean()) {
+                        Thread.sleep(10);
+                    }
+                }
+                emitter.complete();
+            } catch (IOException | RuntimeException ex) {
+                emitter.completeWithError(ex);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                emitter.complete();
+            } finally {
+                abort();
+                partDone();
+            }
+        }
+
+        synchronized boolean live() {
+            return !aborted && System.nanoTime() < deadline;
+        }
+
+        synchronized boolean offer(Frame frame) {
+            if (!live()) {
+                return false;
+            }
+            if (queue.size() >= ChatSettings.BUFFER_FRAMES || queuedBytes + frame.bytes() > ChatSettings.BUFFER_BYTES) {
+                LOG.info("chat_stream_backpressure runId={}", run);
+                abort();
+                return false;
+            }
+            queue.addLast(frame);
+            queuedBytes += frame.bytes();
+            notifyAll();
+            return true;
+        }
+
+        synchronized Frame next() throws InterruptedException {
+            while (live() && !readDone && queue.isEmpty()) {
+                wait(200);
+            }
+            if (!live() || queue.isEmpty()) {
+                return null;
+            }
+            var frame = queue.removeFirst();
+            queuedBytes -= frame.bytes();
+            return frame;
+        }
+
+        synchronized void readerDone() {
+            readDone = true;
+            notifyAll();
+        }
+
+        synchronized void abort() {
+            aborted = true;
+            queue.clear();
+            queuedBytes = 0;
+            notifyAll();
+        }
+
+        void partDone() {
+            if (parts.decrementAndGet() == 0) {
+                redis.releaseSubscription(owner, slot);
+            }
+        }
+    }
+
+    private static ThreadPoolExecutor pool(int max, String name) {
+        return new ThreadPoolExecutor(max, max, 0, TimeUnit.MILLISECONDS, new SynchronousQueue<>(),
+                Thread.ofPlatform().daemon().name(name, 0).factory(), new ThreadPoolExecutor.AbortPolicy());
+    }
+}

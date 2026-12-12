@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.chat.mapper.ChatMapper">
+    <sql id="sessionColumns">id, owner_id, title, created_at, updated_at, active_run_id, next_message_seq</sql>
+    <sql id="runColumns">
+        id, session_id, user_message_id, assistant_message_id, client_request_id, request_hash,
+        status, owner_instance_id, pending_deadline_at, lease_until, deadline_at,
+        snapshot_seq, delivery_mode, error_code
+    </sql>
+    <select id="databaseNow" resultType="java.time.LocalDateTime">SELECT UTC_TIMESTAMP(3)</select>
+    <insert id="insertSession">
+        INSERT INTO chat_session(id, owner_id, title, created_at, updated_at)
+        VALUES(#{id}, #{owner}, #{title}, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
+    </insert>
+    <select id="session" resultType="com.example.platform.chat.domain.ChatState$Session">
+        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id} AND owner_id=#{owner}
+    </select>
+    <select id="lockSession" resultType="com.example.platform.chat.domain.ChatState$Session">
+        SELECT <include refid="sessionColumns"/> FROM chat_session WHERE id=#{id}
+        <if test="owner != null">AND owner_id=#{owner}</if>
+        FOR UPDATE
+    </select>
+    <select id="listSessions" resultType="com.example.platform.chat.domain.ChatState$SessionItem">
+        SELECT id, title, created_at, updated_at FROM chat_session WHERE owner_id=#{owner}
+        <if test="before != null">
+            AND (updated_at &lt; #{before} OR (updated_at = #{before} AND id &lt; #{id}))
+        </if>
+        ORDER BY updated_at DESC, id DESC LIMIT #{limit}
+    </select>
+    <select id="history" resultType="com.example.platform.chat.domain.ChatState$Message">
+        SELECT m.id, m.message_seq, m.`role`, m.body, m.created_at, r.id AS run_id, r.status, r.snapshot_seq
+        FROM chat_message m LEFT JOIN chat_run r ON r.assistant_message_id=m.id
+        WHERE m.session_id=#{session} AND m.message_seq &lt; #{before}
+        ORDER BY m.message_seq DESC LIMIT #{limit}
+    </select>
+    <select id="message" resultType="com.example.platform.chat.domain.ChatState$Message">
+        SELECT id, message_seq, `role`, body, created_at, NULL AS run_id, NULL AS status, NULL AS snapshot_seq
+        FROM chat_message WHERE id=#{id}
+    </select>
+    <select id="activeRun" resultType="com.example.platform.chat.domain.ChatState$ActiveRun">
+        SELECT id AS run_id, assistant_message_id, status FROM chat_run WHERE id=#{id}
+    </select>
+    <select id="request" resultType="com.example.platform.chat.domain.ChatState$Run">
+        SELECT <include refid="runColumns"/> FROM chat_run WHERE session_id=#{session} AND client_request_id=#{key}
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <select id="run" resultType="com.example.platform.chat.domain.ChatState$Run">
+        SELECT <include refid="runColumns"/> FROM chat_run WHERE id=#{id}
+    </select>
+    <select id="lockRun" resultType="com.example.platform.chat.domain.ChatState$Run">
+        SELECT <include refid="runColumns"/> FROM chat_run WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="view" resultType="com.example.platform.chat.domain.ChatState$View">
+        SELECT r.id AS run_id, r.assistant_message_id, r.status, r.delivery_mode, m.body AS `text`,
+               r.snapshot_seq, r.error_code
+        FROM chat_run r JOIN chat_session s ON s.id=r.session_id JOIN chat_message m ON m.id=r.assistant_message_id
+        WHERE r.id=#{id} <if test="owner != null">AND s.owner_id=#{owner}</if>
+    </select>
+    <insert id="insertMessage">
+        INSERT INTO chat_message(id, session_id, message_seq, `role`, body, created_at)
+        VALUES(#{id}, #{session}, #{seq}, #{role}, #{text}, UTC_TIMESTAMP(3))
+    </insert>
+    <insert id="insertRun">
+        INSERT INTO chat_run(id, session_id, user_message_id, assistant_message_id, client_request_id,
+                             request_hash, status, pending_deadline_at, snapshot_seq, delivery_mode, created_at)
+        VALUES(#{id}, #{session}, #{user}, #{assistant}, #{key}, #{hash}, 'PENDING',
+               TIMESTAMPADD(SECOND, #{queueSeconds}, UTC_TIMESTAMP(3)), 0, 'STREAM', UTC_TIMESTAMP(3))
+    </insert>
+    <update id="occupy">
+        UPDATE chat_session SET active_run_id=#{run}, next_message_seq=#{nextSeq}, updated_at=UTC_TIMESTAMP(3)
+        WHERE id=#{id} AND active_run_id IS NULL
+    </update>
+    <update id="claim">
+        UPDATE chat_run SET status='RUNNING', owner_instance_id=#{instance}, lease_until=#{lease},
+                            deadline_at=#{deadline}, started_at=#{now}
+        WHERE id=#{id} AND status='PENDING' AND pending_deadline_at &gt; UTC_TIMESTAMP(3)
+    </update>
+    <update id="renew">
+        UPDATE chat_run SET lease_until=#{lease} WHERE id=#{id} AND owner_instance_id=#{instance}
+        AND status='RUNNING' AND lease_until &gt; #{now} AND deadline_at &gt; #{now}
+    </update>
+    <update id="progress">
+        UPDATE chat_run SET snapshot_seq=#{seq}, delivery_mode=#{mode} WHERE id=#{id}
+    </update>
+    <update id="saveBody">UPDATE chat_message SET body=#{text} WHERE id=#{id}</update>
+    <update id="finish">
+        UPDATE chat_run SET status=#{status}, error_code=#{error}, snapshot_seq=#{seq}, finished_at=UTC_TIMESTAMP(3),
+                            token_usage=#{usage}, provider_request_id=#{providerId} WHERE id=#{id}
+    </update>
+    <update id="release">
+        UPDATE chat_session SET active_run_id=NULL, updated_at=UTC_TIMESTAMP(3)
+        WHERE id=#{session} AND active_run_id=#{run}
+    </update>
+    <select id="expiredPending" resultType="string">
+        SELECT id FROM chat_run WHERE status='PENDING' AND pending_deadline_at &lt;= UTC_TIMESTAMP(3)
+        ORDER BY pending_deadline_at, id LIMIT #{limit}
+    </select>
+    <select id="expiredRunning" resultType="string">
+        SELECT id FROM chat_run WHERE status='RUNNING' AND lease_until &lt;= UTC_TIMESTAMP(3)
+        ORDER BY lease_until, id LIMIT #{limit}
+    </select>
+    <select id="completedTurns" resultType="com.example.platform.chat.domain.ChatState$Turn">
+        SELECT q.body AS question, a.body AS answer
+        FROM chat_message q JOIN chat_run r ON r.user_message_id=q.id AND r.status='COMPLETED'
+        JOIN chat_message a ON a.id=r.assistant_message_id
+        WHERE q.session_id=#{session} AND q.message_seq &lt; #{before}
+        ORDER BY q.message_seq DESC LIMIT #{limit}
+    </select>
+</mapper>
