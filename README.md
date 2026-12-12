@@ -278,7 +278,22 @@ sh ./mvnw -Pmysql-it clean verify
 python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
+每次脚本运行使用单独的 Redis 命名空间。多组脚本共用一个测试库时串行运行，并行运行时分别提供独立的测试库。回收器按数据库中的过期任务工作，混用命名空间会把终态通知和名额释放写到另一组 Redis 键。
+
 测试启动两份 JAR，使用临时 JWKS 和可控假模型，覆盖幂等、跨实例推流、续读、终态查询、归属隔离、取消、手动重试和上下文。不调用真实供应商。外部 JWT 冒烟会再启动一个连不上 Redis 的节点，验证其就绪状态、快照查询、取消和新请求拒绝。V1.3 的主从切换、慢连接和容量故障演练在专用环境执行。
+
+在上面的 Python 命令前加 `CHAT_TEST_WORKER_EXIT=1`，可验证执行器拒绝、排队超时、排队中取消和生成中进程退出。脚本只终止本次启动的工作节点。测试将每用户并发设为 1、生成时限设为 45 秒，等待 90 秒的 Redis 预留自然到期，检查旧任务不重发以及新请求能否恢复。[名额释放规则](docs/chat-v1.3.md#默认沿用现有网关和供应商限制)
+
+使用相同测试变量和 JAR 运行 `CHAT_TEST_COMPACTION=1 python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar`，可同时验证手动、自动、关闭三种配置。脚本只终止本次启动的临时工作进程以模拟响应丢失。
+
+可选的 [SSE 分档回放](docs/chat-v1.3-defensive-programming-review.md#3-sse-状态探测避免读取整段正文)要求测试 MySQL 运行在本机 Docker 中，容器提供 `MYSQL_ROOT_PASSWORD` 和 performance_schema。准备上述测试变量后运行以下命令，替换容器名。脚本读取计数差值，不重置实例指标。
+
+```sh
+CHAT_TEST_SSE_LOAD=java-common-it-mysql-1 CHAT_REQUESTSPERMINUTE=500 CHAT_PEROWNERSTREAMS=32 \
+  python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
+```
+
+[持续集成](.github/workflows/verify.yml)分开验证含 H5 的 JAR 和纯后端镜像。完成[含 H5 的打包及浏览器准备](docs/chat-enhancements-implementation.md#6-启用与联调)后，从仓库根目录运行 `sh src/test/scripts/verify_chat.sh target/java-common-0.1.0-SNAPSHOT.jar`，使用与 CI 相同的[串行入口](src/test/scripts/verify_chat.sh)验证双实例、工作节点退出、三实例压缩和含 RustFS 的 Chromium 交互。设置 `CHAT_TEST_SCROLL=1` 可在浏览器冒烟中附加长历史滚动采样。工作流不发布应用。
 
 模块迁移回归使用一个临时 MySQL 8.4 容器和后端镜像，覆盖独立启用、增开低版本模块和旧库切换。运行 `docker build -t java-common:it .` 后执行 `sh src/test/scripts/module_profiles_smoke.sh java-common:it`。
 

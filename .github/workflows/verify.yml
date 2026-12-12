@@ -1,0 +1,74 @@
+name: Verify
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: java_common_test
+          MYSQL_USER: fixture
+          MYSQL_PASSWORD: fixture
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=3s --health-retries=30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=3s --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/h5/package-lock.json
+      - name: Build and test H5
+        working-directory: web/h5
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+      - name: Verify the packaged application and both authentication modes
+        env:
+          AGENT_TEST_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports['3306'] }}/java_common_test
+          AGENT_TEST_DB_USERNAME: fixture
+          AGENT_TEST_DB_PASSWORD: fixture
+          CHAT_TEST_REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: |
+          sh ./mvnw -B -ntp -Ph5-web,mysql-it clean verify
+          npm install --prefix "$RUNNER_TEMP/browser" playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          export CHAT_H5_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright"
+          export CHAT_TEST_RUSTFS_IMAGE=$(awk '/image: rustfs\/rustfs:/ {print $2}' compose.rustfs.yaml)
+          docker pull "$CHAT_TEST_RUSTFS_IMAGE"
+          sh src/test/scripts/verify_chat.sh target/java-common-0.1.0-SNAPSHOT.jar
+
+  modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify backend-only image, module selection and migrations
+        run: |
+          docker build -t java-common:it .
+          sh src/test/scripts/module_profiles_smoke.sh java-common:it
