@@ -25,7 +25,7 @@ public final class ChatInputs {
             if (outputType == ChatOutputType.IMAGE && (!attachmentIds.isEmpty() || reasoningEffort != null)) {
                 throw new ChatFailure(ChatError.INVALID_INPUT);
             }
-            if (attachmentIds.size() > 4 || attachmentIds.stream().anyMatch(id -> !ChatIdentity.validId(id))
+            if (attachmentIds.stream().anyMatch(id -> !ChatIdentity.validId(id))
                     || new HashSet<>(attachmentIds).size() != attachmentIds.size()
                     || (reasoningEffort != null && !reasoningEffort.matches("[a-z]{1,16}"))
                     || (modelId == null && (reasoningEffort != null || !continuation && modelVersion != null))

@@ -822,8 +822,9 @@ def exercise_inputs(a, b, key, owner, stranger, account):
     verify_links(url, original, download, source)
     api(a, PREFIX + f"/attachments/{text}/access?purpose=original", owner, 400)
     start = PREFIX + "/sessions/start"
+    ids = [text, image] + [upload(f"extra-{i}.txt", "text/plain", f"extra-value-{i}".encode()) for i in range(4)]
     data = {"text": "", "clientRequestId": "image", "modelId": "vision", "modelVersion": model["modelVersion"],
-            "reasoningEffort": "high", "attachmentIds": [text, image]}
+            "reasoningEffort": "high", "attachmentIds": ids}
     calls = len(Model.requests)
     oversized = upload("long.txt", "text/plain", b"x" * 32768)
     # Roll back the first attachment binding and the provisional session on budget failure.
@@ -834,10 +835,10 @@ def exercise_inputs(a, b, key, owner, stranger, account):
     session = api(b, start, owner, 202, data)["id"]
     history = PREFIX + f"/sessions/{session}/messages"
     assert api(a, start, owner, 200, data)["id"] == session
-    api(b, start, owner, 409, {**data, "attachmentIds": [image, text]})
+    api(b, start, owner, 409, {**data, "attachmentIds": [image, text, *ids[2:]]})
     api(a, start, owner, 400, {**data, "clientRequestId": "another"})
     rows = until(lambda: api(a, history, owner, 200), lambda h: not h["activeRun"])["messages"]
-    assert [f["id"] for f in rows[0]["attachments"]] == [text, image]
+    assert [f["id"] for f in rows[0]["attachments"]] == ids
     assert all(set(row) == public_fields for row in rows)
     assert rows[0]["finishedAt"] is None and utc_time(rows[1]["finishedAt"]) >= utc_time(rows[1]["createdAt"])
     assert all(set(f) == {"id", "fileName", "mimeType", "byteSize"} for f in rows[0]["attachments"])
@@ -847,6 +848,8 @@ def exercise_inputs(a, b, key, owner, stranger, account):
     assert sent["model"] == "test-vision" and sent["reasoning_effort"] == "high"
     assert sent["max_completion_tokens"] == 4096 and "max_tokens" not in sent
     parts = sent["messages"][-1]["content"]
+    assert len(parts) == 1 + len(ids)
+    assert all(f"extra-value-{i}" in parts[i + 3]["text"] for i in range(4))
     assert "fixture-value" in parts[1]["text"] and parts[2]["image_url"]["url"].startswith("data:image/png;base64,")
     send = PREFIX + f"/sessions/{session}/runs"
     switch = {"text": "继续", "clientRequestId": "switch"}

@@ -52,7 +52,7 @@ JPEG 预览及模型输入在重新编码前应用 EXIF 方向，支持旋转和
 
 上传拒绝日志以 `chat_file_rejected` 的 `reason` 区分声明、模型能力、字节数、实际编码、解码失败。日志关联已有 traceId，不记录文件名与文件内容。
 
-每轮最多 4 件，合计 10 MiB。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式、数量与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
+每轮不设固定附件数量上限，合计不超过 10 MiB，发送时仍需符合模型上下文预算。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
 
 | 类型 | 单个上限 | 发给模型的内容 |
 | --- | --- | --- |

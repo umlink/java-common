@@ -1,0 +1,1 @@
+ALTER TABLE chat_message MODIFY COLUMN attachment_ids LONGTEXT CHARACTER SET ascii NULL;

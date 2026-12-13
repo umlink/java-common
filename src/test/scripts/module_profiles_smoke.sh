@@ -61,22 +61,25 @@ boot() {
 
 boot agent_first_test agent 1
 sql agent_first_test -e "insert into agent values ('fixture','issuer','subject','key','name','name')"
-boot agent_first_test agent,chat 1,2,4,5,6,7,8,9
+boot agent_first_test agent,chat 1,2,4,5,6,7,8,9,10
 docker exec "$app" curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/readiness
-boot agent_first_test chat,agent 1,2,4,5,6,7,8,9
+boot agent_first_test chat,agent 1,2,4,5,6,7,8,9,10
 docker exec "$app" curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/readiness
 [ "$(sql agent_first_test -e "select display_name from agent where id='fixture'")" = name ]
 
 boot user_first_test h5-auth 3
-boot user_first_test chat,h5-auth 3,2,4,5,6,7,8,9
-boot user_first_test agent,chat,h5-auth 3,2,4,5,6,7,8,9,1
+boot user_first_test chat,h5-auth 3,2,4,5,6,7,8,9,10
+boot user_first_test agent,chat,h5-auth 3,2,4,5,6,7,8,9,10,1
 
 # Upgrade a database produced by the old deployment which loaded the entire migration tree.
 boot legacy_test agent 1,2,3,4,5,6 --spring.flyway.locations=classpath:db/migration --spring.flyway.target=6
 sql legacy_test -e "insert into chat_session (id, owner_id, title, created_at, updated_at)
     values ('fixture', 'fixture', 'original', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))"
 history='select version, script, checksum from flyway_schema_history order by installed_rank'
+sql legacy_test -e "insert into chat_message (id, session_id, message_seq, role, body, created_at, attachment_ids)
+    values ('fixture', 'fixture', 1, 'user', '', UTC_TIMESTAMP(3), '00000000-0000-4000-8000-000000000001')"
 before=$(sql legacy_test -e "$history limit 6")
-boot legacy_test chat 1,2,3,4,5,6,7,8,9
+boot legacy_test chat 1,2,3,4,5,6,7,8,9,10
 [ "$(sql legacy_test -e "$history limit 6")" = "$before" ]
+[ "$(sql legacy_test -e "select attachment_ids from chat_message where id='fixture'")" = 00000000-0000-4000-8000-000000000001 ]
 [ "$(sql legacy_test -e "select title from chat_session where id='fixture' and deleted_at is null")" = original ]

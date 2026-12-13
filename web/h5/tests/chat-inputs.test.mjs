@@ -40,11 +40,13 @@ test("terminal history retains business error codes and accepts older responses"
   assert.throws(() => decode({ ...item, errorCode: 123 }));
 });
 
-test("model capabilities, count and file limits disable incompatible drafts", () => {
+test("model capabilities and byte limits disable incompatible drafts", () => {
   assert.equal(checkFiles(model, [image, txt]), null);
   assert.ok(checkFiles({ ...model, supportsMultimodal: false }, [image]));
   assert.ok(checkFiles(model, [{ ...txt, byteSize: 65537 }]));
-  assert.ok(checkFiles(model, Array(5).fill(image)));
+  const files = Array.from({ length: 6 }, (_, i) => ({ ...image, id: String(i) }));
+  assert.equal(checkFiles(model, files), null);
+  assert.deepEqual(optionsFor(model, "medium", files).attachmentIds, files.map(file => file.id));
   assert.ok(checkFiles(model, Array(3).fill({ ...image, byteSize: 4 * 1024 * 1024 })));
   assert.equal(optionsFor(model, "medium").reasoningEffort, undefined);
 });
@@ -108,7 +110,7 @@ test("H5 ignores older catalog estimates and still validates attachment constrai
   assert.equal(checkFiles(current, Array(4).fill(image)), null);
   assert.equal(checkFiles(current, [image, { ...txt, byteSize: 65536 }]), null);
   assert.match(checkFiles(current, [{ ...txt, byteSize: 65537 }]), /64 KiB/);
-  assert.match(checkFiles(current, Array(5).fill(image)), /最多 4 个/);
+  assert.equal(checkFiles(current, Array(5).fill(image)), null);
   assert.match(checkFiles(current, [{ ...image, fileName: "x.exe" }]), /不支持/);
 });
 

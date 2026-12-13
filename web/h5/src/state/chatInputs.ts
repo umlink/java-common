@@ -30,8 +30,8 @@ export function documentNotice(model: ModelChoice | undefined, files: ChatFile[]
 }
 
 export function checkFiles(model: ModelChoice, files: ChatFile[]) {
-  if (files.length > 4 || files.reduce((sum, file) => sum + file.byteSize, 0) > 10 * MiB) {
-    return "每轮最多 4 个附件，合计不超过 10 MiB";
+  if (files.reduce((sum, file) => sum + file.byteSize, 0) > 10 * MiB) {
+    return "每轮附件合计不超过 10 MiB";
   }
   const types = fileTypes(model);
   for (const file of files) {

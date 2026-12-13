@@ -87,7 +87,6 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
 
   function reference(file: ChatFile) {
     if (imageMode || !model || files.some(item => item.id === file.id)) return;
-    if (files.length >= 4) { setIssue("每轮最多 4 个附件"); return; }
     setIssue(null);
     setFiles([...files, file]);
   }
