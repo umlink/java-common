@@ -142,7 +142,7 @@ async function checkRetryAcrossDevices(page) {
   await restore();
   await page.getByText("本次重试中断", { exact: true }).waitFor();
   assert.equal(await readError.count(), 0, "A valid snapshot clears the previous read error");
-  await page.getByText("生成中断", { exact: true }).waitFor();
+  await page.getByText("模型响应中断", { exact: true }).waitFor();
   await retry.waitFor();
 
   turns.push({ runId: "remote-complete", status: "COMPLETED", body: "另一设备已完成" });
