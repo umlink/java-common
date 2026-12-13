@@ -25,6 +25,10 @@ chat:
   per-owner-runs: 2
   per-owner-streams: 5
   requests-per-minute: 10
+  uploads-per-minute: 30
+  upload-slots: 4
+  image-decoders: 2
+  attachment-slots: 2
   max-input-bytes: 65536
   max-output-bytes: 262144
   max-history-scan: 100

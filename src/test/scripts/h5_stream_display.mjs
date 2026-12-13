@@ -241,6 +241,7 @@ export async function checkChatInputs(page) {
   await page.route("**/sessions/*/compact", route => {
     intents.push(route.request().postDataJSON());
     if (intents.length === 1) return route.fulfill({ json: { code: "BROKEN" } });
+    if (intents.length === 2) return route.fulfill({ status: 429, json: { code: "SYSTEM_BUSY" } });
     return ok(route, { jobId: "summary-1" }, 202);
   });
   await page.route("**/sessions/*/context?*", route => {
@@ -294,8 +295,12 @@ export async function checkChatInputs(page) {
   page.once("dialog", dialog => { warning = dialog.message(); return dialog.accept(); });
   await page.getByRole("button", { name: "核对压缩请求" }).click();
   assert.equal(warning, "将用原键核对。若此前未受理，会向 provider-a 发送较早的问答和摘要。确认继续？");
+  await page.getByText("系统繁忙，请稍后重试").waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "核对压缩请求" }).click();
   await page.getByText("已纳入早期摘要").waitFor();
-  assert.equal(intents.length, 2);
+  assert.equal(intents.length, 3);
+  assert.deepEqual(intents[0], intents[2]);
   assert.deepEqual(intents[0], intents[1]);
   assert.equal(intents[1].modelId, "vision");
   assert.equal(intents[1].modelVersion, "v2");

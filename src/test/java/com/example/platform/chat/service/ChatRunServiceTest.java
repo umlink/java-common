@@ -10,7 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatSettings;
@@ -38,6 +38,16 @@ class ChatRunServiceTest {
     private final ChatRunTransactions tx = mock(ChatRunTransactions.class);
     private final ChatRedis redis = mock(ChatRedis.class);
     private final ChatGenerationService generation = mock(ChatGenerationService.class);
+
+    @Test
+    void saturatedRecoveryReaderReportsLocalCapacityAndReleasesAfterFailure() {
+        var settings = mock(ChatSettings.class);
+        when(settings.recoveryReaders()).thenReturn(1);
+        var budget = new ChatReadBudget(settings);
+        assertThatThrownBy(() -> budget.read(() -> budget.read(() -> "unreachable")))
+                .isInstanceOfSatisfying(ChatFailure.class, ex -> assertThat(ex.error()).isEqualTo(ChatError.SYSTEM_BUSY));
+        assertThat(budget.read(() -> "available")).isEqualTo("available");
+    }
 
     private Accepted send(ChatRunTransactions transactions) {
         var service = new ChatRunService(transactions, mock(ChatContextService.class), generation, redis,
@@ -75,7 +85,8 @@ class ChatRunServiceTest {
         assertUnavailable(transactions);
         verify(transactions, never()).reconcile(anyString(), anyString(), anyString(), anyString(), eq(false));
         verify(redis).releaseRun(eq("owner"), anyString(), eq(true));
-        verifyNoInteractions(generation);
+        verify(generation).queueFull();
+        verifyNoMoreInteractions(generation);
     }
 
     @Test
@@ -88,7 +99,8 @@ class ChatRunServiceTest {
         });
         assertThat(send(tx).replayed()).isTrue();
         verify(redis, never()).releaseRun(anyString(), anyString(), anyBoolean());
-        verifyNoInteractions(generation);
+        verify(generation).queueFull();
+        verifyNoMoreInteractions(generation);
     }
 
     @Test
@@ -98,7 +110,8 @@ class ChatRunServiceTest {
                 .thenThrow(new DataAccessResourceFailureException("unavailable"));
         assertUnavailable(tx);
         verify(redis, never()).releaseRun(anyString(), anyString(), anyBoolean());
-        verifyNoInteractions(generation);
+        verify(generation).queueFull();
+        verifyNoMoreInteractions(generation);
     }
 
     @Test
@@ -106,7 +119,8 @@ class ChatRunServiceTest {
         failCommit();
         assertUnavailable(tx);
         verify(redis).releaseRun(eq("owner"), anyString(), eq(true));
-        verifyNoInteractions(generation);
+        verify(generation).queueFull();
+        verifyNoMoreInteractions(generation);
     }
 
     @Test
@@ -117,7 +131,8 @@ class ChatRunServiceTest {
                 .thenThrow(new DuplicateKeyException("duplicate"));
         assertThat(send(tx)).isEqualTo(winner);
         verify(redis).releaseRun(eq("owner"), anyString(), eq(true));
-        verifyNoInteractions(generation);
+        verify(generation).queueFull();
+        verifyNoMoreInteractions(generation);
     }
 
     private void failCommit() {

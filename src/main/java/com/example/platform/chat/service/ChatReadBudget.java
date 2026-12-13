@@ -26,11 +26,11 @@ public class ChatReadBudget {
     <T> T read(Supplier<T> query, long waitMillis) {
         try {
             if (!readers.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
-                throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+                throw new ChatFailure(ChatError.SYSTEM_BUSY);
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            throw new ChatFailure(ChatError.SYSTEM_BUSY);
         }
         try {
             return query.get();

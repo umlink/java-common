@@ -196,14 +196,21 @@ def exercise(a, b, disabled, owner, other, api, until, model, prefix, gate, node
     crash = start()
     send(crash, old)
     send(crash, "latest")
+    queued = start()
+    send(queued, old)
+    send(queued, "latest")
     model.summary_gate.clear()
     calls = len(model.summaries)
     lost = api(a, crash + "/compact", owner, 202, data)
     until(lambda: len(model.summaries), lambda count: count == calls + 1)
+    waiting = api(a, queued + "/compact", owner, 202, data)
+    assert api(a, queued + "/compact", owner, 202, data) == waiting
+    assert api(a, start() + "/compact", owner, 429, data) == "SYSTEM_BUSY"
     node_a.kill()
     node_a.wait(timeout=10)
     model.summary_gate.set()
     assert wait(lost["statusUrl"], "FAILED")["reason"] == "MODEL_TIMEOUT"
+    wait(waiting["statusUrl"], "FAILED")
     assert api(b, crash + "/compact", owner, 202, data) == lost
     assert len(model.summaries) == calls + 1 and not inspect(crash, b)["compaction"]["summarized"]
     print("Worker exit after dispatch: original key resolves the expired job without takeover.")

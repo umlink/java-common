@@ -58,6 +58,8 @@ export function useChatInputs(api: ChatApi, latest?: ChatMessage) {
       if (signal.aborted) return;
       let reason = "上传未完成";
       if (error instanceof HttpError) {
+        if (error.code === CHAT_ERROR.systemBusy) reason = "系统繁忙，请稍后重试";
+        if (error.code === CHAT_ERROR.throttled) reason = "上传过于频繁，请稍后重试";
         if (error.status === 413) reason = "文件超出上传大小限制";
         if (error.code === CHAT_ERROR.unsupportedFile) reason = "文件格式或内容不受支持";
       }

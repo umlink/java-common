@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,7 @@ import com.example.platform.chat.service.ChatRedis;
 import com.example.platform.chat.service.ChatRunService;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -54,7 +56,35 @@ class ChatStreamContractTest {
             var slot = ArgumentCaptor.forClass(String.class);
             verify(redis).reserveSubscription(eq("owner"), slot.capture(), anyLong());
             verify(redis).releaseSubscription("owner", slot.getValue());
-            verify(redis, never()).read(anyString(), anyString());
+            verify(redis, never()).openStream(anyString());
+        } finally {
+            stream.shutdown();
+        }
+    }
+
+    @Test
+    void redisGapClosesReaderAndFreesTheOnlySubscriptionSlot() {
+        var settings = mock(ChatSettings.class);
+        when(settings.subscribers()).thenReturn(1);
+        when(settings.streamTimeout()).thenReturn(Duration.ofSeconds(30));
+        var runs = mock(ChatRunService.class);
+        when(runs.streamState("owner", "r", 0)).thenReturn(
+                new StreamState("r", ChatRunStatus.RUNNING, ChatDeliveryMode.STREAM, null));
+        var redis = mock(ChatRedis.class);
+        var first = mock(ChatRedis.StreamReader.class);
+        var second = mock(ChatRedis.StreamReader.class);
+        when(redis.openStream("r")).thenReturn(first, second);
+        var gap = List.of(new ChatRedis.Event("2-0", "delta", "gap"));
+        when(first.read("0-0")).thenReturn(gap);
+        when(second.read("0-0")).thenReturn(gap);
+        var stream = new ChatStream(runs, redis, settings);
+        try {
+            stream.subscribe("owner", "r", Instant.now().plusSeconds(60), null, () -> true);
+            verify(redis, timeout(3000)).releaseSubscription(eq("owner"), anyString());
+            verify(first).close();
+            stream.subscribe("owner", "r", Instant.now().plusSeconds(60), null, () -> true);
+            verify(redis, timeout(3000).times(2)).releaseSubscription(eq("owner"), anyString());
+            verify(second).close();
         } finally {
             stream.shutdown();
         }

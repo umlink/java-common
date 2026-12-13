@@ -70,7 +70,7 @@ public class ChatCompactionService {
         String prior = tx.existing(owner, request);
         if (prior != null) return prior;
         if (!config.enabled()) throw new ChatFailure(ChatError.NOT_FOUND);
-        if (!slots.tryAcquire()) throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+        if (!slots.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
         boolean queued = false;
         try {
             var accepted = accept(owner, request, options);

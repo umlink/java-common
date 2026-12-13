@@ -20,6 +20,8 @@ export const ROLE = { user: "user", assistant: "assistant" } as const;
 export const CHAT_ERROR = {
   refused: "MODEL_REFUSED",
   busy: "SESSION_BUSY",
+  systemBusy: "SYSTEM_BUSY",
+  rejected: "EXECUTOR_REJECTED",
   conflict: "KEY_CONFLICT",
   retryNotAllowed: "RETRY_NOT_ALLOWED",
   throttled: "TOO_MANY_REQUESTS",

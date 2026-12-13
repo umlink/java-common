@@ -71,7 +71,8 @@ const MessageRow = memo(function MessageRow({ item, streaming, covered, windowed
 
   const height = windowed ? reservedHeight : null;
   return (
-    <MessageScrollerItem ref={row} messageId={id} style={height === null ? undefined : { minBlockSize: height }}>
+    <MessageScrollerItem ref={row} messageId={id}
+      style={windowed ? { minBlockSize: height ?? undefined } : { contentVisibility: "visible" }}>
       {height === null && (
         <Message align={role === ROLE.user ? "end" : "start"}>
           <MessageContent>

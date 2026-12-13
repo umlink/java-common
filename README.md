@@ -147,6 +147,7 @@ python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 
 - [内置登录与聊天](docs/h5-user-auth.md#验证)在 Python 命令前加 `CHAT_TEST_LOCAL_AUTH=1`。涉及附件或生图时按[增强联调](docs/chat-enhancements-implementation.md#6-启用与联调)准备 RustFS 并同时设置 `CHAT_TEST_INPUTS=1`。
 - 在 Python 命令前加 `CHAT_TEST_WORKER_EXIT=1` 验证拒绝、排队超时、取消和进程退出，或加 `CHAT_TEST_COMPACTION=1` 验证三实例压缩。脚本只终止本次启动的工作进程。
+- 在 Python 命令前加 `CHAT_TEST_CAPACITY=1`，用模拟模型分档验证 10、30、50、100、128 个账号各生成一次、每个任务建立 4 条 SSE。脚本只为测试进程提高并发配置。校验跨实例原键重放、正文归属、终态、模型请求数、实例满载与跨实例账号限流的区别，以及断流后的订阅名额释放。需要足够的本机文件描述符和 Redis 连接数，此项不衡量真实模型吞吐量。
 - [SSE 分档回放](src/test/scripts/chat_sse_load.py)在上述 Python 命令前加 `CHAT_TEST_SSE_LOAD=mysql-test CHAT_REQUESTSPERMINUTE=500 CHAT_PEROWNERSTREAMS=32`。将 `mysql-test` 换成本机隔离的 MySQL 容器名。容器需启用 `performance_schema`，提供 MySQL 客户端和 `MYSQL_ROOT_PASSWORD`。发送字节统计覆盖整个实例。
 - 完成[含 H5 的打包和浏览器准备](docs/chat-enhancements-implementation.md#6-启用与联调)后，运行 `sh src/test/scripts/verify_chat.sh target/java-common-0.1.0-SNAPSHOT.jar`，按 [CI](.github/workflows/verify.yml) 顺序覆盖双实例、工作节点退出、压缩、登录与 RustFS。可加 `CHAT_TEST_SCROLL=1`、`CHAT_TEST_RENDER=1` 采样滚动及长回复性能。
 - 后端镜像另用 `docker build -t java-common:it .` 和 `sh src/test/scripts/module_profiles_smoke.sh java-common:it` 验证模块组合及旧库升级。CI 只验证，发布前另核对[故障与容量验收](docs/chat-v1.3.md#发布条件)。

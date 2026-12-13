@@ -1,6 +1,7 @@
 package com.example.platform.chat.service;
 
 import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatFileType;
@@ -49,7 +50,8 @@ public class ChatFiles {
     private static final int FALLBACK_EDGE = 1024;
     private static final int PREVIEW_EDGE = 640;
     private static final int MODEL_DECODE_WAIT_SECONDS = 2;
-    private final Semaphore decoders = new Semaphore(2, true);
+    private final Semaphore decoders;
+    private final Semaphore uploads;
     private final ChatInputMapper mapper;
     private final ChatCatalog catalog;
     private final ChatModels models;
@@ -58,7 +60,10 @@ public class ChatFiles {
     private final java.util.concurrent.ScheduledExecutorService cleaner =
             Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("chat-files").factory());
 
-    public ChatFiles(ChatInputMapper mapper, ChatCatalog catalog, PrivateObjects objects, ChatRedis redis, ChatModels models) {
+    public ChatFiles(ChatInputMapper mapper, ChatCatalog catalog, PrivateObjects objects, ChatRedis redis,
+                     ChatModels models, ChatSettings settings) {
+        decoders = new Semaphore(settings.imageDecoders(), true);
+        uploads = new Semaphore(settings.uploadSlots());
         this.models = models;
         this.mapper = mapper;
         this.catalog = catalog;
@@ -77,6 +82,15 @@ public class ChatFiles {
             throw invalid("declared_mime");
         }
         if (models.list(false).stream().noneMatch(m -> m.fileTypes().supports(format))) throw invalid("model_capability");
+        if (!uploads.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
+        try {
+            return store(owner, name, type, stream, format);
+        } finally {
+            uploads.release();
+        }
+    }
+
+    private FileInfo store(String owner, String name, String type, InputStream stream, ChatFileType format) {
         byte[] data;
         byte[] preview = null;
         try {
@@ -141,7 +155,7 @@ public class ChatFiles {
         // Do not queue uploads ahead of accepted runs. A zero timeout still honors fairness.
         try {
             if (!decoders.tryAcquire(accepted ? MODEL_DECODE_WAIT_SECONDS : 0, TimeUnit.SECONDS)) {
-                throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+                throw new ChatFailure(ChatError.SYSTEM_BUSY);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

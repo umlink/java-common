@@ -82,6 +82,10 @@ public class OpenAiImageModel {
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             id = response.headers().firstValue("x-request-id").filter(v -> v.length() <= 200).orElse(null);
             try (var input = response.body()) {
+                if (response.statusCode() == 429) return new Result(null, id, ChatError.TOO_MANY_REQUESTS);
+                if (response.statusCode() == 408 || response.statusCode() == 504) {
+                    return new Result(null, id, ChatError.MODEL_TIMEOUT);
+                }
                 if (response.statusCode() >= 500) return new Result(null, id, ChatError.UNKNOWN_FINISH);
                 byte[] bytes = input.readNBytes(RESPONSE_LIMIT + 1);
                 if (bytes.length > RESPONSE_LIMIT) return new Result(null, id, ChatError.MODEL_ERROR);

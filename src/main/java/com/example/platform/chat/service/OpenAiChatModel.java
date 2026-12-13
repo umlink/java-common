@@ -113,7 +113,7 @@ public class OpenAiChatModel implements ChatModel {
         if (!target.apiKey().isBlank()) {
             request.header("Authorization", "Bearer " + target.apiKey());
         }
-        return request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
+        return request.POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
     }
 
     static Map<String, Object> requestBody(ChatModels.Resolved resolved, List<Input> input, Integer maxOutput,

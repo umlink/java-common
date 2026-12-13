@@ -62,6 +62,8 @@ test("a continuation replaces its predecessor and copies the merged reply withou
 
 test("interruption reasons match for current and historical replies", () => {
   for (const [errorCode, message] of [
+    ["SYSTEM_BUSY", "系统繁忙，请稍后重试"],
+    ["EXECUTOR_REJECTED", "系统繁忙，请稍后重试"],
     ["TOO_MANY_REQUESTS", "模型请求过多，请稍后重试"],
     ["MODEL_TIMEOUT", "模型响应超时"],
     ["STREAM_BROKEN", "模型响应中断"],

@@ -14,11 +14,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,21 +40,20 @@ public class ChatStream {
     private final ChatRunService runs;
     private final ChatRedis redis;
     private final ChatSettings settings;
-    private final ThreadPoolExecutor readPool;
-    private final ThreadPoolExecutor writePool;
+    private final Semaphore subscribers;
+    private final ExecutorService streams = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("chat-stream-", 0).factory());
 
     public ChatStream(ChatRunService runs, ChatRedis redis, ChatSettings settings) {
         this.runs = runs;
         this.redis = redis;
         this.settings = settings;
-        readPool = pool(settings.subscribers(), "chat-stream-read-");
-        writePool = pool(settings.subscribers(), "chat-stream-write-");
+        subscribers = new Semaphore(settings.subscribers());
     }
 
     @PreDestroy
     void shutdown() {
-        readPool.shutdownNow();
-        writePool.shutdownNow();
+        streams.shutdownNow();
     }
 
     /** Null means 204; a confirmed terminal always wins over the delivery mode. */
@@ -85,18 +87,23 @@ public class ChatStream {
             throw new ChatFailure(ChatError.INVALID_INPUT);
         }
         var connection = new Connection(owner, run, slot, deadline, remaining, responseCommitted);
-        try {
-            writePool.execute(connection::write);
-        } catch (RejectedExecutionException ex) {
+        if (!subscribers.tryAcquire()) {
             redis.releaseSubscription(owner, slot);
-            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            throw new ChatFailure(ChatError.SYSTEM_BUSY);
         }
         try {
-            readPool.execute(() -> connection.read(seq));
+            streams.execute(connection::write);
+        } catch (RejectedExecutionException ex) {
+            subscribers.release();
+            redis.releaseSubscription(owner, slot);
+            throw new ChatFailure(ChatError.SYSTEM_BUSY);
+        }
+        try {
+            streams.execute(() -> connection.read(seq));
         } catch (RejectedExecutionException ex) {
             connection.abort();
             connection.partDone();
-            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            throw new ChatFailure(ChatError.SYSTEM_BUSY);
         }
         return connection.emitter;
     }
@@ -139,7 +146,10 @@ public class ChatStream {
         final BooleanSupplier responseCommitted;
         final AtomicInteger parts = new AtomicInteger(2);
         final ArrayDeque<Frame> queue = new ArrayDeque<>();
-        boolean aborted;
+        // Object.wait ties up virtual thread carriers on Java 21.
+        final ReentrantLock lock = new ReentrantLock();
+        final Condition changed = lock.newCondition();
+        volatile boolean aborted;
         boolean readDone;
         int queuedBytes;
 
@@ -160,9 +170,9 @@ public class ChatStream {
             long boundary = initial;
             long lastCheck = System.nanoTime();
             long lastHeartbeat = lastCheck;
-            try {
+            try (var reader = redis.openStream(run)) {
                 while (live()) {
-                    var entries = redis.read(run, boundary + "-0");
+                    var entries = reader.read(boundary + "-0");
                     if (!live()) {
                         break;
                     }
@@ -202,7 +212,7 @@ public class ChatStream {
             } catch (RuntimeException ex) {
                 LOG.info("chat_stream_read_closed runId={} error={}", run, ex.getClass().getSimpleName());
             } finally {
-                readerDone();
+                closeQueue(false);
                 partDone();
             }
         }
@@ -238,63 +248,73 @@ public class ChatStream {
             }
         }
 
-        synchronized boolean live() {
+        boolean live() {
             return !aborted && System.nanoTime() < deadline;
         }
 
-        synchronized boolean offer(Frame frame) throws InterruptedException {
-            // Redis replays a burst faster than MVC can flush it. Only this subscription waits.
+        boolean offer(Frame frame) throws InterruptedException {
             long until = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ChatSettings.BLOCK_READ_MILLIS));
-            while (live() && (queue.size() >= ChatSettings.BUFFER_FRAMES || queuedBytes + frame.bytes() > ChatSettings.BUFFER_BYTES)) {
-                long remaining = until - System.nanoTime();
-                if (remaining <= 0) {
-                    LOG.info("chat_stream_backpressure runId={}", run);
-                    abort();
-                    return false;
+            lock.lock();
+            try {
+                while (live() && (queue.size() >= ChatSettings.BUFFER_FRAMES || queuedBytes + frame.bytes() > ChatSettings.BUFFER_BYTES)) {
+                    long remaining = until - System.nanoTime();
+                    if (remaining <= 0) {
+                        LOG.info("chat_stream_backpressure runId={}", run);
+                        abort();
+                        return false;
+                    }
+                    changed.awaitNanos(remaining);
                 }
-                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                if (!live()) return false;
+                queue.addLast(frame);
+                queuedBytes += frame.bytes();
+                changed.signal();
+                return true;
+            } finally {
+                lock.unlock();
             }
-            if (!live()) return false;
-            queue.addLast(frame);
-            queuedBytes += frame.bytes();
-            notifyAll();
-            return true;
         }
 
-        synchronized Frame next() throws InterruptedException {
-            while (live() && !readDone && queue.isEmpty()) {
-                wait(200);
+        Frame next() throws InterruptedException {
+            lock.lock();
+            try {
+                while (live() && !readDone && queue.isEmpty()) {
+                    changed.awaitNanos(deadline - System.nanoTime());
+                }
+                if (!live() || queue.isEmpty()) return null;
+                var frame = queue.removeFirst();
+                queuedBytes -= frame.bytes();
+                changed.signal();
+                return frame;
+            } finally {
+                lock.unlock();
             }
-            if (!live() || queue.isEmpty()) {
-                return null;
-            }
-            var frame = queue.removeFirst();
-            queuedBytes -= frame.bytes();
-            notifyAll();
-            return frame;
         }
 
-        synchronized void readerDone() {
-            readDone = true;
-            notifyAll();
+        void abort() {
+            closeQueue(true);
         }
 
-        synchronized void abort() {
-            aborted = true;
-            queue.clear();
-            queuedBytes = 0;
-            notifyAll();
+        void closeQueue(boolean discard) {
+            lock.lock();
+            try {
+                readDone = true;
+                if (discard) {
+                    aborted = true;
+                    queue.clear();
+                    queuedBytes = 0;
+                }
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
         }
 
         void partDone() {
             if (parts.decrementAndGet() == 0) {
+                subscribers.release();
                 redis.releaseSubscription(owner, slot);
             }
         }
-    }
-
-    private static ThreadPoolExecutor pool(int max, String name) {
-        return new ThreadPoolExecutor(max, max, 0, TimeUnit.MILLISECONDS, new SynchronousQueue<>(),
-                Thread.ofPlatform().daemon().name(name, 0).factory(), new ThreadPoolExecutor.AbortPolicy());
     }
 }

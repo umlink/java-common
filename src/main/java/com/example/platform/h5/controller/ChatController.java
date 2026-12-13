@@ -196,7 +196,7 @@ public class ChatController {
                     description = "KEY_CONFLICT，同键异参。SESSION_BUSY 或 RETRY_NOT_ALLOWED 表示当前状态不允许操作",
                     content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
-                    description = "TOO_MANY_REQUESTS，请求过多",
+                    description = "TOO_MANY_REQUESTS 表示账号限流，SYSTEM_BUSY 表示实例容量已满",
                     headers = @Header(name = "Retry-After", description = "等待秒数", schema = @Schema(type = "integer", example = "2")),
                     content = @Content(schema = @Schema(implementation = ApiFailureSchema.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503",
@@ -281,12 +281,13 @@ public class ChatController {
             case INVALID_INPUT -> new ChatHttpError(reason.code(), 400, "请求参数无效");
             case NOT_FOUND -> new ChatHttpError(reason.code(), 404, "资源不存在");
             case SESSION_BUSY, KEY_CONFLICT, RETRY_NOT_ALLOWED -> new ChatHttpError(reason.code(), 409, "操作与当前状态冲突");
+            case SYSTEM_BUSY -> new ChatHttpError(reason.code(), 429, "系统繁忙，请稍后重试");
             case TOO_MANY_REQUESTS -> new ChatHttpError(reason.code(), 429, "请求过多，请稍后重试");
             default -> new ChatHttpError(ChatError.DEPENDENCY_UNAVAILABLE.code(), 503, "服务暂时不可用");
         };
         var builder = ResponseEntity.status(error.status()).contentType(MediaType.APPLICATION_JSON)
                 .cacheControl(CacheControl.noStore());
-        if (reason == ChatError.TOO_MANY_REQUESTS) {
+        if (error.status() == 429) {
             builder.header("Retry-After", "2");
         }
         return builder.body(ApiResponse.error(error, response.getHeader(ApiResponse.TRACE_HEADER)));

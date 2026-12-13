@@ -13,6 +13,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 
 import com.example.platform.chat.config.ChatCatalog;
+import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatFileType;
 import com.example.platform.chat.domain.ChatInputs.Stored;
@@ -43,6 +45,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
+    private static ChatSettings settings() {
+        var settings = mock(ChatSettings.class);
+        when(settings.imageDecoders()).thenReturn(2);
+        when(settings.uploadSlots()).thenReturn(1);
+        return settings;
+    }
+
     @Test
     void exifOrientationAppliesToPreviewAndModelInput() throws Exception {
         var source = new BufferedImage(80, 40, BufferedImage.TYPE_INT_RGB);
@@ -56,7 +65,7 @@ class PrivateObjectsTest {
         int[][] corners = {{0, 1, 2, 3}, {1, 0, 3, 2}, {3, 2, 1, 0}, {2, 3, 0, 1},
                 {0, 2, 1, 3}, {2, 0, 3, 1}, {3, 1, 2, 0}, {1, 3, 0, 2}};
         int[] colors = {0xff0000, 0x00ff00, 0x0000ff, 0xffff00};
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             for (var order : List.of(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
                 for (int orientation = 1; orientation <= 8; orientation++) {
@@ -106,7 +115,7 @@ class PrivateObjectsTest {
         var broken = jpegWithOrientation(bytes.toByteArray(), 6, ByteOrder.BIG_ENDIAN);
         broken[14] = 0;
         broken[15] = 0; // Invalid TIFF magic; the JPEG image itself remains decodable.
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             for (var source : List.of(broken, jpegWithOrientation(bytes.toByteArray(), 9, ByteOrder.BIG_ENDIAN))) {
                 var result = ImageIO.read(new ByteArrayInputStream(files.image(source, "image/jpeg", false)));
@@ -127,7 +136,7 @@ class PrivateObjectsTest {
         when(models.list(false)).thenReturn(List.of(new ChatModels.Choice("default", "model", "provider", "v1",
                 true, false, List.of(), "text", null, ChatFileType.Formats.enabled(true, false, false))));
         var files = new ChatFiles(mapper, config("http://rustfs:9000", "https://files.example.test"),
-                objects, mock(ChatRedis.class), models);
+                objects, mock(ChatRedis.class), models, settings());
         try {
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(5712, 4284, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
@@ -154,7 +163,7 @@ class PrivateObjectsTest {
 
     @Test
     void fortyEightMegapixelPortraitIsSubsampledBeforeDecoding() throws Exception {
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(6048, 8064, BufferedImage.TYPE_BYTE_GRAY), "jpeg", bytes);
@@ -173,7 +182,7 @@ class PrivateObjectsTest {
 
     @Test
     void imageAboveSixtyFourMegapixelsIsAcceptedWithoutFullResolutionDecode() throws Exception {
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(12000, 6000, BufferedImage.TYPE_BYTE_GRAY), "jpeg", bytes);
@@ -192,6 +201,32 @@ class PrivateObjectsTest {
     }
 
     @Test
+    void busyUploadDoesNotReadTheNextBodyAndFailureReleasesTheSlot() throws Exception {
+        var models = mock(ChatModels.class);
+        when(models.list(false)).thenReturn(List.of(new ChatModels.Choice("default", "model", "provider", "v1",
+                false, true, List.of(), "text", null, ChatFileType.Formats.enabled(false, true, false))));
+        var mapper = mock(ChatInputMapper.class);
+        when(mapper.publish(anyString())).thenReturn(1);
+        var files = new ChatFiles(mapper, config("http://rustfs:9000", "https://files.example.test"),
+                mock(PrivateObjects.class), mock(ChatRedis.class), models, settings());
+        try {
+            var next = new ByteArrayInputStream(new byte[] {65});
+            var first = mock(java.io.InputStream.class);
+            when(first.readNBytes(org.mockito.ArgumentMatchers.anyInt())).thenAnswer(invocation -> {
+                assertThatThrownBy(() -> files.upload("other", "b.txt", "text/plain", next))
+                        .isInstanceOfSatisfying(ChatFailure.class, ex -> assertThat(ex.error()).isEqualTo(ChatError.SYSTEM_BUSY));
+                assertThat(next.available()).isOne();
+                throw new java.io.IOException();
+            });
+            assertThatThrownBy(() -> files.upload("owner", "a.txt", "text/plain", first))
+                    .isInstanceOfSatisfying(ChatFailure.class, ex -> assertThat(ex.error()).isEqualTo(ChatError.UNSUPPORTED_FILE));
+            assertThat(files.upload("other", "b.txt", "text/plain", next).byteSize()).isOne();
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
     void imageContentControlsUploadDespiteAnIncorrectClientMime() throws Exception {
         var mapper = mock(ChatInputMapper.class);
         var objects = mock(PrivateObjects.class);
@@ -200,7 +235,7 @@ class PrivateObjectsTest {
         when(models.list(false)).thenReturn(List.of(new ChatModels.Choice("default", "model", "provider", "v1",
                 true, false, List.of(), "text", null, ChatFileType.Formats.enabled(true, false, false))));
         var files = new ChatFiles(mapper, config("http://rustfs:9000", "https://files.example.test"),
-                objects, mock(ChatRedis.class), models);
+                objects, mock(ChatRedis.class), models, settings());
         try {
             var source = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(48, 64, BufferedImage.TYPE_INT_RGB), "jpeg", source);
@@ -224,7 +259,7 @@ class PrivateObjectsTest {
         }
         assertThat(ChatFileContent.acceptsMime(ChatFileType.JPEG, "image/png")).isFalse();
         assertThat(ChatFileContent.acceptsMime(ChatFileType.PNG, "image/pjpeg")).isFalse();
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             assertThatThrownBy(() -> files.image(new byte[] {1, 2, 3}, "image/jpeg", false))
                     .isInstanceOf(ChatFailure.class);
@@ -289,7 +324,7 @@ class PrivateObjectsTest {
         when(mapper.markDeleting("id")).thenReturn(1);
         when(mapper.markDeleting("next")).thenReturn(1);
         doThrow(new IllegalStateException("test")).when(objects).delete(first);
-        var files = new ChatFiles(mapper, null, objects, null, null);
+        var files = new ChatFiles(mapper, null, objects, null, null, settings());
         try {
             files.cleanup();
             verify(mapper, never()).removed("id");
@@ -313,7 +348,7 @@ class PrivateObjectsTest {
         var catalog = config("http://127.0.0.1:" + server.getAddress().getPort(), "https://files.example.test");
         var objects = new PrivateObjects(catalog);
         var mapper = mock(ChatInputMapper.class);
-        var files = new ChatFiles(mapper, catalog, objects, null, null);
+        var files = new ChatFiles(mapper, catalog, objects, null, null, settings());
         try {
             when(mapper.expired()).thenReturn(List.of(image(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1))));
             when(mapper.markDeleting("id")).thenReturn(0, 1);
@@ -346,7 +381,7 @@ class PrivateObjectsTest {
         var catalog = config("http://127.0.0.1:" + server.getAddress().getPort(), "https://files.example.test");
         var mapper = mock(ChatInputMapper.class);
         var objects = new PrivateObjects(catalog);
-        var files = new ChatFiles(mapper, catalog, objects, null, null);
+        var files = new ChatFiles(mapper, catalog, objects, null, null, settings());
         try {
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", bytes);
@@ -370,7 +405,7 @@ class PrivateObjectsTest {
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(1200, 900, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
         byte[] image = bytes.toByteArray();
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         var start = new CyclicBarrier(4);
         try (var pool = Executors.newFixedThreadPool(4)) {
             var results = new ArrayList<Future<byte[]>>();
@@ -404,7 +439,7 @@ class PrivateObjectsTest {
         } finally {
             writer.dispose();
         }
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             byte[] original = bytes.toByteArray();
             assertThat(original.length).isLessThanOrEqualTo(5 * 1024 * 1024);
@@ -422,7 +457,7 @@ class PrivateObjectsTest {
 
     @Test
     void portraitPreviewPreservesAspectRatioAndTransparency() throws Exception {
-        var files = new ChatFiles(null, null, null, null, null);
+        var files = new ChatFiles(null, null, null, null, null, settings());
         try {
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(new BufferedImage(400, 800, BufferedImage.TYPE_INT_ARGB), "png", bytes);

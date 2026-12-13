@@ -87,7 +87,7 @@ public class ChatRedis {
     }
 
     public void limitUploads(String owner) {
-        reserve(owner, java.util.UUID.randomUUID().toString(), 30, 60_000, Quota.UPLOAD);
+        reserve(owner, java.util.UUID.randomUUID().toString(), settings.uploadsPerMinute(), 60_000, Quota.UPLOAD);
     }
 
     public void reserveRun(String owner, String id) {
@@ -182,13 +182,28 @@ public class ChatRedis {
         }
     }
 
-    public List<Event> read(String id, String cursor) {
-        // An exclusively borrowed connection is held only for one bounded blocking read.
-        try (RedisConnection connection = factory.getConnection()) {
-            byte[] key = bytes(stream(id));
-            List<ByteRecord> rows = read(connection,
-                    StreamOffset.create(key, ReadOffset.from(cursor)));
+    public StreamReader openStream(String id) {
+        return new StreamReader(bytes(stream(id)), factory.getConnection());
+    }
+
+    /** A blocking XREAD connection belongs to one subscription and one reader thread. */
+    public static final class StreamReader implements AutoCloseable {
+        private final byte[] key;
+        private final RedisConnection connection;
+
+        private StreamReader(byte[] key, RedisConnection connection) {
+            this.key = key;
+            this.connection = connection;
+        }
+
+        public List<Event> read(String cursor) {
+            var rows = ChatRedis.read(connection, StreamOffset.create(key, ReadOffset.from(cursor)));
             return rows == null ? List.of() : rows.stream().map(ChatRedis::event).toList();
+        }
+
+        @Override
+        public void close() {
+            connection.close();
         }
     }
 

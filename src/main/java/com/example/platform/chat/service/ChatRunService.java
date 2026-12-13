@@ -102,10 +102,10 @@ public class ChatRunService {
             return prior;
         }
         boolean image = options.outputType() == ChatOutputType.IMAGE;
-        if (image && !imageSlot.tryAcquire()) {
+        if (generation.queueFull() || (image && !imageSlot.tryAcquire())) {
             prior = tx.existing(owner, sessionId, key, hash, starting);
             if (prior != null) return prior;
-            throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
+            throw new ChatFailure(ChatError.SYSTEM_BUSY);
         }
         boolean dispatched = false;
         try {

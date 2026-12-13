@@ -10,7 +10,8 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
                            int modelImageBudget, boolean modelTextFiles, boolean modelDeepseekFiles,
                            String systemPrompt, boolean requireHardQuota, int generationSlots,
                            int pendingSlots, int subscribers, int perOwnerRuns, int perOwnerStreams,
-                           int requestsPerMinute, int maxInputBytes, Integer contextTokens, Integer maxOutputTokens,
+                           int requestsPerMinute, int uploadsPerMinute, int uploadSlots, int imageDecoders,
+                           int attachmentSlots, int maxInputBytes, Integer contextTokens, Integer maxOutputTokens,
                            int maxOutputBytes, int maxHistoryScan, int recoveryReaders,
                            Duration generationTimeout, Duration modelIdle, Duration streamTimeout) {
     public static final String PROFILE = "chat";
@@ -45,6 +46,7 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
         if (model == null || model.isBlank() || apiKey == null || modelImageBudget < 0
                 || generationSlots < 1 || pendingSlots < 1 || subscribers < 1 || perOwnerRuns < 1
                 || perOwnerStreams < 1 || requestsPerMinute < 1 || maxInputBytes < 1
+                || uploadsPerMinute < 1 || uploadSlots < 1 || imageDecoders < 1 || attachmentSlots < 1
                 || maxOutputBytes < 1024
                 || maxHistoryScan < 1 || recoveryReaders < 1
                 || !positive(generationTimeout) || generationTimeout.toSeconds() >= ACTIVE_TTL_SECONDS - QUEUE_SECONDS

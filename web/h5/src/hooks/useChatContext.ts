@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatApi } from "../api/chat";
 import { newRequestId, HttpError } from "../api/http";
+import { CHAT_ERROR } from "../constants/chat";
 import type { ModelChoice } from "../types/chat";
 
 type Report = Awaited<ReturnType<ChatApi["context"]>>;
@@ -100,7 +101,12 @@ export function useChatContext(api: ChatApi, session: string, model: ModelChoice
         setJob(id);
       } catch (error) {
         if (ctl.signal.aborted) return;
-        if (!(error instanceof HttpError) || error.status >= 500 || error.status === 408 || error.status === 429) {
+        if (error instanceof HttpError && error.status === 429) {
+          if (!pending) remember(null);
+          setNotice(error.code === CHAT_ERROR.systemBusy ? "系统繁忙，请稍后重试" : "操作太频繁，请稍后再试");
+          return;
+        }
+        if (!(error instanceof HttpError) || error.status >= 500 || error.status === 408) {
           setNotice("压缩请求未确认");
           return;
         }

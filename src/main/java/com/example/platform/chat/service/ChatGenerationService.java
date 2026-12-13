@@ -21,6 +21,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,6 +49,7 @@ public class ChatGenerationService {
     private final MeterRegistry metrics;
     private final ContextPropagatingTaskDecorator traces = new ContextPropagatingTaskDecorator();
     private final ThreadPoolExecutor generators;
+    private final Semaphore attachments;
     private final ThreadPoolExecutor renewals;
     private final ScheduledExecutorService maintenance = Executors.newScheduledThreadPool(
             2, Thread.ofPlatform().daemon().name("chat-maintenance-", 0).factory());
@@ -67,6 +69,7 @@ public class ChatGenerationService {
         this.context = context;
         this.redis = redis;
         this.model = model;
+        attachments = new Semaphore(settings.attachmentSlots());
         generators = pool(settings.generationSlots(), settings.pendingSlots(), "chat-generate-");
         renewals = pool(Math.min(4, settings.generationSlots()), settings.generationSlots(), "chat-renew-");
     }
@@ -86,16 +89,36 @@ public class ChatGenerationService {
         generators.shutdownNow();
     }
 
-    public void enqueue(String runId, String owner, Instant tokenExpiry, Runnable release) {
-        long queued = System.nanoTime();
-        generators.execute(traces.decorate(() -> {
+    boolean queueFull() {
+        return generators.getQueue().remainingCapacity() == 0;
+    }
+
+    private record Queued(String id, Runnable work, Runnable release) implements Runnable {
+        @Override
+        public void run() {
             try {
-                metrics.timer("chat.queue.wait").record(System.nanoTime() - queued, TimeUnit.NANOSECONDS);
-                generate(runId, owner, tokenExpiry);
+                work.run();
             } finally {
                 release.run();
             }
-        }));
+        }
+    }
+
+    public void enqueue(String runId, String owner, Instant tokenExpiry, Runnable release) {
+        long queued = System.nanoTime();
+        generators.execute(new Queued(runId, traces.decorate(() -> {
+            metrics.timer("chat.queue.wait").record(System.nanoTime() - queued, TimeUnit.NANOSECONDS);
+            generate(runId, owner, tokenExpiry);
+        }), release));
+    }
+
+    private void removeQueued(String id) {
+        for (var task : generators.getQueue()) {
+            if (task instanceof Queued queued && queued.id().equals(id) && generators.remove(task)) {
+                queued.release().run();
+                return;
+            }
+        }
     }
 
     public void stopLocal(String id) {
@@ -109,6 +132,7 @@ public class ChatGenerationService {
         if (result == null || !result.changed()) return;
         // A queued task can no longer be claimed. Rejection releases directly in the submitter.
         if (result.queuedOwner() != null && !ChatError.EXECUTOR_REJECTED.code().equals(result.errorCode())) {
+            removeQueued(result.runId());
             redis.releaseRun(result.queuedOwner(), result.runId(), false);
         }
         metrics.counter("chat.run.terminal", "status", result.status().code(),
@@ -149,6 +173,9 @@ public class ChatGenerationService {
             }
             String prefix = run.continuedFrom() == null ? "" : tx.prompt(run.assistantMessageId());
             var input = context.build(run, owner, selected, prefix);
+            // Document uploads and encoded images can remain in memory throughout the call.
+            boolean withFiles = !input.attachments().isEmpty();
+            if (withFiles && !attachments.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
             try (ChatModel.Call call = model.open(id, input, selected, deadline, beforeSend, live::check)) {
                 var output = text.read(id, instance, prefix, call, began, live::check);
                 var end = output.end();
@@ -159,6 +186,8 @@ public class ChatGenerationService {
                     afterAnswer = () -> compaction.afterAnswer(owner, expiry, run.sessionId(), id,
                             selection.modelId(), selection.modelVersion());
                 }
+            } finally {
+                if (withFiles) attachments.release();
             }
         } catch (CancellationException ignored) {
             // Ownership was lost or the task has already reached a committed terminal state.

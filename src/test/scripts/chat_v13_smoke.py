@@ -184,6 +184,8 @@ class Model(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             with self.lock:
                 self.pictures.append((self.headers.get("Idempotency-Key"), payload))
+            if payload["prompt"] in ("image-429", "image-504"):
+                return self.send_error(int(payload["prompt"][-3:]))
             if payload["prompt"] == "slow":
                 self.image_gate.wait(15)
             result = {"data": [{"b64_json": self.png}]}
@@ -216,6 +218,11 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
+            if isinstance(prompt, str) and prompt.startswith("capacity-"):
+                self.emit({"choices": [{"delta": {"content": prompt}}]})
+                self.pause.wait(60)
+                self.emit({"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}]})
+                return
             if prompt in ("fault-idle", "fault-eof"):
                 self.emit({"choices": [{"delta": {"content": "已收到"}}]})
                 if prompt == "fault-idle":
@@ -295,6 +302,9 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
         "CHAT_JWT_AUDIENCE": AUD,
         "CHAT_JWT_JWK_SET_URI": upstream + "/jwks",
     }
+    if os.environ.get("CHAT_TEST_CAPACITY"):
+        env.update(CHAT_GENERATIONSLOTS="128", CHAT_SUBSCRIBERS="512", CHAT_RECOVERYREADERS="32",
+                   CHAT_MODELIDLE="70s")
     if label == "faults":
         env["CHAT_MODELIDLE"] = "2s"
     if os.environ.get("CHAT_TEST_WORKER_EXIT"):
@@ -316,6 +326,7 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
     if INPUTS:
         from chat_inputs_fixture import settings
         env.update(settings(root, upstream))
+        env["CHAT_ATTACHMENTSLOTS"] = "1"
         env.update({"CHAT_COMPACTION_ENABLED": "true", "CHAT_COMPACTION_AUTOMATIC": str(label == "b").lower(),
                     "CHAT_REQUESTSPERMINUTE": "50"})
         env["SPRING_PROFILES_ACTIVE"] += ",docs"
@@ -592,6 +603,77 @@ def exercise_continuation(a, b, owner, stranger):
     print("Continuation: concurrent replay, permission, immutable source, suffix-only SSE, merged history and context.")
 
 
+def exercise_capacity(a, b, key, worker):
+    def start(name):
+        token = jwt(key, name)
+        session = PREFIX + "/sessions/" + api(a, PREFIX + "/sessions", token, 201, {})["id"]
+        body = {"text": name, "clientRequestId": name}
+        run = api(a, session + "/runs", token, 202, body)["runId"]
+        assert api(b, session + "/runs", token, 200, body)["runId"] == run
+        return token, PREFIX + "/runs/" + run, name
+
+    def subscribe(item):
+        token, path, name = item
+        stream = request(a, path + "/events", token, accept="text/event-stream")
+        assert stream.status == 200, stream.status
+        first = frame(stream)
+        assert first["event"] == "delta" and first["data"]["text"] == name, first
+        assert first["data"]["runId"] == path.rsplit("/", 1)[1], first
+        return stream
+
+    def check(item):
+        token, path, name = item
+        result = api(b, path, token, 200)
+        assert (result["status"], result["text"]) == ("COMPLETED", name + "!"), result
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for count in (10, 30, 50, 100, 128):
+            Model.pause.clear()
+            before = len(Model.requests)
+            started = time.monotonic()
+            batch = list(pool.map(start, [f"capacity-{count}-{i}" for i in range(count)]))
+            try:
+                streams = list(pool.map(subscribe, batch * 4))
+                print("active", count, "streams", len(streams), "setup_s", round(time.monotonic()-started, 2),
+                      "pid", worker.pid, flush=True)
+                if count == 128:
+                    token, path, name = batch[0]
+                    def rejected(base, code):
+                        with request(base, path + "/events", token, accept="text/event-stream") as extra:
+                            assert extra.status == 429 and extra.headers["Retry-After"] == "2"
+                            actual = json.load(extra)["code"]
+                            assert actual == code, (actual, code)
+
+                    rejected(a, "SYSTEM_BUSY")
+                    # A rejected local admission must leave the fifth account slot free on B.
+                    with request(b, path + "/events", token, accept="text/event-stream") as fifth:
+                        assert fifth.status == 200 and frame(fifth)["data"]["text"] == name
+                        rejected(b, "TOO_MANY_REQUESTS")
+                time.sleep(4)
+            finally:
+                Model.pause.set()
+            completed = 0
+            for stream, (_, path, _) in zip(streams, batch * 4):
+                with stream:
+                    delta = frame(stream)
+                    if delta is None:
+                        continue
+                    end = delta
+                    if delta["event"] == "delta":
+                        assert delta["data"]["text"] == "!", delta
+                        end = frame(stream)
+                    if end is not None:
+                        assert end["event"] == "terminal" and end["data"]["status"] == "COMPLETED", end
+                        assert end["data"]["runId"] == path.rsplit("/", 1)[1], end
+                        completed += 1
+            print("terminal", completed, "eof", len(streams) - completed, flush=True)
+            list(pool.map(check, batch))
+            assert len(Model.requests) == before + count
+            assert completed == len(streams)
+            until(lambda: redis("ZCARD", account_keys(batch[0][2]) + "subscription"), lambda n: int(n[1:]) == 0)
+            print("verified", count, flush=True)
+
+
 def exercise_model_faults(a, b, owner):
     session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
     endpoint = PREFIX + "/sessions/" + session + "/runs"
@@ -647,13 +729,20 @@ def exercise_worker_exit(a, b, key, worker):
     assert state(queued)["status"] == "PENDING"
     cancelled = submit("cancelled")
     assert state(cancelled)["status"] == "PENDING"
-    rejected = submit("rejected")
-    assert state(rejected)["errorCode"] == "EXECUTOR_REJECTED"
+    token, path, data, run_id = queued
+    assert api(a, path + "/runs", token, 200, data)["runId"] == run_id
+    overflow = jwt(key, "overflow")
+    assert api(a, PREFIX + "/sessions/start", overflow, 429,
+               {"text": "busy", "clientRequestId": "busy"}) == "SYSTEM_BUSY"
+    assert api(a, PREFIX + "/sessions", overflow, 200)["sessions"] == []
+    assert api(a, PREFIX + "/runs/" + cancelled[3] + "/cancel", cancelled[0], 200, method="POST")["status"] == "CANCELLED"
+    replacement = submit("replacement")
+    assert state(replacement)["status"] == "PENDING"
     # Stop this fixture's only worker before the pending task is claimed.
     worker.kill()
     worker.wait(timeout=10)
     Model.pause.set()
-    stopped = api(b, PREFIX + "/runs/" + cancelled[3] + "/cancel", cancelled[0], 200, method="POST")
+    stopped = api(b, PREFIX + "/runs/" + replacement[3] + "/cancel", replacement[0], 200, method="POST")
     assert stopped["status"] == "CANCELLED"
     for item, reason, text in [(queued, "QUEUE_TIMEOUT", ""), (running, "LEASE_EXPIRED", "总价")]:
         token, path, data, run_id = item
@@ -664,11 +753,11 @@ def exercise_worker_exit(a, b, key, worker):
     assert len(Model.requests) == 1
     print("Worker exit: rejected and queued requests never dispatched, only the committed prefix recovered, no replay.")
     # Confirm that a never-started request no longer occupies the only slot on the other node.
-    for token, path, _, _ in (queued, rejected, cancelled):
+    for token, path, _, _ in (queued, replacement, cancelled):
         fresh = api(b, path + "/runs", token, 202, {"clientRequestId": "fresh", "text": "new"})
         until(lambda: api(b, PREFIX + "/runs/" + fresh["runId"], token, 200), lambda s: s["status"] == "COMPLETED")
     assert len(Model.requests) == 4
-    print("Worker exit: queued, rejected and cancelled users can send on the surviving node.")
+    print("Worker exit: queued and cancelled users can send on the surviving node.")
     # The live call's reservation must survive loss of its lease. Its worker cannot acknowledge exit.
     token, path, _, _ = running
     next_turn = {"text": "after expiry", "clientRequestId": "next"}
@@ -861,7 +950,17 @@ def exercise_inputs(a, b, key, owner, stranger, account):
                                      "attachmentIds": [text, oversized]}) == "CONTEXT_LIMIT"
     api(a, start, stranger, 400, data)
     api(a, start, owner, 400, {**data, "reasoningEffort": "medium"})
-    session = api(b, start, owner, 202, data)["id"]
+    Model.pause.clear()
+    try:
+        session = api(b, start, owner, 202, data)["id"]
+        until(lambda: len(Model.requests), lambda n: n == calls + 1)
+        extra = upload("busy.txt", "text/plain", b"busy")
+        busy = api(b, start, owner, 202, {**data, "clientRequestId": "busy-file", "attachmentIds": [extra]})
+        busy_path = PREFIX + "/sessions/" + busy["id"] + "/messages"
+        reply = until(lambda: api(a, busy_path, owner, 200), lambda h: not h["activeRun"])["messages"][-1]
+        assert (reply["status"], reply["errorCode"]) == ("INTERRUPTED", "SYSTEM_BUSY"), reply
+    finally:
+        Model.pause.set()
     history = PREFIX + f"/sessions/{session}/messages"
     assert api(a, start, owner, 200, data)["id"] == session
     api(b, start, owner, 409, {**data, "attachmentIds": [image, text, *ids[2:]]})
@@ -1008,6 +1107,10 @@ def exercise_generation(a, b, key, owner, other):
     api(b, base + "/runs", owner, 202, {"text": "普通问题", "clientRequestId": "chat-after-image"})
     assert last()["status"] == "COMPLETED"
     assert "studio-test" not in str(Model.requests[-1]) and "base64" not in str(Model.requests[-1])
+    for prompt, code in (("image-429", "TOO_MANY_REQUESTS"), ("image-504", "MODEL_TIMEOUT")):
+        api(a, base + "/runs", owner, 202, {**data, "text": prompt, "clientRequestId": prompt})
+        reply = last()
+        assert (reply["status"], reply["errorCode"]) == ("INTERRUPTED", code), reply
     for prompt, code in (("refuse", "MODEL_REFUSED"), ("invalid", "MODEL_ERROR")):
         job = api(a, base + "/runs", owner, 202, {**data, "text": prompt, "clientRequestId": prompt})
         assert last()["status"] == "FAILED"
@@ -1027,7 +1130,7 @@ def exercise_generation(a, b, key, owner, other):
     finally:
         Model.image_gate.set()
     assert last()["status"] == "CANCELLED" and not last()["attachments"]
-    assert len(Model.pictures) == before + 5
+    assert len(Model.pictures) == before + 7
     api(b, path, admin, 200, {**settings, "enabled": False}, "PUT")
     api(b, start, owner, 400, {**data, "clientRequestId": "disabled-image"})
     assert api(a, start, owner, 200, data)["id"] == session
@@ -1148,6 +1251,8 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
     mod = subprocess.check_output(["openssl", "rsa", "-in", str(key), "-modulus", "-noout"], text=True)
     Model.keyset = json.dumps({"keys": [{"kty": "RSA", "kid": "it", "use": "sig", "alg": "RS256",
                                          "n": b64(bytes.fromhex(mod.strip().partition("=")[2])), "e": "AQAB"}]}).encode()
+    if os.environ.get("CHAT_TEST_CAPACITY"):
+        ThreadingHTTPServer.request_queue_size = 256
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as provider:
         server = threading.Thread(target=provider.serve_forever, daemon=True)
         server.start()
@@ -1163,7 +1268,9 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                 a = stack.enter_context(packaged(root, "a", url, processes=processes))
                 b = stack.enter_context(packaged(root, "b", url))
                 stream_log = root / "b" / "app.log"
-                if os.environ.get("CHAT_TEST_SSE_LOAD"):
+                if os.environ.get("CHAT_TEST_CAPACITY"):
+                    exercise_capacity(a, b, key, processes["a"])
+                elif os.environ.get("CHAT_TEST_SSE_LOAD"):
                     from chat_sse_load import measure
                     measure(a, b, jwt(key, "probe"), Model.pause, api, request, frame, until, DB_URL, PREFIX)
                 elif os.environ.get("CHAT_TEST_WORKER_EXIT"):

@@ -63,7 +63,7 @@
 | `POST /runs/{id}/regenerate` | 仅最新的失败、中断或取消回复可重新生成。使用新键，复用原问题和附件，可明确改选兼容模型。 |
 | `POST /runs/{id}/continue` | 仅最新且有正文的 `INTERRUPTED / OUTPUT_LIMIT` 文字回复可手动续写。使用新键，沿用原问题、模型、档位及附件。可传 `modelVersion` 校验目标版本，不能用它切换模型。 |
 
-首发、续聊、重新生成和续写首次受理返回 202，同键同参重放返回 200，同键异参返回 `409 KEY_CONFLICT`。会话被占用返回 `409 SESSION_BUSY`。目标不是最新回复或状态不允许重试时返回 `409 RETRY_NOT_ALLOWED`。对话限流返回 `429 TOO_MANY_REQUESTS` 和 `Retry-After: 2`，依赖不可用返回 `503 SERVICE_UNAVAILABLE`。
+首发、续聊、重新生成和续写首次受理返回 202，同键同参重放返回 200，同键异参返回 `409 KEY_CONFLICT`。会话被占用返回 `409 SESSION_BUSY`。目标不是最新回复或状态不允许重试时返回 `409 RETRY_NOT_ALLOWED`。账号限流返回 `429 TOO_MANY_REQUESTS`。受理前发现本实例生成队列已满或生图名额已用完，返回 `429 SYSTEM_BUSY`，不新建会话或任务。两者均带 `Retry-After: 2`。依赖不可用返回 `503 SERVICE_UNAVAILABLE`。
 
 续写旧记录时，若没有原模型 ID，服务端使用当前默认模型。确认跨接收方外发时，客户端应携带所确认的默认模型版本。版本已变化时返回 `400 MODEL_CHANGED`，不创建任务，刷新后须重新确认。旧客户端省略版本仍可续写，但无法核对确认后默认配置是否变化。
 
@@ -112,7 +112,7 @@
 | `RUNNING → FAILED` | 明确拒绝 `MODEL_REFUSED`，无有效新增正文或确定性模型错误 `MODEL_ERROR`。 |
 | `RUNNING → INTERRUPTED` | 输出截断、超时、失租、依赖中断或无法确认调用结果。 |
 
-[上游结束原因](../src/main/java/com/example/platform/chat/service/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
+[上游结束原因](../src/main/java/com/example/platform/chat/service/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字或生图模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
 
 ### 租约、收尾和提交结果未知
 
@@ -170,6 +170,8 @@ H5 通过带 Bearer 请求头的 Fetch 读取 SSE。[解帧](../web/h5/src/api/c
 
 ## 资源限制与故障处理
 
+实例的 SSE 订阅、恢复读取或手动压缩名额已满时返回 `429 SYSTEM_BUSY`。账号额度耗尽时返回 `429 TOO_MANY_REQUESTS`。两者均带 `Retry-After: 2`。已提交响应的 SSE 仍按断流恢复规则处理。
+
 [应用默认值](../src/main/resources/application-chat.yml)、[服务端常量](../src/main/java/com/example/platform/chat/config/ChatSettings.java)和[客户端退避参数](../web/h5/src/constants/chat.ts)用于初始部署，实际容量需压测。
 
 | 资源 | 约束 |
@@ -178,14 +180,26 @@ H5 通过带 Bearer 请求头的 Fetch 读取 SSE。[解帧](../web/h5/src/api/c
 | 租约与回收 | 租约 30 秒，每 10 秒续租。回收间隔在启动时从 5～10 秒随机选取，每类最多扫描 100 条。 |
 | 合批与快照 | 首段立即发送，后续按 100 ms 或 1 KiB 合批，按完整字符切分。快照间隔 2 秒，降级后仍按变化写入。 |
 | Redis 回放 | 每流 512 条，写入后活跃期保留 600 秒，完成后 120 秒，其他终态 60 秒。阻塞读 3 秒，Redis 读超时须更长。 |
-| SSE | 每实例默认 24 个订阅位，连接最长 150 秒，心跳间隔约 15 秒。每连接最多 128 帧或 256 KiB 估算队列，满载时最多等 3 秒且不超过连接期限，持续拥塞只断开该订阅。 |
+| SSE | 每实例默认 24 个订阅位，每个活跃订阅使用读写两个虚拟线程，读取期间独占并复用一条 Redis 连接。连接最长 150 秒，心跳间隔约 15 秒。每连接最多 128 帧或 256 KiB 估算队列，满载时最多等 3 秒且不超过连接期限，持续拥塞只断开该订阅。 |
 | 恢复查询 | 每实例默认 4 个并发读位。重连退避 0.5～8 秒，轮询 2～8 秒，另加随机抖动。不得因集中降级无限加速快照或轮询。 |
 | 账号额度 | 跨会话、设备和实例默认同时生成 2 个、订阅 5 条，每分钟最多 10 次新生成。滚动发布须计入额外实例的并发。 |
+
+### 附件资源
+
+| 配置 | 默认值 | 生效范围 |
+| --- | ---: | --- |
+| `chat.uploads-per-minute` | 30 | 每账号滚动 60 秒上传次数，跨实例共享 |
+| `chat.upload-slots` | 4 | 每实例同时读取、校验并保存的上传数 |
+| `chat.image-decoders` | 2 | 每实例并行解码图片数 |
+| `chat.attachment-slots` | 2 | 每实例带附件的模型调用数，含文档上传解析，直到模型调用关闭 |
+
+附件名额按请求计算，不限制单轮附件数量。上传处理繁忙返回 `429 SYSTEM_BUSY`。生成阶段在读附件前检查名额，满载时以 `INTERRUPTED / SYSTEM_BUSY` 结束，不请求模型。纯文字不占附件名额。
 
 ### 准入与额度释放
 
 - 受理前检查[准入开关](../README.md#文本对话-api)并预留名额。开关关闭或 Redis 不可用时，新生成请求返回 503。每次外发前复查开关及当前账号下该任务的名额。名额丢失、过期或无法核实时，停止外发，仍在运行的生成任务记为 `INTERRUPTED / GENERATION_PAUSED`。
 - 使用网关或供应商硬额度限制实际费用。应用幂等仅覆盖已持久化的操作，停止上游请求也可能计费。
+- 原键重放先于队列检查。并发提交可能在检查后占满队列，已受理任务仍按 `EXECUTOR_REJECTED` 收尾。本实例取消排队任务后立即移出队列，其他实例取消时由原执行器出队后核对任务状态，不重复调用模型。
 - 回滚或重复命中释放多余预留。投递拒绝、排队超时和排队中取消释放并发名额，保留频率计数。已认领任务在执行退出后释放。进程丢失时等待预留到期，期限为排队上限加生成时限再加 15 秒。
 - 网关使用 TLS，限制请求体、频率和写超时。关闭 SSE 缓存和缓冲，核验 `X-Accel-Buffering: no`。监控连接回落、首段、终态、快照滞后、续租、连接池等待和[模型用量](chat-enhancements-implementation.md#文档超时与运行指标)。
 
