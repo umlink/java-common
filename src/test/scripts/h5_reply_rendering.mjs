@@ -164,9 +164,13 @@ async function checkPreview(page, model) {
   const image = Promise.withResolvers();
   const calls = [];
   let attempts = 0;
+  let originals = 0;
   await page.route("**/attachments/image/access?*", async route => {
     const purpose = new URL(route.request().url()).searchParams.get("purpose");
     calls.push(purpose);
+    if (purpose === "original" && ++originals > 1) return ok(route, {
+      url: "https://preview.invalid/original", expiresAt: new Date(Date.now() + 60000).toISOString(),
+    });
     if (purpose !== "preview" || ++attempts === 3) return route.fulfill({ status: 503 });
     if (attempts === 1) await signed.promise;
     return ok(route, { url: "https://preview.invalid/" + attempts,
@@ -209,9 +213,33 @@ async function checkPreview(page, model) {
   assert.equal((await preview.boundingBox()).height, box.height);
   assert.equal(await preview.locator("img").evaluate(n => getComputedStyle(n).objectFit), "contain");
   await preview.click();
-  await picture.getByText("查看原图失败，请重试").waitFor();
+  const viewer = page.getByRole("dialog", { name: file.fileName });
+  await viewer.getByText("查看原图失败，请关闭后重试").waitFor();
+  await viewer.getByRole("button", { name: "关闭图片预览" }).click();
+  await viewer.waitFor({ state: "detached" });
   await picture.getByRole("button", { name: "再次引用" }).waitFor();
   assert.deepEqual(calls, ["preview", "download", "preview", "preview", "preview", "original"]);
+  const pages = page.context().pages().length;
+  const location = page.url();
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    await preview.click();
+    await viewer.locator("img").waitFor();
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[role="dialog"] img');
+      return img?.complete && img.naturalWidth > 0;
+    });
+    const fullscreen = await viewer.boundingBox();
+    assert.equal(fullscreen.width, page.viewportSize().width);
+    assert.equal(fullscreen.height, page.viewportSize().height);
+    assert.equal(await viewer.locator("img").evaluate(n => getComputedStyle(n).objectFit), "contain");
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "查看生成图片");
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(page.context().pages().length, pages, "Image preview must not open a new page");
+  assert.equal(page.url(), location);
   model.supportsMultimodal = false;
   await page.reload();
   await preview.waitFor();

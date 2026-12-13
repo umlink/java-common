@@ -8,9 +8,15 @@ import com.example.platform.chat.domain.ChatIdentity;
 import com.example.platform.chat.domain.ChatInputs.FileInfo;
 import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.mapper.ChatInputMapper;
+import com.twelvemonkeys.imageio.metadata.CompoundDirectory;
+import com.twelvemonkeys.imageio.metadata.jpeg.JPEG;
+import com.twelvemonkeys.imageio.metadata.jpeg.JPEGSegmentUtil;
+import com.twelvemonkeys.imageio.metadata.tiff.TIFF;
+import com.twelvemonkeys.imageio.metadata.tiff.TIFFReader;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -155,7 +161,7 @@ public class ChatFiles {
                 }
                 var parameters = reader.getDefaultReadParam();
                 parameters.setSourceSubsampling(sample, sample, 0, 0);
-                BufferedImage decoded = reader.read(0, parameters);
+                BufferedImage decoded = oriented(reader.read(0, parameters), orientation(data, mime));
                 var out = new ByteArrayOutputStream();
                 // Preview and model input use the first frame. Keep the original in private storage.
                 String format = forModel && mime.equals("image/jpeg") ? "jpeg" : "png";
@@ -176,6 +182,51 @@ public class ChatFiles {
         } finally {
             decoders.release();
         }
+    }
+
+    private static int orientation(byte[] data, String mime) {
+        if (!mime.equals("image/jpeg")) return 1;
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(data))) {
+            for (var segment : JPEGSegmentUtil.readSegments(input, JPEG.APP1, "Exif")) {
+                var payload = segment.data();
+                payload.skipNBytes(1); // The second NUL in the Exif identifier precedes the TIFF header.
+                try (var exif = new MemoryCacheImageInputStream(payload)) {
+                    var directories = (CompoundDirectory) new TIFFReader().read(exif);
+                    if (directories.directoryCount() == 0) return 1;
+                    var entry = directories.getDirectory(0).getEntryById(TIFF.TAG_ORIENTATION);
+                    if (entry != null && entry.getValue() instanceof Number value) return value.intValue();
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            // Optional, damaged EXIF must not prevent decoding an otherwise valid image.
+            LOG.warn("chat_image_orientation_ignored error={}", e.getClass().getSimpleName());
+        }
+        return 1;
+    }
+
+    private static BufferedImage oriented(BufferedImage source, int orientation) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        var transform = switch (orientation) {
+            case 2 -> new AffineTransform(-1, 0, 0, 1, width, 0);
+            case 3 -> new AffineTransform(-1, 0, 0, -1, width, height);
+            case 4 -> new AffineTransform(1, 0, 0, -1, 0, height);
+            case 5 -> new AffineTransform(0, 1, 1, 0, 0, 0);
+            case 6 -> new AffineTransform(0, 1, -1, 0, height, 0);
+            case 7 -> new AffineTransform(0, -1, -1, 0, height, width);
+            case 8 -> new AffineTransform(0, -1, 1, 0, 0, width);
+            default -> null;
+        };
+        if (transform == null) return source;
+        var result = new BufferedImage(orientation >= 5 ? height : width, orientation >= 5 ? width : height,
+                source.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        var graphics = result.createGraphics();
+        try {
+            graphics.drawImage(source, transform, null);
+        } finally {
+            graphics.dispose();
+        }
+        return result;
     }
 
     private static BufferedImage scaled(BufferedImage source, int edge, int type) {

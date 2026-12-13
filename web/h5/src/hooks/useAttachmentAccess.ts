@@ -37,19 +37,19 @@ export function useAttachmentAccess(api: ChatApi, file: ChatFile) {
     return () => { observer.disconnect(); ctl.abort(); };
   }, [image, loadPreview]);
 
-  async function open(purpose: "original" | "download") {
+  async function download() {
     const signal = scope.current?.signal;
     if (!signal || signal.aborted) return;
     setError(null);
     try {
-      const result = await api.access(file.id, purpose, signal);
+      const result = await api.access(file.id, "download", signal);
       if (signal.aborted) return;
       const link = document.createElement("a");
       link.href = result.url;
       link.target = "_blank";
       link.rel = "noreferrer noopener";
       link.click();
-    } catch { if (!signal.aborted) setError(purpose === "original" ? "查看原图失败，请重试" : "下载失败，请重试"); }
+    } catch { if (!signal.aborted) setError("下载失败，请重试"); }
   }
 
   function previewFailed() {
@@ -61,5 +61,5 @@ export function useAttachmentAccess(api: ChatApi, file: ChatFile) {
     } else setPreview(null);
   }
 
-  return { root, image, preview, error, open, previewFailed, loadPreview };
+  return { root, image, preview, error, download, previewFailed, loadPreview };
 }

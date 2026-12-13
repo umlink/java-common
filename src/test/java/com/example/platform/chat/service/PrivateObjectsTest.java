@@ -23,6 +23,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -41,6 +43,81 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
+    @Test
+    void exifOrientationAppliesToPreviewAndModelInput() throws Exception {
+        var source = new BufferedImage(80, 40, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 40; y++) {
+            for (int x = 0; x < 80; x++) source.setRGB(x, y,
+                    y < 20 ? (x < 40 ? 0xff0000 : 0x00ff00) : (x < 40 ? 0x0000ff : 0xffff00));
+        }
+        var jpeg = new ByteArrayOutputStream();
+        ImageIO.write(source, "jpeg", jpeg);
+        // Expected top-left, top-right, bottom-left, bottom-right colors for EXIF's eight orientations.
+        int[][] corners = {{0, 1, 2, 3}, {1, 0, 3, 2}, {3, 2, 1, 0}, {2, 3, 0, 1},
+                {0, 2, 1, 3}, {2, 0, 3, 1}, {3, 1, 2, 0}, {1, 3, 0, 2}};
+        int[] colors = {0xff0000, 0x00ff00, 0x0000ff, 0xffff00};
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            for (var order : List.of(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+                for (int orientation = 1; orientation <= 8; orientation++) {
+                    byte[] original = jpegWithOrientation(jpeg.toByteArray(), orientation, order);
+                    byte[] untouched = original.clone();
+                    for (boolean forModel : List.of(false, true)) {
+                        var output = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", forModel)));
+                        int width = orientation >= 5 ? 40 : 80;
+                        int height = orientation >= 5 ? 80 : 40;
+                        assertThat(output.getWidth()).as("orientation %s", orientation).isEqualTo(width);
+                        assertThat(output.getHeight()).isEqualTo(height);
+                        int[][] positions = {{5, 5}, {width - 6, 5}, {5, height - 6}, {width - 6, height - 6}};
+                        for (int i = 0; i < positions.length; i++) {
+                            int actual = output.getRGB(positions[i][0], positions[i][1]);
+                            int expected = colors[corners[orientation - 1][i]];
+                            for (int shift : new int[] {0, 8, 16}) {
+                                assertThat(Math.abs(((actual >> shift) & 255) - ((expected >> shift) & 255)))
+                                        .as("orientation %s corner %s", orientation, i).isLessThan(35);
+                            }
+                        }
+                    }
+                    assertThat(original).isEqualTo(untouched);
+                }
+            }
+        } finally {
+            files.close();
+        }
+    }
+
+    private static byte[] jpegWithOrientation(byte[] jpeg, int orientation, ByteOrder order) {
+        var exif = ByteBuffer.allocate(36).order(order);
+        exif.put(new byte[] {'E', 'x', 'i', 'f', 0, 0});
+        exif.putShort(order == ByteOrder.LITTLE_ENDIAN ? (short) 0x4949 : (short) 0x4d4d);
+        exif.putShort((short) 42).putInt(8).putShort((short) 1);
+        exif.putShort((short) 274).putShort((short) 3).putInt(1).putShort((short) orientation).putShort((short) 0);
+        exif.putInt(0);
+        var result = ByteBuffer.allocate(jpeg.length + exif.position() + 4);
+        result.put(jpeg, 0, 2).putShort((short) 0xffe1).putShort((short) (exif.position() + 2));
+        result.put(exif.array(), 0, exif.position()).put(jpeg, 2, jpeg.length - 2);
+        return result.array();
+    }
+
+    @Test
+    void invalidOptionalExifDoesNotRejectAValidImage() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(80, 40, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+        var broken = jpegWithOrientation(bytes.toByteArray(), 6, ByteOrder.BIG_ENDIAN);
+        broken[14] = 0;
+        broken[15] = 0; // Invalid TIFF magic; the JPEG image itself remains decodable.
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            for (var source : List.of(broken, jpegWithOrientation(bytes.toByteArray(), 9, ByteOrder.BIG_ENDIAN))) {
+                var result = ImageIO.read(new ByteArrayInputStream(files.image(source, "image/jpeg", false)));
+                assertThat(result.getWidth()).isEqualTo(80);
+                assertThat(result.getHeight()).isEqualTo(40);
+            }
+        } finally {
+            files.close();
+        }
+    }
+
     @Test
     void phonePhotoKeepsOriginalAndBoundsPreviewAndModelInput() throws Exception {
         var mapper = mock(ChatInputMapper.class);
