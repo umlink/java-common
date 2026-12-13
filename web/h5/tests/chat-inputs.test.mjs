@@ -14,7 +14,7 @@ test("the picker names the document recipient and identifies paged documents for
   } };
   const pdf = { ...txt, fileName: "计划.PDF" };
   const excel = { ...txt, fileName: "汇总.xlsx" };
-  assert.equal(acceptedFiles(catalog), ".gif,.webp,.md,.pdf,.docx,.xlsx,.epub");
+  assert.equal(acceptedFiles(catalog), "image/gif,image/webp,.gif,.webp,.md,.pdf,.docx,.xlsx,.epub");
   assert.equal(checkFiles(catalog, [pdf, excel]), null);
   assert.ok(checkFiles(model, [pdf]));
   assert.equal(documentNotice(catalog, [pdf, excel]), "发送时将向 DeepSeek 上传文档原件");
@@ -133,4 +133,13 @@ test("same-host signed files use the page transport and preserve signature bytes
   assert.equal(access({ url: "http://101.34.52.229:8088" + path, expiresAt: "2026-12-13T00:00:00Z" }).url, path);
   assert.equal(access({ url: "https://files.example.com" + path, expiresAt: "2026-12-13T00:00:00Z" }).url, "https://files.example.com" + path);
   assert.throws(() => access({ url: "http://other.invalid" + path, expiresAt: "2026-12-13T00:00:00Z" }));
+});
+
+test("the photo picker explicitly advertises only supported image MIME types", () => {
+  const accept = acceptedFiles(model).split(",");
+  assert.deepEqual(accept.slice(0, 2), ["image/jpeg", "image/png"]);
+  assert.equal(accept.filter(value => value === "image/jpeg").length, 1);
+  assert.ok(accept.includes(".jpg") && accept.includes(".jpeg"));
+  assert.ok(!accept.includes("image/*") && !accept.includes("image/heic"));
+  assert.ok(!acceptedFiles({ ...model, supportsMultimodal: false }).includes("image/"));
 });

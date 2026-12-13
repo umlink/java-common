@@ -8,6 +8,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
 
 import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.domain.ChatFailure;
@@ -38,6 +41,47 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
+    @Test
+    void imageSizeLimitStillAppliesAfterMimeCompatibility() throws Exception {
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(6048, 4032, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+            var original = bytes.toByteArray();
+            assertThat(original.length).isLessThan(ChatFiles.IMAGE_LIMIT);
+            assertThatThrownBy(() -> files.image(original, "image/jpeg", false)).isInstanceOf(ChatFailure.class);
+            assertThat(original).isEqualTo(bytes.toByteArray());
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
+    void imageContentControlsUploadDespiteAnIncorrectClientMime() throws Exception {
+        var mapper = mock(ChatInputMapper.class);
+        var objects = mock(PrivateObjects.class);
+        var models = mock(ChatModels.class);
+        when(mapper.publish(anyString())).thenReturn(1);
+        when(models.list(false)).thenReturn(List.of(new ChatModels.Choice("default", "model", "provider", "v1",
+                true, false, List.of(), "text", null, ChatFileType.Formats.enabled(true, false, false))));
+        var files = new ChatFiles(mapper, config("http://rustfs:9000", "https://files.example.test"),
+                objects, mock(ChatRedis.class), models);
+        try {
+            var source = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(48, 64, BufferedImage.TYPE_INT_RGB), "jpeg", source);
+            for (var mime : List.of("image/jpeg", "image/heic", "image/heif")) {
+                var result = files.upload("owner", "photo.jpeg", mime, new ByteArrayInputStream(source.toByteArray()));
+                assertThat(result.mimeType()).isEqualTo("image/jpeg");
+                assertThat(result.byteSize()).isEqualTo(source.size());
+            }
+            assertThatThrownBy(() -> files.upload("owner", "photo.jpeg", "image/jpeg",
+                    new ByteArrayInputStream(new byte[] {1, 2, 3}))).isInstanceOf(ChatFailure.class);
+            verify(objects, times(3)).write(any(Stored.class), any(byte[].class), any(byte[].class));
+        } finally {
+            files.close();
+        }
+    }
+
     @Test
     void jpegMimeAliasesStillRequireJpegContent() {
         for (var mime : List.of("image/jpeg", "image/jpg", "image/pjpeg", "IMAGE/JPEG; charset=binary")) {

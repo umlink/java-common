@@ -46,7 +46,9 @@ H5 路径相对 `/api/chat/h5`，使用 Bearer 令牌。账号取自已验证的
 
 ## 4. 文件与资源
 
-JPEG 上传接受标准 `image/jpeg` 及 `image/jpg`、`image/pjpeg` 别名，保存时统一为 `image/jpeg`。仍校验扩展名与真实图片内容，大小和像素限制见下表。
+相册选择器显式声明已支持的图片 MIME，并保留扩展名，供系统导出 JPEG、PNG 等受支持格式。图片上传以允许的扩展名和实际解码校验内容，浏览器的 MIME 声明仅作参考，避免相册转换后残留 `image/heic`、`image/heif` 等声明而误拒有效 JPEG。原件保持原字节，保存 MIME 使用校验后的格式。原始 HEIC/HEIF 仍需相册转换。大小和像素限制见下表。
+
+上传拒绝日志以 `chat_file_rejected` 的 `reason` 区分声明、模型能力、字节数、实际编码、解码失败或像素超限。像素超限另记宽高，日志关联已有 traceId，不记录文件名与文件内容。
 
 每轮最多 4 件，合计 10 MiB。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式、数量与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
 

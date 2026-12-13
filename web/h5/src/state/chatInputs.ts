@@ -14,7 +14,8 @@ function fileTypes(model: ModelChoice): NonNullable<ModelChoice["fileTypes"]> {
 export function acceptedFiles(model?: ModelChoice) {
   if (!model) return "";
   const types = fileTypes(model);
-  return [...types.images, ...types.text, ...types.documents].map(extension => "." + extension).join(",");
+  const images = [...new Set(types.images.map(extension => "image/" + (extension === "jpg" ? "jpeg" : extension)))];
+  return [...images, ...[...types.images, ...types.text, ...types.documents].map(extension => "." + extension)].join(",");
 }
 
 export function hasPagedDocument(files: ChatFile[]) {

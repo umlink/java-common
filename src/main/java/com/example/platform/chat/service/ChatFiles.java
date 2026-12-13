@@ -36,6 +36,7 @@ public class ChatFiles {
     private static final Logger LOG = LoggerFactory.getLogger(ChatFiles.class);
     private static final int MIB = 1024 * 1024;
     static final int IMAGE_LIMIT = 5 * MIB;
+    private static final long DECODE_PIXELS = 16_000_000;
     private static final int DOCUMENT_LIMIT = 5 * MIB;
     private static final int TEXT_LIMIT = 64 * 1024;
     // Even an uncompressible 8-bit RGBA image at this size leaves room for PNG framing.
@@ -65,8 +66,11 @@ public class ChatFiles {
         if (name == null || name.length() > 160 || name.contains("/") || name.contains("\\")
                 || name.codePoints().anyMatch(Character::isISOControl)) throw invalid();
         var format = ChatFileType.of(name);
-        if (!ChatFileContent.acceptsMime(format, type)
-                || models.list(false).stream().noneMatch(m -> m.fileTypes().supports(format))) throw invalid();
+        // Photo-library exports can retain the source MIME after transcoding. Decode images to verify their content.
+        if (format.kind() != ChatFileType.Kind.IMAGE && !ChatFileContent.acceptsMime(format, type)) {
+            throw invalid("declared_mime");
+        }
+        if (models.list(false).stream().noneMatch(m -> m.fileTypes().supports(format))) throw invalid("model_capability");
         byte[] data;
         byte[] preview = null;
         try {
@@ -76,9 +80,12 @@ public class ChatFiles {
                 case TEXT -> TEXT_LIMIT;
             };
             data = stream.readNBytes(limit + 1);
-            if (data.length == 0 || data.length > limit) throw invalid();
+            if (data.length == 0 || data.length > limit) throw invalid("file_bytes");
             switch (format.kind()) {
-                case IMAGE -> preview = image(data, format.mime(), false);
+                case IMAGE -> {
+                    preview = image(data, format.mime(), false);
+                    if (!ChatFileContent.acceptsMime(format, type)) LOG.info("chat_image_mime_corrected format={}", format);
+                }
                 case DOCUMENT -> ChatFileContent.validateDocument(format, data);
                 case TEXT -> {
                     var text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data));
@@ -98,6 +105,11 @@ public class ChatFiles {
     }
 
     private static ChatFailure invalid() { return new ChatFailure(ChatError.UNSUPPORTED_FILE); }
+
+    private static ChatFailure invalid(String reason) {
+        LOG.warn("chat_file_rejected reason={}", reason);
+        return invalid();
+    }
 
     String stageGenerated(String owner, byte[] data, Runnable checkActive) {
         if (data.length == 0 || data.length > IMAGE_LIMIT) throw invalid();
@@ -132,9 +144,14 @@ public class ChatFiles {
         try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(data))) {
             var reader = ImageIO.getImageReadersByMIMEType(mime).next();
             try {
-                if (!reader.getOriginatingProvider().canDecodeInput(stream)) throw invalid();
+                if (!reader.getOriginatingProvider().canDecodeInput(stream)) throw invalid("image_content");
                 reader.setInput(stream, true, true);
-                if ((long) reader.getWidth(0) * reader.getHeight(0) > 16_000_000) throw invalid();
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if ((long) width * height > DECODE_PIXELS) {
+                    LOG.warn("chat_file_rejected reason=image_pixels width={} height={}", width, height);
+                    throw invalid();
+                }
                 BufferedImage decoded = reader.read(0);
                 var out = new ByteArrayOutputStream();
                 // Preview and model input use the first frame. Keep the original in private storage.
@@ -152,7 +169,7 @@ public class ChatFiles {
                 reader.dispose();
             }
         } catch (IOException | IllegalArgumentException e) {
-            throw invalid();
+            throw invalid("image_decode");
         } finally {
             decoders.release();
         }
