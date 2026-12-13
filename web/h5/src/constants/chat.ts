@@ -25,6 +25,8 @@ export const CHAT_ERROR = {
   throttled: "TOO_MANY_REQUESTS",
   queueTimeout: "QUEUE_TIMEOUT",
   documentTimeout: "DOCUMENT_TIMEOUT",
+  streamBroken: "STREAM_BROKEN",
+  leaseExpired: "LEASE_EXPIRED",
   modelTimeout: "MODEL_TIMEOUT",
   modelChanged: "MODEL_CHANGED",
   outputLimit: "OUTPUT_LIMIT",

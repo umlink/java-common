@@ -187,6 +187,10 @@ public class OpenAiChatModel implements ChatModel {
                         }
                     } else if (status == 400 && contextLimit(readError(stream))) {
                         failed(ChatError.CONTEXT_LIMIT, providerId);
+                    } else if (status == 429) {
+                        failed(ChatError.TOO_MANY_REQUESTS, providerId);
+                    } else if (status == 408 || status == 504) {
+                        failed(ChatError.MODEL_TIMEOUT, providerId);
                     } else if (status >= 400 && status < 500) {
                         finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, usage(), providerId));
                     } else {

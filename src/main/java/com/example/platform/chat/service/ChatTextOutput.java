@@ -60,15 +60,16 @@ final class ChatTextOutput {
                 if (end.status() == ChatRunStatus.COMPLETED && !output.hasContent) {
                     end = new ChatModel.End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, end.usage(), end.providerId());
                 }
-                boolean preserve = end.status() == ChatRunStatus.COMPLETED || end.error() == ChatError.OUTPUT_LIMIT;
-                if (preserve) output.flush();
-                return new Result(end, preserve ? output.snapshot() : null, output.bytes);
+                boolean flushTail = end.status() == ChatRunStatus.COMPLETED || end.error() == ChatError.OUTPUT_LIMIT;
+                if (flushTail) output.flush();
+                boolean interrupted = end.error() == ChatError.STREAM_BROKEN || end.error() == ChatError.MODEL_TIMEOUT;
+                return new Result(end, flushTail || interrupted ? output.snapshot() : null, output.bytes);
             }
             long now = System.nanoTime();
             output.periodic(now);
             if (now - lastEvent >= settings.modelIdle().toNanos()) {
                 var timeout = new ChatModel.End(ChatRunStatus.INTERRUPTED, ChatError.MODEL_TIMEOUT, null, null);
-                return new Result(timeout, null, output.bytes);
+                return new Result(timeout, output.snapshot(), output.bytes);
             }
         }
     }

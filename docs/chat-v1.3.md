@@ -112,7 +112,7 @@
 | `RUNNING → FAILED` | 明确拒绝 `MODEL_REFUSED`，无有效新增正文或确定性模型错误 `MODEL_ERROR`。 |
 | `RUNNING → INTERRUPTED` | 输出截断、超时、失租、依赖中断或无法确认调用结果。 |
 
-[上游结束原因](../src/main/java/com/example/platform/chat/service/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。超时区分 `DOCUMENT_TIMEOUT` 和 `MODEL_TIMEOUT`。不自动续写或重发生成请求。
+[上游结束原因](../src/main/java/com/example/platform/chat/service/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
 
 ### 租约、收尾和提交结果未知
 
@@ -133,7 +133,7 @@
 
 普通发送和重新生成从空正文、`snapshotSeq=0` 开始。**续写的序号 0 已包含原回复**，只对新增后缀编号和计量。每个任务的 `seq` 从 1 连续递增，与会话内的 `messageSeq` 分开。
 
-- 单一生成线程先合批，再追加正文并编号。只将完整的已编号前缀与其末段序号一起保存。待合批尾段不进快照。正文变化才周期写入，成功或输出截断时先刷尾批再提交最终快照。
+- 单一生成线程先合批，再追加正文并编号。只将完整的已编号前缀与其末段序号一起保存。待合批尾段不进快照。正文变化才周期写入，成功或输出截断时先刷尾批再提交最终快照。生成实例仍持有有效租约时，模型断流或空闲超时也随终态保存已编号前缀。进程退出后只能恢复已提交的快照。
 - [事件流](../src/main/java/com/example/platform/chat/service/ChatRedis.java)使用 `<namespace>:chat:v13:run:<runId>`。增量的 Redis ID 为 `n-0`，每个订阅者从已应用位置独立读。写入和设置过期时间在同一脚本中完成。
 - 仅 `STREAM` 任务在确认终态提交后尽力写通知。用 Redis 自动 ID，避免取消时快照落后于已发增量导致 ID 倒退。通知写入失败不改数据库。
 - 订阅先查归属和主库状态。已终结直接发 `terminal`，仍活跃且已降级返回 204。读取期间定期只查状态以补偿通知丢失。连接不超过令牌剩余时间或订阅时限。

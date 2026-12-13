@@ -42,6 +42,17 @@ class ChatTextOutputTest {
     }
 
     @Test
+    void brokenStreamKeepsPublishedTextBeforeFirstPeriodicSave() throws Exception {
+        when(settings.maxOutputBytes()).thenReturn(1024);
+        when(settings.modelIdle()).thenReturn(Duration.ofSeconds(30));
+        when(call.next(any())).thenReturn(new ChatModel.Delta("已收到"),
+                new ChatModel.End(ChatRunStatus.INTERRUPTED, ChatError.STREAM_BROKEN, null, null));
+        var result = output.read("run", "node", "", call, System.nanoTime(), () -> {});
+        verify(redis).delta("run", 1, "已收到");
+        assertThat(result.snapshot()).isEqualTo(new Snapshot(1, "已收到"));
+    }
+
+    @Test
     void lostSnapshotAcknowledgementReadsTheCommittedVersionWithoutResendingTheDelta() throws Exception {
         when(settings.maxOutputBytes()).thenReturn(1024);
         when(settings.modelIdle()).thenReturn(Duration.ofSeconds(30));

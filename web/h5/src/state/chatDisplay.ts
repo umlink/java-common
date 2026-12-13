@@ -115,6 +115,9 @@ export function runStatus(run: RunState | null, historical?: ChatMessage) {
     case RUN.failed: return "生成失败";
     case RUN.interrupted:
       if (errorCode === CHAT_ERROR.documentTimeout) return "文档处理超时，请减少文档或页数";
+      if (errorCode === CHAT_ERROR.throttled) return "模型请求过多，请稍后重试";
+      if (errorCode === CHAT_ERROR.streamBroken) return "模型响应中断";
+      if (errorCode === CHAT_ERROR.leaseExpired) return "生成服务中断";
       if (errorCode === CHAT_ERROR.modelTimeout) return "模型响应超时";
       if (errorCode === CHAT_ERROR.modelChanged) return "模型或档位已变更，请重新选择";
       if (errorCode === CHAT_ERROR.unsupportedFile) return "文档解析失败，请检查文件格式或加密状态";

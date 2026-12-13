@@ -208,11 +208,19 @@ class Model(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         with self.lock:
             self.requests.append(payload)
+        prompt = payload["messages"][-1]["content"]
+        if prompt in ("fault-429", "fault-408", "fault-504"):
+            self.send_error(int(prompt[-3:]))
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
-            prompt = payload["messages"][-1]["content"]
+            if prompt in ("fault-idle", "fault-eof"):
+                self.emit({"choices": [{"delta": {"content": "已收到"}}]})
+                if prompt == "fault-idle":
+                    time.sleep(5)
+                return
             if prompt == "请按要求汇总以上记录。":
                 result, reason = self.summary_result
                 self.summaries.append((self.headers["Idempotency-Key"], payload))
@@ -287,6 +295,8 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
         "CHAT_JWT_AUDIENCE": AUD,
         "CHAT_JWT_JWK_SET_URI": upstream + "/jwks",
     }
+    if label == "faults":
+        env["CHAT_MODELIDLE"] = "2s"
     if os.environ.get("CHAT_TEST_WORKER_EXIT"):
         env.update({"CHAT_GENERATIONSLOTS": "1", "CHAT_PENDINGSLOTS": "2", "CHAT_PEROWNERRUNS": "1",
                     "CHAT_GENERATIONTIMEOUT": "45s"})
@@ -582,6 +592,24 @@ def exercise_continuation(a, b, owner, stranger):
     print("Continuation: concurrent replay, permission, immutable source, suffix-only SSE, merged history and context.")
 
 
+def exercise_model_faults(a, b, owner):
+    session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
+    endpoint = PREFIX + "/sessions/" + session + "/runs"
+    before = len(Model.requests)
+    for case, reason in [("429", "TOO_MANY_REQUESTS"), ("408", "MODEL_TIMEOUT"), ("504", "MODEL_TIMEOUT"),
+                         ("idle", "MODEL_TIMEOUT"), ("eof", "STREAM_BROKEN")]:
+        data = {"text": "fault-" + case, "clientRequestId": case}
+        run = api(a, endpoint, owner, 202, data)
+        path = PREFIX + "/runs/" + run["runId"]
+        state = until(lambda: api(b, path, owner, 200), lambda r: r["status"] not in ("PENDING", "RUNNING"))
+        assert (state["status"], state["errorCode"]) == ("INTERRUPTED", reason), state
+        if case in ("idle", "eof"):
+            assert (state["snapshotSeq"], state["text"]) == (1, "已收到"), state
+        assert api(b, endpoint, owner, 200, data)["runId"] == run["runId"]
+    assert len(Model.requests) == before + 5
+    print("Model faults: 429, 408, 504, idle timeout and premature EOF classified without replay.")
+
+
 def exercise_empty_answers(a, b, owner):
     session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
     endpoint = PREFIX + "/sessions/" + session + "/runs"
@@ -667,6 +695,7 @@ def exercise_worker_exit(a, b, key, worker):
     assert (lost["status"], lost["errorCode"]) == ("INTERRUPTED", "GENERATION_PAUSED"), lost
     assert len(Model.requests) == 6
     print("Quota loss: queued task without a reservation never reached the model.")
+    return running
 
 
 def exercise_degraded_readiness(healthy, degraded, owner):
@@ -1138,7 +1167,13 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                     from chat_sse_load import measure
                     measure(a, b, jwt(key, "probe"), Model.pause, api, request, frame, until, DB_URL, PREFIX)
                 elif os.environ.get("CHAT_TEST_WORKER_EXIT"):
-                    exercise_worker_exit(a, b, key, processes["a"])
+                    token, path, data, run_id = exercise_worker_exit(a, b, key, processes["a"])
+                    with packaged(root, "restarted", url) as restarted:
+                        state = api(restarted, PREFIX + "/runs/" + run_id, token, 200)
+                        assert (state["status"], state["errorCode"], state["text"]) == ("INTERRUPTED", "LEASE_EXPIRED", "总价")
+                        assert api(restarted, path + "/runs", token, 200, data)["runId"] == run_id
+                        assert len(Model.requests) == 6
+                        print("Restart: committed text retained and same-key replay did not dispatch.")
                 elif os.environ.get("CHAT_TEST_COMPACTION"):
                     from chat_compaction_smoke import exercise
                     disabled = stack.enter_context(packaged(root, "off", url))
@@ -1154,6 +1189,8 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                     exercise_automatic_context(a, b, jwt(key, "auto-context"), stranger)
                     exercise_continuation(a, b, jwt(key, "continuation"), stranger)
                     exercise_empty_answers(a, b, jwt(key, "empty-answers"))
+                    with packaged(root, "faults", url) as faults:
+                        exercise_model_faults(faults, b, jwt(key, "model-faults"))
                     with packaged(root, "degraded", url, redis_port=1) as degraded:
                         exercise_degraded_readiness(a, degraded, owner)
         finally:

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initialRun, reduceRun } from "../src/state/chatRunReducer.ts";
-import { displayMessages, missingImage, savedMessages } from "../src/state/chatDisplay.ts";
+import { displayMessages, missingImage, runStatus, savedMessages } from "../src/state/chatDisplay.ts";
 
 const run = { ...initialRun({ runId: "turn", assistantMessageId: "msg", status: "RUNNING" }), connection: "live" };
 const history = { id: "msg", role: "assistant", runId: "turn", status: "CANCELLED", body: "甲",
@@ -58,4 +58,16 @@ test("a continuation replaces its predecessor and copies the merged reply withou
   const result = { ...run, ...value, status: "COMPLETED", text: "甲乙" };
   const saved = savedMessages([history], [{ value, text: null, replaces: history.runId }], new Map([["answer", result]]));
   assert.deepEqual(saved.map(m => [m.id, m.body, m.finishedAt]), [["answer", "甲乙", null]]);
+});
+
+test("interruption reasons match for current and historical replies", () => {
+  for (const [errorCode, message] of [
+    ["TOO_MANY_REQUESTS", "模型请求过多，请稍后重试"],
+    ["MODEL_TIMEOUT", "模型响应超时"],
+    ["STREAM_BROKEN", "模型响应中断"],
+    ["LEASE_EXPIRED", "生成服务中断"],
+  ]) {
+    assert.equal(runStatus({ ...run, status: "INTERRUPTED", errorCode }), message);
+    assert.equal(runStatus(null, { ...history, status: "INTERRUPTED", errorCode }), message);
+  }
 });
