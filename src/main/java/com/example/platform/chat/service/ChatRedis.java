@@ -24,6 +24,21 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile(ChatSettings.PROFILE)
 public class ChatRedis {
+    private enum Quota {
+        GENERATION("generation", "rate"),
+        COMPACTION("compaction", "compaction-rate"),
+        SUBSCRIPTION("subscription", null),
+        UPLOAD("upload", null);
+
+        private final String slot;
+        private final String rate;
+
+        Quota(String slot, String rate) {
+            this.slot = slot;
+            this.rate = rate;
+        }
+    }
+
     private static final DefaultRedisScript<String> APPEND = new DefaultRedisScript<>("""
             local id = redis.call('XADD', KEYS[1], 'MAXLEN', '=', ARGV[1], ARGV[2],
                                   'type', ARGV[4], 'text', ARGV[5], 'status', ARGV[6], 'error', ARGV[7])
@@ -36,9 +51,9 @@ public class ChatRedis {
             redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
             if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
             local ttl = tonumber(ARGV[3])
-            if ARGV[4] == 'generation' or ARGV[4] == 'compaction' then
+            if #KEYS == 2 then
               redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
-              if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return 0 end
+              if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return 0 end
               redis.call('ZADD', KEYS[2], now + 60000, ARGV[1])
               redis.call('PEXPIRE', KEYS[2], 60001)
             end
@@ -62,42 +77,44 @@ public class ChatRedis {
     private final StringRedisTemplate redis;
     private final RedisConnectionFactory factory;
     private final ChatSettings settings;
+    private final String prefix;
 
     public ChatRedis(StringRedisTemplate redis, RedisConnectionFactory factory, ChatSettings settings) {
         this.redis = redis;
         this.factory = factory;
         this.settings = settings;
+        this.prefix = settings.redisNamespace() + ":chat:v13:";
     }
 
     public void limitUploads(String owner) {
-        reserve(owner, java.util.UUID.randomUUID().toString(), 30, 60_000, "upload");
+        reserve(owner, java.util.UUID.randomUUID().toString(), 30, 60_000, Quota.UPLOAD);
     }
 
     public void reserveRun(String owner, String id) {
         long ttl = Duration.ofSeconds(ChatSettings.QUEUE_SECONDS + 15).plus(settings.generationTimeout()).toMillis();
-        reserve(owner, id, settings.perOwnerRuns(), ttl, "generation");
+        reserve(owner, id, settings.perOwnerRuns(), ttl, Quota.GENERATION);
     }
 
     void reserveCompaction(String owner, String id, long ttl) {
-        reserve(owner, id, 2, ttl, "compaction");
+        reserve(owner, id, 2, ttl, Quota.COMPACTION);
     }
 
     void releaseCompaction(String owner, String id, boolean unused) {
-        release(owner, id, "compaction", unused);
+        release(owner, id, Quota.COMPACTION, unused);
     }
 
     public void reserveSubscription(String owner, String id, long ttl) {
-        reserve(owner, id, settings.perOwnerStreams(), ttl, "subscription");
+        reserve(owner, id, settings.perOwnerStreams(), ttl, Quota.SUBSCRIPTION);
     }
 
-    private void reserve(String owner, String id, int max, long ttl, String type) {
+    private void reserve(String owner, String id, int max, long ttl, Quota quota) {
         try {
             // The deployment gate is not in the account hash slot; the worker rechecks before the call.
-            if (("generation".equals(type) || "compaction".equals(type)) && !admissionOpen()) {
+            if ((quota == Quota.GENERATION || quota == Quota.COMPACTION) && !admissionOpen()) {
                 throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
             }
-            var result = redis.execute(RESERVE, List.of(slots(owner, type), rate(owner, type)), id,
-                    Integer.toString(max), Long.toString(ttl), type, Integer.toString(settings.requestsPerMinute()));
+            var result = redis.execute(RESERVE, quotaKeys(owner, quota), id,
+                    Integer.toString(max), Long.toString(ttl), Integer.toString(settings.requestsPerMinute()));
             if (result == null || result < 0) {
                 throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
             }
@@ -110,37 +127,37 @@ public class ChatRedis {
     }
 
     private boolean admissionOpen() {
-        String gateValue = redis.opsForValue().get(gate());
+        String gateValue = redis.opsForValue().get(prefix + "admission");
         return !"PAUSED".equals(gateValue) && (!settings.requireHardQuota() || "OPEN".equals(gateValue));
     }
 
     boolean mayStartRun(String owner, String id) {
-        return mayStart(owner, id, "generation");
+        return mayStart(owner, id, Quota.GENERATION);
     }
 
     boolean mayStartCompaction(String owner, String id) {
-        return mayStart(owner, id, "compaction");
+        return mayStart(owner, id, Quota.COMPACTION);
     }
 
-    private boolean mayStart(String owner, String id, String type) {
+    private boolean mayStart(String owner, String id, Quota quota) {
         try {
-            return admissionOpen() && Boolean.TRUE.equals(redis.execute(RESERVED, List.of(slots(owner, type)), id));
+            return admissionOpen() && Boolean.TRUE.equals(redis.execute(RESERVED, List.of(account(owner, quota.slot)), id));
         } catch (DataAccessException ex) {
             return false;
         }
     }
 
     public void releaseRun(String owner, String id, boolean releaseFrequency) {
-        release(owner, id, "generation", releaseFrequency);
+        release(owner, id, Quota.GENERATION, releaseFrequency);
     }
 
     public void releaseSubscription(String owner, String id) {
-        release(owner, id, "subscription", false);
+        release(owner, id, Quota.SUBSCRIPTION, false);
     }
 
-    private void release(String owner, String id, String type, boolean releaseFrequency) {
+    private void release(String owner, String id, Quota quota, boolean releaseFrequency) {
         try {
-            redis.execute(RELEASE, List.of(slots(owner, type), rate(owner, type)), id, Boolean.toString(releaseFrequency));
+            redis.execute(RELEASE, quotaKeys(owner, quota), id, Boolean.toString(releaseFrequency));
         } catch (DataAccessException ignored) {
             // The reservation expires even if Redis is unavailable during cleanup.
         }
@@ -193,19 +210,16 @@ public class ChatRedis {
     }
 
     private String stream(String run) {
-        return settings.redisNamespace() + ":chat:v13:run:" + run;
+        return prefix + "run:" + run;
     }
 
-    private String gate() {
-        return settings.redisNamespace() + ":chat:v13:admission";
+    private String account(String owner, String suffix) {
+        return prefix + "account:{" + owner + "}:" + suffix;
     }
 
-    private String slots(String owner, String type) {
-        return settings.redisNamespace() + ":chat:v13:account:{" + owner + "}:" + type;
-    }
-
-    private String rate(String owner, String type) {
-        return slots(owner, "compaction".equals(type) ? "compaction-rate" : "rate");
+    private List<String> quotaKeys(String owner, Quota quota) {
+        String slot = account(owner, quota.slot);
+        return quota.rate == null ? List.of(slot) : List.of(slot, account(owner, quota.rate));
     }
 
     public record Event(String id, String type, String text) {}

@@ -100,7 +100,7 @@ flowchart LR
 
 ## 文本对话 API
 
-1. 启用 `chat`，配置 MySQL 和 Redis。共用聊天表的副本使用相同的 Redis 与 `CHAT_REDIS_NAMESPACE`。命名空间为 1～64 个 ASCII 字母、数字或 `._:-`。
+1. 启用 `chat`，配置 MySQL 和 Redis。共用聊天表的实例使用相同的 Redis 与 `CHAT_REDIS_NAMESPACE`。命名、用途和过期策略见 [Redis Key 规范与清单](docs/rule/infrastructure.md#redis-key-规范与清单)。
 2. 设置用户 JWT 的 `CHAT_JWT_ISSUER`、`CHAT_JWT_AUDIENCE`。外部认证填写 `CHAT_JWT_JWK_SET_URI`，内置登录同时启用 `h5-auth`。
 3. 设置完整的 HTTPS 流式 Chat Completions 地址、模型名和凭证（`CHAT_MODEL_URL`、`CHAT_MODEL`、`CHAT_MODEL_API_KEY`）。使用[示例配置](config/application.example.yml)时填写 `chat.model-url` 和 `chat.model` 或移除空值键。本机测试可对 `127.0.0.1`、`localhost` 使用 HTTP。
 4. 默认要求硬额度（`chat.require-hard-quota=true`）。确认主库、Redis 和供应商或网关硬额度后，将 Redis 键 `<namespace>:chat:v13:admission` 设为 `OPEN`。设为 `PAUSED` 后不再受理新生成，已排队的任务也无法通过调用前的检查。已发出的上游请求可能继续计费。

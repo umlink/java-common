@@ -1,5 +1,6 @@
 package com.example.platform.user.config;
 
+import com.example.platform.infrastructure.RedisNamespace;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -14,7 +15,7 @@ public record H5AuthSettings(String issuer, String audience, String privateKey, 
         if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()
                 || privateKey == null || !privateKey.startsWith("file:")
                 || publicKey == null || !publicKey.startsWith("file:")
-                || redisNamespace == null || !redisNamespace.matches("[a-zA-Z0-9._:-]{1,64}")) {
+                || !RedisNamespace.isValid(redisNamespace)) {
             throw new IllegalArgumentException("H5 auth requires issuer, audience, file-based keys and a Redis namespace");
         }
     }

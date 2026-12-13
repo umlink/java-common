@@ -1,5 +1,6 @@
 package com.example.platform.chat.config;
 
+import com.example.platform.infrastructure.RedisNamespace;
 import java.net.URI;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -32,7 +33,7 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
     public static final int MAX_TITLE_CODE_POINTS = 120;
 
     public ChatSettings {
-        if (redisNamespace == null || !redisNamespace.matches("[a-zA-Z0-9._:-]{1,64}")) {
+        if (!RedisNamespace.isValid(redisNamespace)) {
             throw new IllegalArgumentException("chat.redis-namespace must identify this deployment");
         }
         URI uri = URI.create(modelUrl);

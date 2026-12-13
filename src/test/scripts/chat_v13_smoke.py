@@ -30,8 +30,9 @@ if not re.fullmatch(r"jdbc:mysql://127\.0\.0\.1:\d+/[a-zA-Z0-9_]+_test", DB_URL)
 REDIS_PORT = int(os.environ["CHAT_TEST_REDIS_PORT"])
 JAR = str(Path(sys.argv[1]).resolve(strict=True))
 JAVA = str(Path(os.environ["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in os.environ else "java"
-NAMESPACE = "ittest-" + uuid.uuid4().hex
-GATE = NAMESPACE + ":chat:v13:admission"
+NAMESPACE = "ittest-" + uuid.uuid4().hex + ":chat_demo"
+CHAT_KEYS = NAMESPACE + ":chat:v13:"
+GATE = CHAT_KEYS + "admission"
 ISSUER = "https://chat-it.example.test"
 AUD = "chat-integration"
 PREFIX = "/api/chat/h5"
@@ -52,6 +53,17 @@ def redis(*parts):
         data = conn.recv(1024)
         assert data[:1] in (b"+", b":"), data
         return data
+
+
+def account_keys(subject):
+    fields = (ISSUER.encode(), subject.encode())
+    owner = hashlib.sha256(b"".join(len(x).to_bytes(4, "big") + x for x in fields)).hexdigest()
+    return CHAT_KEYS + "account:{" + owner + "}:"
+
+
+def check_temporary_key(key, kind):
+    assert redis("TYPE", key) == b"+" + kind.encode() + b"\r\n", key
+    assert int(redis("PTTL", key)[1:]) > 0, key
 
 
 def b64(value):
@@ -328,7 +340,7 @@ def utc_time(value):
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S" + (".%f" if "." in value else ""))
 
 
-def scenario(a, b, owner, stranger, stream_log):
+def scenario(a, b, owner, stranger, stream_log, account):
     def state(base, rid, token=owner, status=200):
         return api(base, PREFIX + "/runs/" + rid, token, status)
 
@@ -359,6 +371,9 @@ def scenario(a, b, owner, stranger, stream_log):
         assert reader.status == 200
         initial = frame(reader)
         assert initial["event"] == "delta" and initial["id"] == "1" and initial["data"]["text"] == "总价"
+        check_temporary_key(CHAT_KEYS + "run:" + rid, "stream")
+        for suffix in ("generation", "rate", "subscription"):
+            check_temporary_key(account + suffix, "zset")
         trace_id = reader.headers["X-Trace-Id"]
         assert trace_id and not access_logs(trace_id)
     running = state(b, rid)
@@ -643,9 +658,7 @@ def exercise_worker_exit(a, b, key, worker):
         until(lambda: len(Model.requests), lambda n: n == 6)
         queued = submit("lost-slot", b)
         assert state(queued)["status"] == "PENDING"
-        fields = (ISSUER.encode(), b"lost-slot")
-        owner = hashlib.sha256(b"".join(len(x).to_bytes(4, "big") + x for x in fields)).hexdigest()
-        slot = NAMESPACE + ":chat:v13:account:{" + owner + "}:generation"
+        slot = account_keys("lost-slot") + "generation"
         assert redis("ZREM", slot, queued[3]) == b":1\r\n"
     finally:
         Model.pause.set()
@@ -682,7 +695,7 @@ def exercise_degraded_readiness(healthy, degraded, owner):
         run = api(healthy, send, owner, 202, {"text": "快照回退", "clientRequestId": "snapshot"})
         path = PREFIX + "/runs/" + run["runId"]
         until(lambda: api(healthy, path, owner, 200), lambda state: state["snapshotSeq"] == 1)
-        redis("SET", NAMESPACE + ":chat:v13:run:" + run["runId"], "fixture", "EX", "15")
+        redis("SET", CHAT_KEYS + "run:" + run["runId"], "fixture", "EX", "15")
         Model.pause.set()
         state = until(lambda: api(degraded, path, owner, 200), lambda value: value["status"] == "COMPLETED")
         assert state["deliveryMode"] == "SNAPSHOT_ONLY" and state["text"] == "总价不是100元", state
@@ -691,7 +704,7 @@ def exercise_degraded_readiness(healthy, degraded, owner):
         Model.pause.set()
 
 
-def exercise_inputs(a, b, key, owner, stranger):
+def exercise_inputs(a, b, key, owner, stranger, account):
     with request(a, "/v3/api-docs", None) as response:
         assert response.status == 200
         spec = json.load(response)
@@ -796,6 +809,7 @@ def exercise_inputs(a, b, key, owner, stranger):
         else:
             raise AssertionError("invalid upload accepted")
     text = upload("hello.txt", "text/plain", b"fixture-value")
+    check_temporary_key(account + "upload", "zset")
     source = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
     image = upload("test.png", "image/png", source)
@@ -844,7 +858,7 @@ def exercise_inputs(a, b, key, owner, stranger):
     assert api(b, start, owner, 400, {**data, "clientRequestId": "disabled"}) == "MODEL_CHANGED"
     assert api(b, start, owner, 200, data)["id"] == session
     api(a, path, admin, 200, body, "PUT")
-    exercise_documents(a, b, model, owner, stranger, upload)
+    exercise_documents(a, b, model, owner, stranger, upload, account)
     api(b, PREFIX + f"/sessions/{session}/delete", owner, 200, {})
     api(a, access, owner, 404)
     api(b, PREFIX + f"/attachments/{text}/access?purpose=download", owner, 404)
@@ -853,7 +867,7 @@ def exercise_inputs(a, b, key, owner, stranger):
     return url, original, download
 
 
-def exercise_documents(a, b, model, owner, stranger, upload):
+def exercise_documents(a, b, model, owner, stranger, upload, account):
     assert {"pdf", "docx", "xlsx", "epub"} <= set(model["fileTypes"]["documents"])
     pdf = b"%PDF-1.4\nfixture\n%%EOF"
     package = BytesIO()
@@ -904,9 +918,13 @@ def exercise_documents(a, b, model, owner, stranger, upload):
     compact = {"clientRequestId": "docs", "modelId": "default", "modelVersion": default["modelVersion"]}
     assert api(a, path + "/compact", owner, 400, compact) == "CONFIRM_PROVIDER"
     assert not Model.summaries
-    Model.summary_gate.set()
     uploads = len(Model.uploads)
     receipt = api(a, path + "/compact", owner, 202, dict(compact, allowProviderChange=True))
+    try:
+        check_temporary_key(account + "compaction", "zset")
+        check_temporary_key(account + "compaction-rate", "zset")
+    finally:
+        Model.summary_gate.set()
     until(lambda: api(b, receipt["statusUrl"], owner, 200), lambda r: r["status"] == "COMPLETED")
     assert len(Model.summaries) == 1 and len(Model.uploads) == uploads
     summary_input = Model.summaries[-1][1]["messages"]
@@ -1018,6 +1036,10 @@ def exercise_native_auth(a, b, key, stream_log):
     assert cookie and all(part.lower() in cookie.lower() for part in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/api/user/h5"))
     assert privileged not in cookie and owner["accessToken"] not in cookie
     raw = cookie.split(";", 1)[0]
+    auth = NAMESPACE + ":h5:auth:"
+    session_key = auth + "session:" + hashlib.sha256(b"session\0" + raw.split("=", 1)[1].encode()).hexdigest()
+    check_temporary_key(session_key, "string")
+    check_temporary_key(auth + "limit:" + hashlib.sha256(b"address\0" + b"127.0.0.1").hexdigest(), "string")
     restored, _ = access(b, "/session", raw)
     assert owner["userId"] == restored["userId"]
     with request(a, "/chat/", None, accept="text/html") as page:
@@ -1032,12 +1054,14 @@ def exercise_native_auth(a, b, key, stream_log):
     with request(a, PREFIX + "/not-a-route", owner["accessToken"]) as missing:
         assert missing.status == 404, missing.status
     assert api(a, admin, owner["accessToken"], 401, creds[0]) == "UNAUTHENTICATED"
-    scenario(a, b, restored["accessToken"], stranger["accessToken"], stream_log)
+    account = account_keys(restored["userId"])
+    scenario(a, b, restored["accessToken"], stranger["accessToken"], stream_log, account)
     exercise_first_message(a, b, restored["accessToken"], stranger["accessToken"])
     if INPUTS:
-        issued = exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"])
+        issued = exercise_inputs(a, b, key, restored["accessToken"], stranger["accessToken"], account)
         exercise_generation(a, b, key, stranger["accessToken"], restored["accessToken"])
     _, cleared = access(b, "/logout", raw)
+    assert redis("EXISTS", session_key) == b":0\r\n"
     assert cleared and "Max-Age=0" in cleared
     access(a, "/session", raw, status=401)
     print("Native auth: scoped admin creation, inaccessible registration, one login across JARs, cookie attributes and revocation, H5 assets.")
@@ -1122,7 +1146,7 @@ with tempfile.TemporaryDirectory(prefix="java-chat-it-") as tmp:
                 else:
                     owner = jwt(key, "owner")
                     stranger = jwt(key, "stranger")
-                    scenario(a, b, owner, stranger, stream_log)
+                    scenario(a, b, owner, stranger, stream_log, account_keys("owner"))
                     exercise_first_message(a, b, owner, stranger)
                     exercise_automatic_context(a, b, jwt(key, "auto-context"), stranger)
                     exercise_continuation(a, b, jwt(key, "continuation"), stranger)

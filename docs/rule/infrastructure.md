@@ -8,6 +8,30 @@
 - 部署配置统一绑定同进程共享连接。优先复用 Spring 管理的连接池和客户端。确需多套时用独立属性前缀、命名 Bean 和显式注入。多数据源明确各自的事务管理器、Mapper 和迁移范围。
 - 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
+## Redis Key 规范与清单
+
+- 按 `<namespace>:<模块>[:<版本>]:<资源>[:<标识>][:<用途>]` 命名。固定段用小写英文，多词用 `-`，层级用 `:`。版本仅用于区分不兼容的数据格式，保留现有 `v13` 和无版本的 `h5:auth`。
+- [命名空间](../../src/main/java/com/example/platform/infrastructure/RedisNamespace.java)为 1～64 个 ASCII 字母、数字或 `._:-`。不同环境使用不同前缀，例如 `demo:dev`。聊天配置为 `chat.redis-namespace`，默认读取 `CHAT_REDIS_NAMESPACE`。登录配置 `h5-auth.redis-namespace` 默认沿用聊天命名空间。改前缀会隔离原有会话、额度、事件流和准入开关。
+- Key 由所属模块统一构造，调用方传业务参数。账号、地址和会话令牌使用摘要。同一 Lua 脚本操作的多个 Key 保留同一个 `{owner}` 标签，花括号是实际键名的一部分。
+- 新增或变更 Key 时同步此表，明确读写方、数据类型、过期与释放方式。临时数据随写入设置 TTL。改名、改类型或改摘要算法前确认旧数据兼容和回退方式。
+
+下表省略 `<namespace>:`。以 `demo:dev` 为例，按 `demo:dev:chat:v13:run:*` 查看对话事件流，按 `demo:dev:h5:auth:session:*` 查看登录会话。`<id>` 为任务 ID，`owner` 是[签发方与用户主体的摘要](../../src/main/java/com/example/platform/chat/domain/ChatIdentity.java)。聊天由 [ChatRedis](../../src/main/java/com/example/platform/chat/service/ChatRedis.java) 管理，登录由 [H5SessionService](../../src/main/java/com/example/platform/user/service/H5SessionService.java) 管理。
+
+| Key | 类型与用途 | 有效期与清理 |
+| --- | --- | --- |
+| `chat:v13:admission` | String，生成与压缩准入 | 部署方设置 `OPEN` 或 `PAUSED`，应用只读，不修改 TTL。默认缺失时拒绝新调用 |
+| `chat:v13:run:<id>` | Stream，增量与终态通知，最多 512 条 | 每次写增量续期 600 秒，写完成通知后 120 秒，其他终态通知后 60 秒。丢失时从 MySQL 恢复 |
+| `chat:v13:account:{owner}:generation` | ZSet，生成并发名额 | 排队 30 秒加生成时限再加 15 秒，默认 165 秒。执行退出或排队终止时释放 |
+| `chat:v13:account:{owner}:rate` | ZSet，生成频率 | 60 秒滑动窗口，回滚或重复命中时释放多余预留 |
+| `chat:v13:account:{owner}:compaction` | ZSet，压缩并发名额 | 从申请起计 `chat.compaction.timeout`，默认 30 秒。未执行或执行退出时释放 |
+| `chat:v13:account:{owner}:compaction-rate` | ZSet，压缩频率 | 独立的 60 秒滑动窗口，未使用的预留按受理结果释放 |
+| `chat:v13:account:{owner}:subscription` | ZSet，SSE 订阅名额 | 令牌剩余时间与订阅时限取较短者，再加 5 秒。连接结束时释放 |
+| `chat:v13:account:{owner}:upload` | ZSet，上传频率 | 60 秒滑动窗口，按时间移除 |
+| `h5:auth:session:<hash>` | String，以令牌摘要索引用户 ID | 固定 7 天，退出或再次登录时删除原会话 |
+| `h5:auth:limit:<hash>` | String，分别按地址、账号与地址的组合计数 | 首次计数起 60 秒，后续递增不续期 |
+
+**ZSet 的成员有效期与 Key 过期时间分开管理。** 成员为任务、订阅或上传的唯一标识，分数是按 Redis 时间计算的到期毫秒时间戳。申请时原子清理过期成员并检查额度。表中时限针对成员。`rate` 和 `compaction-rate` 每次写入设置 60 秒加 1 毫秒的 TTL。其余 ZSet 在剩余 TTL 短于新成员有效期时，设置为新成员有效期加 1 秒。判断任务是否仍有名额须检查该成员，详见[准入与额度释放](../chat-v1.3.md#准入与额度释放)。
+
 ## MyBatis-Plus 与分页
 
 - Boot 4 Starter 和 `mybatis-plus-jsqlparser` 同版管理。应用共用一套 MyBatis-Plus 自动配置，业务 profile 通过 `@MapperScan` 注册本模块接口。
