@@ -130,12 +130,20 @@ export function ChatMessageList({ replyActions, api, onReference, canReferenceIm
     const node = viewport.current;
     const messages = content.current;
     if (!node || !messages) return;
-    let following = true;
+    let following = false;
+    const setFollowing = (next: boolean) => {
+      if (following === next) return;
+      following = next;
+      // Native anchoring can move scrollTop up as history placeholders shrink,
+      // which looks like a reader scrolling away from the latest reply.
+      node.style.overflowAnchor = following ? "none" : "";
+    };
+    setFollowing(true);
     let previousTop = node.scrollTop;
     const updateFollowing = () => {
       const top = node.scrollTop;
-      if (node.scrollHeight - node.clientHeight - top <= 1) following = true;
-      else if (top < previousTop) following = false;
+      if (node.scrollHeight - node.clientHeight - top <= 1) setFollowing(true);
+      else if (top < previousTop) setFollowing(false);
       trackAnchor(node, following);
       previousTop = top;
     };
@@ -154,7 +162,7 @@ export function ChatMessageList({ replyActions, api, onReference, canReferenceIm
       }
     };
     const pauseSelection = () => {
-      if (selected(node)) following = false;
+      if (selected(node)) setFollowing(false);
     };
     document.addEventListener("selectionchange", pauseSelection);
     node.addEventListener("scroll", updateFollowing);
@@ -164,6 +172,7 @@ export function ChatMessageList({ replyActions, api, onReference, canReferenceIm
     observer.observe(node);
     return () => {
       observer.disconnect();
+      node.style.overflowAnchor = "";
       document.removeEventListener("selectionchange", pauseSelection);
       node.removeEventListener("scroll", updateFollowing);
     };
