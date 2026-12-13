@@ -126,7 +126,7 @@ public class ChatFiles {
         return id;
     }
 
-    // Decode only after checking the declared dimensions. Re-encode model input without EXIF.
+    // Bound decoded memory through source subsampling. Re-encode model input without EXIF.
     byte[] image(byte[] data, String mime, boolean forModel) {
         return image(data, mime, forModel, forModel);
     }
@@ -148,11 +148,14 @@ public class ChatFiles {
                 reader.setInput(stream, true, true);
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
-                if ((long) width * height > DECODE_PIXELS) {
-                    LOG.warn("chat_file_rejected reason=image_pixels width={} height={}", width, height);
-                    throw invalid();
+                // Phone originals can exceed 16 MP. Subsample during decoding, preserving the stored original.
+                int sample = 1;
+                while (((width + (long) sample - 1) / sample) * ((height + (long) sample - 1) / sample) > DECODE_PIXELS) {
+                    sample++;
                 }
-                BufferedImage decoded = reader.read(0);
+                var parameters = reader.getDefaultReadParam();
+                parameters.setSourceSubsampling(sample, sample, 0, 0);
+                BufferedImage decoded = reader.read(0, parameters);
                 var out = new ByteArrayOutputStream();
                 // Preview and model input use the first frame. Keep the original in private storage.
                 String format = forModel && mime.equals("image/jpeg") ? "jpeg" : "png";

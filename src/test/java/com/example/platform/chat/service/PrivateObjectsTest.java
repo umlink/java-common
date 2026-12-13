@@ -42,14 +42,72 @@ import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
     @Test
-    void imageSizeLimitStillAppliesAfterMimeCompatibility() throws Exception {
+    void phonePhotoKeepsOriginalAndBoundsPreviewAndModelInput() throws Exception {
+        var mapper = mock(ChatInputMapper.class);
+        var objects = mock(PrivateObjects.class);
+        var models = mock(ChatModels.class);
+        when(mapper.publish(anyString())).thenReturn(1);
+        when(models.list(false)).thenReturn(List.of(new ChatModels.Choice("default", "model", "provider", "v1",
+                true, false, List.of(), "text", null, ChatFileType.Formats.enabled(true, false, false))));
+        var files = new ChatFiles(mapper, config("http://rustfs:9000", "https://files.example.test"),
+                objects, mock(ChatRedis.class), models);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(5712, 4284, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+            var original = bytes.toByteArray();
+            assertThat(original.length).isLessThan(ChatFiles.IMAGE_LIMIT);
+            var result = files.upload("owner", "IMG_7755.jpeg", "image/jpeg", new ByteArrayInputStream(original));
+            assertThat(result.byteSize()).isEqualTo(original.length);
+            var stored = ArgumentCaptor.forClass(byte[].class);
+            var thumbnail = ArgumentCaptor.forClass(byte[].class);
+            verify(objects).write(any(Stored.class), stored.capture(), thumbnail.capture());
+            assertThat(stored.getValue()).isEqualTo(original);
+            var preview = ImageIO.read(new ByteArrayInputStream(thumbnail.getValue()));
+            assertThat(preview.getWidth()).isEqualTo(640);
+            assertThat(preview.getHeight()).isEqualTo(480);
+            var model = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", true)));
+            assertThat((long) model.getWidth() * model.getHeight()).isLessThanOrEqualTo(16_000_000);
+            assertThat(model.getWidth()).isEqualTo(2856);
+            assertThat(model.getHeight()).isEqualTo(2142);
+            assertThat(original).isEqualTo(bytes.toByteArray());
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
+    void fortyEightMegapixelPortraitIsSubsampledBeforeDecoding() throws Exception {
         var files = new ChatFiles(null, null, null, null, null);
         try {
             var bytes = new ByteArrayOutputStream();
-            ImageIO.write(new BufferedImage(6048, 4032, BufferedImage.TYPE_INT_RGB), "jpeg", bytes);
+            ImageIO.write(new BufferedImage(6048, 8064, BufferedImage.TYPE_BYTE_GRAY), "jpeg", bytes);
+            var original = bytes.toByteArray();
+            var preview = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", false)));
+            assertThat(preview.getWidth()).isEqualTo(480);
+            assertThat(preview.getHeight()).isEqualTo(640);
+            var model = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", true)));
+            assertThat(model.getWidth()).isEqualTo(3024);
+            assertThat(model.getHeight()).isEqualTo(4032);
+            assertThat(original).isEqualTo(bytes.toByteArray());
+        } finally {
+            files.close();
+        }
+    }
+
+    @Test
+    void imageAboveSixtyFourMegapixelsIsAcceptedWithoutFullResolutionDecode() throws Exception {
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(12000, 6000, BufferedImage.TYPE_BYTE_GRAY), "jpeg", bytes);
             var original = bytes.toByteArray();
             assertThat(original.length).isLessThan(ChatFiles.IMAGE_LIMIT);
-            assertThatThrownBy(() -> files.image(original, "image/jpeg", false)).isInstanceOf(ChatFailure.class);
+            var preview = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", false)));
+            assertThat(preview.getWidth()).isEqualTo(640);
+            assertThat(preview.getHeight()).isEqualTo(320);
+            var model = ImageIO.read(new ByteArrayInputStream(files.image(original, "image/jpeg", true)));
+            assertThat(model.getWidth()).isEqualTo(4000);
+            assertThat(model.getHeight()).isEqualTo(2000);
             assertThat(original).isEqualTo(bytes.toByteArray());
         } finally {
             files.close();
