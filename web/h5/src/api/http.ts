@@ -3,6 +3,11 @@ import type { Decoder } from "./decode.ts";
 
 export const REQUEST_TIMEOUT_MS = 12_000;
 
+export function newRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+}
+
 export function combineSignals(first: AbortSignal, second: AbortSignal): AbortSignal {
   if (typeof AbortSignal.any === "function") return AbortSignal.any([first, second]);
   if (first.aborted) return first;

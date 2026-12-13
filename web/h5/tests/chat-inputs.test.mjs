@@ -125,3 +125,12 @@ test("only local development maps signed file links to the pinned proxy without 
   }
   assert.throws(() => access({ ...link, url: "http://localhost:9443" + path }));
 });
+
+test("same-host signed files use the page transport and preserve signature bytes", t => {
+  globalThis.location = { origin: "http://101.34.52.229:8088" };
+  t.after(() => { delete globalThis.location; });
+  const path = "/chat-files/chat/uploads/abc?X-Amz-Signature=a%2Fb";
+  assert.equal(access({ url: "http://101.34.52.229:8088" + path, expiresAt: "2026-12-13T00:00:00Z" }).url, path);
+  assert.equal(access({ url: "https://files.example.com" + path, expiresAt: "2026-12-13T00:00:00Z" }).url, "https://files.example.com" + path);
+  assert.throws(() => access({ url: "http://other.invalid" + path, expiresAt: "2026-12-13T00:00:00Z" }));
+});

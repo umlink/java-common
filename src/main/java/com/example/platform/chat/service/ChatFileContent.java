@@ -24,6 +24,7 @@ final class ChatFileContent {
         // Source files are validated as UTF-8 and served as plain text, including HTML and scripts.
         if (type.kind() == ChatFileType.Kind.TEXT && mime.equals("text/plain")) return true;
         return switch (type) {
+            case JPEG -> mime.equals("image/jpg") || mime.equals("image/pjpeg");
             case TEXT -> mime.startsWith("text/") || mime.startsWith("application/x-")
                     || mime.equals("application/javascript") || mime.equals("application/xml")
                     || mime.equals("application/yaml") || mime.equals("video/mp2t");

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CHAT_ERROR, CONNECTION, OUTPUT, RUN, isActive } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
-import { combineSignals, HttpError } from "../api/http";
+import { newRequestId, combineSignals, HttpError } from "../api/http";
 import { followChatRun } from "./followChatRun";
 import { initialRun, matchesResult, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
@@ -194,7 +194,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       : op.kind === "regenerate" ? "原问题、原附件及历史文字（可能包含附件信息）"
       : "当前输入、所选附件及历史文字（可能包含附件信息）";
     if (!window.confirm("本次将向 " + provider + " 发送" + material + "。确认发送？")) return null;
-    const key = crypto.randomUUID();
+    const key = newRequestId();
     if (op.kind === "regenerate") return { ...op, key, options: { ...options, allowProviderChange: true } };
     return op.options ? { ...op, key, options: { ...op.options, allowProviderChange: true } } : null;
   }
@@ -260,10 +260,10 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
   }
 
   const send = (text: string, files: ChatFile[], options?: SendOptions) => execute(pending?.kind === "send"
-    ? pending : { kind: "send", text, files, options, key: crypto.randomUUID() });
+    ? pending : { kind: "send", text, files, options, key: newRequestId() });
   const regenerate = (runId: string, options?: RetryOptions, continuation = false) =>
     execute(pending?.kind === "regenerate" ? pending
-      : { kind: "regenerate", runId, options, continuation, key: crypto.randomUUID() });
+      : { kind: "regenerate", runId, options, continuation, key: newRequestId() });
 
   async function stop() {
     const ctl = scope.current;

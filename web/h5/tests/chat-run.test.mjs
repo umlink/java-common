@@ -266,3 +266,10 @@ test("terminal notice stops live rendering until the authoritative query resolve
   assert.equal(state.text, "甲");
   assert.equal(state.connection, "closed");
 });
+
+test("request keys remain available without secure-context randomUUID", async () => {
+  const { newRequestId } = await import("../src/api/http.ts");
+  const keys = Array.from({ length: 128 }, newRequestId);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const key of keys) assert.match(key, /^[a-f0-9]{32}$/);
+});

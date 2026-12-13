@@ -140,10 +140,11 @@ declare const __LOCAL_FILES__: boolean;
 export function access(value: unknown) {
   const x = object(value);
   const url = new URL(string(x.url));
-  if (url.protocol !== "https:") throw new Error("Invalid file origin");
+  const sameOrigin = typeof location !== "undefined" && url.origin === location.origin;
+  if (url.protocol !== "https:" && !(sameOrigin && url.protocol === "http:")) throw new Error("Invalid file origin");
   const local = typeof __LOCAL_FILES__ !== "undefined" && __LOCAL_FILES__ && url.origin === "https://localhost:9443"
     && url.pathname.startsWith("/chat-files/chat/");
-  return { url: local ? url.pathname + url.search : url.href, expiresAt: Date.parse(string(x.expiresAt)) };
+  return { url: local || sameOrigin ? url.pathname + url.search : url.href, expiresAt: Date.parse(string(x.expiresAt)) };
 }
 
 function modelInfo(x: Record<string, unknown>) {

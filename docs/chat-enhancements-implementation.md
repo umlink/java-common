@@ -46,6 +46,8 @@ H5 路径相对 `/api/chat/h5`，使用 Bearer 令牌。账号取自已验证的
 
 ## 4. 文件与资源
 
+JPEG 上传接受标准 `image/jpeg` 及 `image/jpg`、`image/pjpeg` 别名，保存时统一为 `image/jpeg`。仍校验扩展名与真实图片内容，大小和像素限制见下表。
+
 每轮最多 4 件，合计 10 MiB。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式、数量与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
 
 | 类型 | 单个上限 | 发给模型的内容 |

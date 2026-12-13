@@ -77,9 +77,10 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
     }
 
     public record Storage(String bucket, String region, URI endpoint, URI domain, String prefix,
-                          String accessKeyId, String accessKeySecret, @DefaultValue("15s") Duration timeout) {
+                          String accessKeyId, String accessKeySecret, @DefaultValue("15s") Duration timeout,
+                          @DefaultValue("false") boolean allowInsecureHttp) {
         public Storage {
-            if (!origin(endpoint, true) || !origin(domain, false)
+            if (!origin(endpoint, true, false) || !origin(domain, false, allowInsecureHttp)
                     || bucket == null || !bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
                     || region == null || region.isBlank() || prefix == null || !prefix.matches("[a-zA-Z0-9_-]{1,100}")
                     || accessKeyId == null || accessKeyId.isBlank() || accessKeySecret == null || accessKeySecret.isBlank()
@@ -88,12 +89,12 @@ public record ChatCatalog(Map<String, Target> targets, String defaultProvider, b
             }
         }
 
-        // Only the private Compose hop and loopback tests may use plain HTTP.
-        private static boolean origin(URI uri, boolean internal) {
+        // Public HTTP requires an explicit deployment opt-in. The private hop stays restricted.
+        private static boolean origin(URI uri, boolean internal, boolean allowInsecureHttp) {
             if (uri == null || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null
                     || uri.getFragment() != null || !uri.getPath().isEmpty() && !uri.getPath().equals("/")) return false;
-            return "https".equals(uri.getScheme()) || internal && "http".equals(uri.getScheme())
-                    && List.of("rustfs", "localhost", "127.0.0.1").contains(uri.getHost());
+            return "https".equals(uri.getScheme()) || "http".equals(uri.getScheme())
+                    && (allowInsecureHttp || internal && List.of("rustfs", "localhost", "127.0.0.1").contains(uri.getHost()));
         }
 
         @Override public String toString() { return "Storage[private]"; }

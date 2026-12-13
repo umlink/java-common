@@ -81,3 +81,5 @@ docker compose -f compose.yaml -f compose.rustfs.yaml ps
 - 已有阿里云 OSS 数据时，先暂停上传和附件发送，等待在途任务完成并停旧实例。保留数据库记录，按原对象键复制原件并为图片补齐上述缩略图，核对数量与校验和，再统一切换实例。未使用过附件时可跳过。没有自动搬迁或双写。需回退时先停写并核对切换后的新增数据，避免出现数据库引用缺失。
 
 参考 [RustFS Docker 部署](https://docs.rustfs.com/en/installation/container/docker) 和 [AWS Java SDK 预签名](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/examples-s3-presign.html)。
+
+经明确授权采用 HTTP 同源网关时，需显式启用 `chat.catalog.storage.allow-insecure-http`，默认关闭。配置与验证见[服务器部署](server-deployment.md#本次-http-配置)。

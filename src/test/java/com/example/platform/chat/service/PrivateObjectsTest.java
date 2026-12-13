@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.domain.ChatFailure;
+import com.example.platform.chat.domain.ChatFileType;
 import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -37,10 +38,40 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class PrivateObjectsTest {
+    @Test
+    void jpegMimeAliasesStillRequireJpegContent() {
+        for (var mime : List.of("image/jpeg", "image/jpg", "image/pjpeg", "IMAGE/JPEG; charset=binary")) {
+            assertThat(ChatFileContent.acceptsMime(ChatFileType.JPEG, mime)).as(mime).isTrue();
+        }
+        assertThat(ChatFileContent.acceptsMime(ChatFileType.JPEG, "image/png")).isFalse();
+        assertThat(ChatFileContent.acceptsMime(ChatFileType.PNG, "image/pjpeg")).isFalse();
+        var files = new ChatFiles(null, null, null, null, null);
+        try {
+            assertThatThrownBy(() -> files.image(new byte[] {1, 2, 3}, "image/jpeg", false))
+                    .isInstanceOf(ChatFailure.class);
+        } finally {
+            files.close();
+        }
+    }
+
     private static ChatCatalog config(String endpoint, String domain) {
         var storage = new ChatCatalog.Storage("chat-files", "us-east-1", URI.create(endpoint),
-                URI.create(domain), "chat", "test-identity", "test-secret", Duration.ofSeconds(5));
+                URI.create(domain), "chat", "test-identity", "test-secret", Duration.ofSeconds(5), false);
         return new ChatCatalog(null, null, false, storage);
+    }
+
+    @Test
+    void explicitlyConfiguredHttpOriginRetainsSignatureAndExpiry() {
+        var storage = new ChatCatalog.Storage("chat-files", "us-east-1", URI.create("http://rustfs:9000"),
+                URI.create("http://101.34.52.229:8088"), "chat", "test-identity", "test-secret", Duration.ofSeconds(5), true);
+        var objects = new PrivateObjects(new ChatCatalog(null, null, false, storage));
+        try {
+            var access = objects.access(image(null), "preview");
+            assertThat(access.url()).startsWith("http://101.34.52.229:8088/chat-files/chat/uploads/random.preview.png?");
+            assertThat(access.url()).contains("X-Amz-Signature=", "X-Amz-Expires=300");
+        } finally {
+            objects.close();
+        }
     }
 
     private static Stored image(LocalDateTime expiry) {

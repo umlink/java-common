@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatApi } from "../api/chat";
-import { HttpError } from "../api/http";
+import { newRequestId, HttpError } from "../api/http";
 import type { ModelChoice } from "../types/chat";
 
 type Report = Awaited<ReturnType<ChatApi["context"]>>;
@@ -107,7 +107,7 @@ export function useChatContext(api: ChatApi, session: string, model: ModelChoice
         remember(null);
         if (error.code === "CONFIRM_PROVIDER" && !intent.confirmed) {
           if (window.confirm("历史包含其他服务商处理过的内容，确认发送给 " + model.provider + "？")) {
-            await submit({ key: crypto.randomUUID(), confirmed: true });
+            await submit({ key: newRequestId(), confirmed: true });
           }
           return;
         }
@@ -116,7 +116,7 @@ export function useChatContext(api: ChatApi, session: string, model: ModelChoice
       }
     }
     try {
-      await submit(pending ?? { key: crypto.randomUUID(), confirmed: false });
+      await submit(pending ?? { key: newRequestId(), confirmed: false });
     } finally {
       submission.current = null;
       if (!ctl.signal.aborted) setPosting(false);

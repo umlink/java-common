@@ -72,6 +72,8 @@ flowchart LR
 
 中间件地址须从容器可达。宿主机上的环境变量需显式传入应用容器。附件服务见 [RustFS 部署](docs/chat-storage.md)，含页面的 JAR 见 [H5 用户端](#h5-用户端)。
 
+当前服务器入口、备份及维护方式见[服务器部署与维护](docs/server-deployment.md)。
+
 ## 接口文档
 
 在本地或受控环境启用 `docs`，访问 `/swagger-ui.html`、`/v3/api-docs` 或 `/v3/api-docs.yaml`。例如 `active: [docs, agent]` 加载 Agent 接口。只需 OpenAPI 时设置 `springdoc.swagger-ui.enabled: false`。
