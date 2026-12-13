@@ -309,7 +309,7 @@ def packaged(root, label, upstream, redis_port=REDIS_PORT, processes=None):
         env["CHAT_MODELIDLE"] = "2s"
     if os.environ.get("CHAT_TEST_WORKER_EXIT"):
         env.update({"CHAT_GENERATIONSLOTS": "1", "CHAT_PENDINGSLOTS": "2", "CHAT_PEROWNERRUNS": "1",
-                    "CHAT_GENERATIONTIMEOUT": "45s"})
+                    "CHAT_GENERATIONTIMEOUT": "45s", "CHAT_QUEUESECONDS": "10"})
     if os.environ.get("CHAT_TEST_COMPACTION"):
         env.update({"CHAT_COMPACTION_ENABLED": str(label in ("a", "b")).lower(),
                     "CHAT_COMPACTION_AUTOMATIC": str(label == "b").lower(),
@@ -746,7 +746,7 @@ def exercise_worker_exit(a, b, key, worker):
     assert stopped["status"] == "CANCELLED"
     for item, reason, text in [(queued, "QUEUE_TIMEOUT", ""), (running, "LEASE_EXPIRED", "总价")]:
         token, path, data, run_id = item
-        result = until(lambda: state(item), lambda s: s["status"] == "INTERRUPTED", 50)
+        result = until(lambda: state(item), lambda s: s["status"] == "INTERRUPTED", 25 if reason == "QUEUE_TIMEOUT" else 50)
         assert (result["errorCode"], result["text"], result["usage"]) == (reason, text, None), result
         assert api(b, path + "/messages", token, 200)["activeRun"] is None
         assert api(b, path + "/runs", token, 200, data)["runId"] == run_id
@@ -762,7 +762,7 @@ def exercise_worker_exit(a, b, key, worker):
     token, path, _, _ = running
     next_turn = {"text": "after expiry", "clientRequestId": "next"}
     assert api(b, path + "/runs", token, 429, next_turn) == "TOO_MANY_REQUESTS"
-    time.sleep(max(0, started + 92 - time.monotonic()))  # queue 30 s + generation 45 s + margin 15 s
+    time.sleep(max(0, started + 72 - time.monotonic()))  # queue 10 s + generation 45 s + margin 15 s
     fresh = api(b, path + "/runs", token, 202, next_turn)
     until(lambda: api(b, PREFIX + "/runs/" + fresh["runId"], token, 200), lambda s: s["status"] == "COMPLETED")
     assert len(Model.requests) == 5

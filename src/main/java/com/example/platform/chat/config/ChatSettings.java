@@ -9,13 +9,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record ChatSettings(String redisNamespace, String modelUrl, String model, String apiKey,
                            int modelImageBudget, boolean modelTextFiles, boolean modelDeepseekFiles,
                            String systemPrompt, boolean requireHardQuota, int generationSlots,
-                           int pendingSlots, int subscribers, int perOwnerRuns, int perOwnerStreams,
+                           int pendingSlots, int queueSeconds, int subscribers, int perOwnerRuns, int perOwnerStreams,
                            int requestsPerMinute, int uploadsPerMinute, int uploadSlots, int imageDecoders,
                            int attachmentSlots, int maxInputBytes, Integer contextTokens, Integer maxOutputTokens,
                            int maxOutputBytes, int maxHistoryScan, int recoveryReaders,
                            Duration generationTimeout, Duration modelIdle, Duration streamTimeout) {
     public static final String PROFILE = "chat";
-    public static final int QUEUE_SECONDS = 30;
     public static final int LEASE_SECONDS = 30;
     public static final int RENEW_SECONDS = 10;
     public static final int SNAPSHOT_MILLIS = 2000;
@@ -49,7 +48,8 @@ public record ChatSettings(String redisNamespace, String modelUrl, String model,
                 || uploadsPerMinute < 1 || uploadSlots < 1 || imageDecoders < 1 || attachmentSlots < 1
                 || maxOutputBytes < 1024
                 || maxHistoryScan < 1 || recoveryReaders < 1
-                || !positive(generationTimeout) || generationTimeout.toSeconds() >= ACTIVE_TTL_SECONDS - QUEUE_SECONDS
+                || queueSeconds < 1 || !positive(generationTimeout)
+                || generationTimeout.toSeconds() >= ACTIVE_TTL_SECONDS - queueSeconds
                 || !positive(modelIdle) || !positive(streamTimeout) || streamTimeout.toHours() >= 4) {
             throw new IllegalArgumentException("Invalid chat model or capacity settings");
         }

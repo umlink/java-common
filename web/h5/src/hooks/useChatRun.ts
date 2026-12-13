@@ -3,6 +3,7 @@ import { CHAT_ERROR, CONNECTION, OUTPUT, RUN, isActive } from "../constants/chat
 import type { ChatApi } from "../api/chat";
 import { newRequestId, combineSignals, HttpError } from "../api/http";
 import { followChatRun } from "./followChatRun";
+import { isFinal } from "../state/chatDisplay";
 import { initialRun, matchesResult, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
 import type { ActiveRun, AcceptedRun, ChatFile, History, ModelChoice, Provisional, RetryOptions, Session, SendOptions } from "../types/chat";
@@ -65,8 +66,11 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     const loaded = new Map(messages.map(message => [message.id, message]));
     // A disconnected page owns a fresh cursor. Older replies must return through pagination.
     const current = live.current;
-    if (current && (jumped || tail?.runId === current.runId) && !loaded.has(current.assistantMessageId)
-        && history.activeRun?.runId !== current.runId) {
+    const saved = current && loaded.get(current.assistantMessageId);
+    const finished = current && isActive(current.status) && saved?.role === "assistant"
+      && saved.runId === current.runId && isFinal(saved.status);
+    const displaced = current && !saved && (jumped || tail?.runId === current.runId);
+    if (current && history.activeRun?.runId !== current.runId && (finished || displaced)) {
       connection.current?.abort();
       discardPaint();
       live.current = null;

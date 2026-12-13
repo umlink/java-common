@@ -148,6 +148,7 @@ export async function checkReplies(page, origin) {
   await checkMixedHistory(page, table);
   await checkActiveReplies(page, table);
   await checkFollowDuringPaging(page);
+  await checkTerminalHistory(page);
   await checkReplacedHistory(page);
   await checkStopRaces(page);
   if (process.env.CHAT_TEST_RENDER === "1") await sampleLongReplies(page);
@@ -411,6 +412,26 @@ async function checkFollowDuringPaging(page) {
     await expectBottom("Prepend must not restore an abandoned anchor");
     await append("分页后");
   }
+}
+
+async function checkTerminalHistory(page) {
+  const active = { runId: "current", assistantMessageId: "answer", status: "RUNNING" };
+  let finished = false;
+  await page.route("**/sessions/*/messages?*", route => ok(route, finished
+    ? history([message("answer", "历史中的完整回复", { runId: active.runId, snapshotSeq: 2 })])
+    : history([message("answer", "旧前缀", { ...active, finishedAt: null })], active)));
+  await page.route("**/runs/current", route => ok(route, finished ? { runId: active.runId }
+    : { ...active, text: "旧前缀", snapshotSeq: 1, deliveryMode: "STREAM", errorCode: null }));
+  await page.reload();
+  await page.waitForFunction(() => window.streams === 1);
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill("保留草稿");
+  finished = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.getByText("历史中的完整回复", { exact: true }).waitFor();
+  await settle(page);
+  assert.equal(await page.getByText("暂时无法读取当前任务").count(), 0);
+  assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+  assert.equal(await page.evaluate(() => window.streams), 0);
 }
 
 async function checkReplacedHistory(page) {

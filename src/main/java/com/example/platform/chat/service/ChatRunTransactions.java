@@ -147,7 +147,7 @@ public class ChatRunTransactions {
         }
         String assistant = ChatIdentity.id();
         mapper.insertMessage(assistant, sessionId, seq, "assistant", prefix);
-        mapper.insertRun(id, sessionId, userId, assistant, key, hash, ChatSettings.QUEUE_SECONDS,
+        mapper.insertRun(id, sessionId, userId, assistant, key, hash, settings.queueSeconds(),
                 options.continuation() ? retryId : null);
         inputs.selectModel(id, resolved.selection());
         if (mapper.occupy(sessionId, id, seq + 1) != 1) {

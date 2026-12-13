@@ -91,7 +91,7 @@ public class ChatRedis {
     }
 
     public void reserveRun(String owner, String id) {
-        long ttl = Duration.ofSeconds(ChatSettings.QUEUE_SECONDS + 15).plus(settings.generationTimeout()).toMillis();
+        long ttl = Duration.ofSeconds(settings.queueSeconds() + 15).plus(settings.generationTimeout()).toMillis();
         reserve(owner, id, settings.perOwnerRuns(), ttl, Quota.GENERATION);
     }
 

@@ -35,15 +35,19 @@ class ChatAssemblyTest {
     @Test
     void chatAndAgentCanAssembleTheirSeparateMappersTogether() {
         enabled("chat").run(context -> {
+            var settings = context.getBean(ChatSettings.class);
+            assertThat(settings.pendingSlots()).isEqualTo(settings.generationSlots());
+            assertThat(settings.queueSeconds()).isEqualTo(30);
             assertThat(context).hasNotFailed().hasSingleBean(ChatController.class).hasSingleBean(ChatMapper.class);
             var configuration = context.getBean(SqlSessionFactory.class).getConfiguration();
             assertThat(configuration.hasStatement(CHAT)).isTrue();
             assertThat(configuration.hasStatement(AGENT)).isFalse();
         });
-        enabled("agent,chat").withPropertyValues("agent.security.issuer=https://issuer.example.test",
+        enabled("agent,chat").withPropertyValues("chat.generation-slots=7", "agent.security.issuer=https://issuer.example.test",
                 "agent.security.audience=agent-api", "agent.security.jwk-set-uri=https://issuer.example.test/jwks")
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(ChatMapper.class).hasSingleBean(AgentMapper.class);
+                    assertThat(context.getBean(ChatSettings.class).pendingSlots()).isEqualTo(7);
                     var configuration = context.getBean(SqlSessionFactory.class).getConfiguration();
                     assertThat(configuration.hasStatement(CHAT)).isTrue();
                     assertThat(configuration.hasStatement(AGENT)).isTrue();

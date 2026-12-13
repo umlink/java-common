@@ -20,7 +20,8 @@ chat:
   system-prompt: ${CHAT_SYSTEM_PROMPT:}
   require-hard-quota: ${CHAT_REQUIRE_HARD_QUOTA:true}
   generation-slots: 4
-  pending-slots: 16
+  pending-slots: ${chat.generation-slots}
+  queue-seconds: 30
   subscribers: 24
   per-owner-runs: 2
   per-owner-streams: 5

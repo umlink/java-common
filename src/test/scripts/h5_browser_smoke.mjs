@@ -107,6 +107,7 @@ async function checkRetryAcrossDevices(page) {
       const previous = body.data.messages.at(-1);
       body.data.messages.push({ ...previous, ...turn, id: turn.runId + "-reply", messageSeq: previous.messageSeq + 1 });
     }
+    if (turns.at(-1).status === "RUNNING") body.data.activeRun = turns.at(-1);
     await route.fulfill({ response, json: body });
   });
   const restore = () => page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
@@ -122,7 +123,7 @@ async function checkRetryAcrossDevices(page) {
     : { runId: local.runId } } }));
   await page.route("**/runs/*/regenerate", async route => {
     assert.ok(route.request().url().endsWith("/runs/remote-run/regenerate"));
-    turns.push({ ...local, body: "本次重试前缀" });
+    turns.push({ ...local, status: "RUNNING", finishedAt: null, body: "本次重试前缀" });
     await route.fulfill({ status: 202, json: { code: "OK", data: { ...local, status: "PENDING", userMessageId: "user" } } });
   });
   await retry.click();
