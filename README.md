@@ -127,21 +127,23 @@ java -jar target/java-common-0.1.0-SNAPSHOT.jar --spring.profiles.active=chat,h5
 
 ## MySQL 集成测试
 
-使用独立 MySQL 8.4 测试库，库名以 `_test` 结尾。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，运行 `sh ./mvnw -Pmysql-it clean verify`。测试会执行迁移、写入样本，覆盖认证、事务、并发幂等、分页和打包后跨实例重放。
+使用独立 MySQL 8.4 测试库，库名以 `_test` 结尾。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD`，运行 `sh ./mvnw -Pmysql-it clean verify`。合并和发布时设置 `CI=true` 并提供上述变量，根目录 `clean verify` 会自动启用 `mysql-it`。
 
-合并和发布时设置 `CI=true` 并提供上述变量，根目录 `clean verify` 将自动启用集成测试并校验数据库版本。默认构建覆盖领域、分层、装配、HTTP、鉴权与追踪。
+`mysql-it` 当前运行 [AgentCreationIT](src/test/java/com/example/platform/admin/AgentCreationIT.java)，校验数据库版本，执行迁移并写入样本，验证 Agent 认证、事务、并发幂等、分页和打包后重放。聊天和登录的真实读写需另跑[双实例联调](#双实例联调)。
 
 ### 双实例联调
 
-使用本机隔离的 MySQL 和 Redis。脚本要求 JDBC URL 形如 `jdbc:mysql://127.0.0.1:3306/java_common_test`，另设 `CHAT_TEST_REDIS_PORT`，准备 Python 3 和 OpenSSL。禁止用生产资源做故障验收。
+在仓库根目录使用本机隔离的 MySQL 和 Redis，设置[测试库变量](#mysql-集成测试)和 `CHAT_TEST_REDIS_PORT`。JDBC URL 须形如 `jdbc:mysql://127.0.0.1:3306/java_common_test`。准备 Python 3 和 OpenSSL。禁止使用生产资源。
+
+用本次构建的 JAR 运行[聊天脚本](src/test/scripts/chat_v13_smoke.py)。尚未构建时，纯后端用[默认构建](#构建与启动)，涉及内置登录或页面时用 [H5 整包](web/h5/README.md#检查与构建)。
 
 ```sh
-sh ./mvnw -Pmysql-it clean verify
 python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-脚本以临时 JWKS 和可控模型验证跨实例受理、推流、恢复、取消及 Redis 故障降级。各次运行使用独立 Redis 命名空间。共用测试库时串行运行，避免回收器向错误的命名空间写入通知和释放名额。并行运行需独立数据库。
+默认以临时 JWKS 和可控模型验证跨实例受理、推流、恢复、取消及 Redis 故障降级。每次运行使用独立 Redis 命名空间。共用测试库时串行运行，避免回收器向错误的命名空间写入通知和释放名额。并行运行需独立数据库。
 
+- [内置登录与聊天](docs/h5-user-auth.md#验证)在 Python 命令前加 `CHAT_TEST_LOCAL_AUTH=1`。涉及附件或生图时按[增强联调](docs/chat-enhancements-implementation.md#6-启用与联调)准备 RustFS 并同时设置 `CHAT_TEST_INPUTS=1`。
 - 在 Python 命令前加 `CHAT_TEST_WORKER_EXIT=1` 验证拒绝、排队超时、取消和进程退出，或加 `CHAT_TEST_COMPACTION=1` 验证三实例压缩。脚本只终止本次启动的工作进程。
 - [SSE 分档回放](src/test/scripts/chat_sse_load.py)在上述 Python 命令前加 `CHAT_TEST_SSE_LOAD=mysql-test CHAT_REQUESTSPERMINUTE=500 CHAT_PEROWNERSTREAMS=32`。将 `mysql-test` 换成本机隔离的 MySQL 容器名。容器需启用 `performance_schema`，提供 MySQL 客户端和 `MYSQL_ROOT_PASSWORD`。发送字节统计覆盖整个实例。
 - 完成[含 H5 的打包和浏览器准备](docs/chat-enhancements-implementation.md#6-启用与联调)后，运行 `sh src/test/scripts/verify_chat.sh target/java-common-0.1.0-SNAPSHOT.jar`，按 [CI](.github/workflows/verify.yml) 顺序覆盖双实例、工作节点退出、压缩、登录与 RustFS。可加 `CHAT_TEST_SCROLL=1`、`CHAT_TEST_RENDER=1` 采样滚动及长回复性能。

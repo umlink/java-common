@@ -27,4 +27,4 @@
 
 ## 验证
 
-按[增强联调](chat-enhancements-implementation.md#6-启用与联调)准备含 H5 的 JAR、独立测试库和 Redis。仅测登录与聊天时设置 `CHAT_TEST_LOCAL_AUTH=1`，省略 `CHAT_TEST_INPUTS`。核对建号权限、注册拒绝、无效凭据、跨实例恢复、退出撤销、H5 令牌无法访问 Admin 及刷新后仍可读取原对话。浏览器验证使用 JAR 内的 `/chat/`。
+按[双实例联调](../README.md#双实例联调)准备隔离环境和 [H5 整包](../web/h5/README.md#检查与构建)。仅测登录与聊天时设置 `CHAT_TEST_LOCAL_AUTH=1`，无需 RustFS。脚本核对建号权限、注册拒绝、无效凭据、跨实例恢复、退出撤销、H5 令牌无法访问 Admin，以及 `/chat/`、静态资源和 API 404。验证浏览器跨实例恢复时另按[浏览器准备](chat-enhancements-implementation.md#6-启用与联调)设置 `CHAT_H5_PLAYWRIGHT`。

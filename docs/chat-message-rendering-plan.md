@@ -61,7 +61,7 @@
 
 ## 验证入口
 
-按 [H5 README](../web/h5/README.md#浏览器联调)准备含 H5 的 JAR、隔离数据库、Redis、RustFS 与浏览器。接口改动另看 [MySQL 集成测试](../README.md#mysql-集成测试)。浏览器模拟与[真机验收](../web/h5/AGENTS.md#验收)分开核对。
+按改动选择下表中的验证入口。浏览器联调按 [H5 README](../web/h5/README.md#浏览器联调)准备整包和隔离环境。接口改动按[对话契约](chat-v1.3.md#对话-http-接口)核对实际响应。浏览器模拟与[真机验收](../web/h5/AGENTS.md#验收)分开记录。
 
 | 入口 | 必验内容 |
 | --- | --- |

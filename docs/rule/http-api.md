@@ -8,7 +8,7 @@
 
 ## 请求方法
 
-业务接口只声明 `GET` 或 `POST`。同一资源的多个 POST 操作用路径区分。已发布的[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT 兼容入口。框架处理的 HEAD 和 CORS 预检 OPTIONS 属于协议行为。
+新增业务接口只声明 `GET` 或 `POST`。同一资源的多个 POST 操作用路径区分。已有[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT。HEAD 和 CORS 预检 OPTIONS 由框架处理。
 
 - 简单查询用 GET，短参数放在路径或查询串中，不使用请求体。
 - 复杂筛选、长列表或编码后 URL 可能超限时用 POST 和 JSON 请求体。查询仍按查询权限授权，保持业务数据只读。
@@ -40,7 +40,9 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 ## 分页接口
 
-- 新增页码分页接口默认 `page=1`、`size=20`。入口校验 `page >= 1`、`1 <= size <= 100` 且 `(page - 1) * size` 可用 `long` 表示，非法值返回 `400 / VALIDATION_FAILED`。排序字段由服务端固定或从白名单映射。
+[会话列表和消息历史](../chat-v1.3.md#会话和历史)使用游标，客户端原样回传。以下规则适用于新增页码分页接口。
+
+- 默认 `page=1`、`size=20`。入口校验 `page >= 1`、`1 <= size <= 100` 且 `(page - 1) * size` 可用 `long` 表示，非法值返回 `400 / VALIDATION_FAILED`。排序字段由服务端固定或从白名单映射。
 - `ApiResponse.data` 使用本端分页 DTO，包含 `page`、`size`、`records`。公布是否返回 `total`，启用计数且超过末页时保留请求页码并返回空数组。关闭计数时省略 `total`，承诺 `hasNext` 时说明并验证判断依据。
 - 用例把持久化结果转换为业务返回值。新增分页接口覆盖默认值、非法参数（含偏移溢出）、排序及响应字段。数据库排序和 COUNT 规则见[基础设施](infrastructure.md#mybatis-plus-与分页)。
 

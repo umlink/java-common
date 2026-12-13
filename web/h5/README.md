@@ -17,15 +17,17 @@ npm run dev
 
 ## 检查与构建
 
+在 `web/h5/` 安装依赖后，代码变更运行以下检查。
+
 ```sh
-npm run typecheck
 npm run lint
 npm test
 npm run build
-npm run preview
 ```
 
-`build` 包含类型检查，生成 `dist/`，生产资源和预览入口以 `/chat/` 为基址。使用 JDK 21 和 Maven Wrapper 时，`npm run package:jar` 先构建 H5，再以 `h5-web` profile 执行 `clean verify`，把资源打入 Spring Boot JAR 的 `static/chat/`。按[整包说明](../../README.md#h5-用户端)启动，无需 Node 生产服务。默认 Java 构建和 Docker 镜像仅含后端。
+- `build` 已包含类型检查，生成 `dist/`。只查类型可用 `npm run typecheck`。需要预览时执行 `npm run preview`，生产与预览基址均为 `/chat/`。
+- 需要整包时将最后一步换成 `npm run package:jar`。[打包脚本](scripts/package.mjs)先构建 H5，再用 JDK 21 和 Maven Wrapper 执行 `-Ph5-web clean verify`，将资源打入 JAR 的 `static/chat/`。按[整包说明](../../README.md#h5-用户端)启动。
+- 已完成前端构建时，可直接在仓库根目录运行 `sh ./mvnw -Ph5-web clean verify`。[该 profile](../../pom.xml)只复制已有的 `web/h5/dist/`，不会编译前端。默认 Maven 构建和 Docker 镜像仅含后端。
 
 ## 浏览器联调
 
