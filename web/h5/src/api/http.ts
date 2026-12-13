@@ -3,9 +3,22 @@ import type { Decoder } from "./decode.ts";
 
 export const REQUEST_TIMEOUT_MS = 12_000;
 
-export function requestSignal(signal?: AbortSignal) {
-  const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+export function combineSignals(first: AbortSignal, second: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([first, second]);
+  if (first.aborted) return first;
+  if (second.aborted) return second;
+
+  // Aborting the combined signal also removes both listeners from their sources.
+  const combined = new AbortController();
+  for (const source of [first, second]) {
+    source.addEventListener("abort", () => combined.abort(source.reason), { signal: combined.signal });
+  }
+  return combined.signal;
+}
+
+export function requestSignal(signal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return signal ? combineSignals(signal, deadline) : deadline;
 }
 
 export class HttpError extends Error {

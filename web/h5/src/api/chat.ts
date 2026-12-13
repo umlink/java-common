@@ -43,7 +43,7 @@ export function createChatApi(token: Token) {
       const body = new FormData();
       body.append("file", file);
       return jsonResponse(await request("/attachments", {
-        method: "POST", body, signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+        method: "POST", body, signal: requestSignal(signal, 90_000),
       }), fileInfo);
     },
     access: (id: string, purpose: "preview" | "original" | "download", signal?: AbortSignal) =>

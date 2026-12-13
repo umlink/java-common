@@ -2,6 +2,10 @@
 
 用户端使用 React、TypeScript、Vite、Tailwind CSS 和 shadcn/ui（[第三方许可](THIRD_PARTY_NOTICES.md)）。按 [H5 用户与登录](../../docs/h5-user-auth.md)启用后端 `chat,h5-auth` 并由管理员开通账号。交互见[设计规范](design.md)，开发和验收遵循[前端通用规范](../AGENTS.md)和 [H5 专项规范](AGENTS.md)。
 
+## 浏览器兼容
+
+移动端最低适配目标为 iOS Safari 16.4 和 Android Chrome 111，与当前 Vite 构建目标对齐。缺少 `AbortSignal.any()` 时，[请求层](src/api/http.ts)在本地合并取消信号，保留请求超时、上传取消和 SSE 断开行为。发布前按[真机验收](AGENTS.md#验收)核对目标版本。
+
 ## 本地开发
 
 使用 Node.js 22.18+（22.x）或 24+，在 `web/h5/` 执行。

@@ -1,6 +1,6 @@
 import { CONNECTION, DELIVERY, EVENT, OUTPUT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
 import { readEvents } from "../api/chatStream.ts";
-import { HttpError } from "../api/http.ts";
+import { combineSignals, HttpError } from "../api/http.ts";
 import type { ChatApi } from "../api/chat.ts";
 import type { RunAction, RunState } from "../state/chatRunReducer.ts";
 
@@ -41,7 +41,7 @@ async function refreshSnapshot(reader: RunReader, signal: AbortSignal) {
 
 async function consume(reader: RunReader) {
   const local = new AbortController();
-  const signal = AbortSignal.any([reader.signal, local.signal]);
+  const signal = combineSignals(reader.signal, local.signal);
   let timer = setTimeout(() => local.abort(), SILENCE_MS);
   let progressed = false;
   try {

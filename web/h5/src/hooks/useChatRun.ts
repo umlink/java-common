@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CHAT_ERROR, CONNECTION, OUTPUT, RUN, isActive } from "../constants/chat";
 import type { ChatApi } from "../api/chat";
-import { HttpError } from "../api/http";
+import { combineSignals, HttpError } from "../api/http";
 import { followChatRun } from "./followChatRun";
 import { initialRun, matchesResult, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
@@ -120,7 +120,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
       if (attach.signal.aborted || ctl.signal.aborted || live.current?.runId !== runId) return;
       await followChatRun({
         api,
-        signal: AbortSignal.any([attach.signal, ctl.signal]),
+        signal: combineSignals(attach.signal, ctl.signal),
         state: () => live.current ?? item,
         apply,
         blocked: () => setReadBlocked(true),
