@@ -25,12 +25,10 @@ class AgentSecurityConfig {
                                       @Value(AgentRoutes.SEGMENT) String segment,
                                       @Value(AgentRoutes.ADMIN_AGENTS) String path) {
         ApiPaths.requireLiteral(root, segment);
-        ApiSecurityConfig.stateless(http, errors)
+        ApiSecurityConfig.bearer(http, errors, decoder)
                 .securityMatcher(path)
                 // Authorize the creation path first, then let MVC resolve the HTTP method.
-                .authorizeHttpRequests(routes -> routes.anyRequest().hasAuthority("SCOPE_agent.write"))
-                .oauth2ResourceServer(oauth -> oauth.authenticationEntryPoint(errors)
-                        .accessDeniedHandler(errors).jwt(jwt -> jwt.decoder(decoder)));
+                .authorizeHttpRequests(routes -> routes.anyRequest().hasAuthority("SCOPE_agent.write"));
         return http.build();
     }
 }

@@ -45,6 +45,24 @@
     </dependencyManagement>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>build-helper-maven-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <executions>
+                        <execution>
+                            <id>application-boundaries</id>
+                            <goals><goal>add-test-source</goal></goals>
+                            <configuration>
+                                <sources><source>${project.basedir}/../src/test/java</source></sources>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -106,6 +124,12 @@
             <id>product-demo</id>
             <modules>
                 <module>examples/platform-product-demo</module>
+            </modules>
+        </profile>
+        <profile>
+            <id>transaction-demo</id>
+            <modules>
+                <module>examples/platform-transaction-demo</module>
             </modules>
         </profile>
     </profiles>

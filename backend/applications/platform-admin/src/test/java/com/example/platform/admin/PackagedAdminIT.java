@@ -61,11 +61,24 @@ class PackagedAdminIT extends AgentIntegrationSupport {
             String key = UUID.randomUUID().toString();
             String access = writer("packaged-admin-owner");
             URI endpoint = base.resolve("/edge/assistants/admin/agents");
-            assertRoutingFailures(client, endpoint, access, key);
             var post = HttpRequest.newBuilder(endpoint)
                     .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + access)
                     .header("Content-Type", "application/json").header("Idempotency-Key", key)
                     .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Packaged Admin\"}")).build();
+            jwks.unavailable();
+            try {
+                assertKeyServiceUnavailable(client, post, key);
+            } finally {
+                jwks.publish(rsa);
+            }
+            jwks.pause();
+            try {
+                assertKeyServiceUnavailable(client, post, key);
+                assertThat(jwks.waiting()).as("HTTP response must precede the delayed JWKS reply").isTrue();
+            } finally {
+                jwks.resume();
+            }
+            assertRoutingFailures(client, endpoint, access, key);
             var response = client.send(post, HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(201);
             var body = json.readTree(response.body());
@@ -78,6 +91,16 @@ class PackagedAdminIT extends AgentIntegrationSupport {
                 AgentCreationBaseline.measure(client, post, json, sql);
             }
         }
+    }
+
+    private void assertKeyServiceUnavailable(HttpClient client, HttpRequest post, String key) throws Exception {
+        var unavailable = client.send(post, HttpResponse.BodyHandlers.ofString());
+        assertThat(unavailable.statusCode()).isEqualTo(503);
+        assertThat(unavailable.headers().firstValue("WWW-Authenticate")).isEmpty();
+        var body = json.readTree(unavailable.body());
+        assertThat(body.path("code").asString()).isEqualTo("SERVICE_UNAVAILABLE");
+        assertThat(body.path("traceId").asString()).isEqualTo(unavailable.headers().firstValue("X-Trace-Id").orElseThrow());
+        assertThat(rowCount(key)).isZero();
     }
 
     private void assertRoutingFailures(HttpClient client, URI endpoint, String access, String key) throws Exception {

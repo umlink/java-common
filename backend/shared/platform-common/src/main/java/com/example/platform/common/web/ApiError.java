@@ -9,6 +9,7 @@ public enum ApiError implements ErrorCode {
     NOT_FOUND("NOT_FOUND", 404, "资源不存在"),
     METHOD_NOT_ALLOWED("METHOD_NOT_ALLOWED", 405, "请求方法不受支持"),
     NOT_ACCEPTABLE("NOT_ACCEPTABLE", 406, "不支持请求的响应格式"),
+    STATE_CONFLICT("STATE_CONFLICT", 409, "当前状态不允许此操作"),
     ALREADY_EXISTS("ALREADY_EXISTS", 409, "资源已存在"),
     IDEMPOTENCY_KEY_REUSED("IDEMPOTENCY_KEY_REUSED", 409, "同一幂等键已用于其他输入"),
     PAYLOAD_TOO_LARGE("PAYLOAD_TOO_LARGE", 413, "请求内容过大"),

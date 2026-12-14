@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.transactiondemo.mapper.OrderMapper">
+    <insert id="insertOrKeep">
+        INSERT INTO demo_order (id, owner_issuer, owner_subject, creation_key, sku, quantity, status)
+        VALUES (#{id}, #{buyer.issuer}, #{buyer.subject}, #{intent.key}, #{intent.sku}, #{intent.quantity}, 'PLACED')
+        ON DUPLICATE KEY UPDATE id = id
+    </insert>
+
+    <select id="findCreation" resultType="com.example.platform.transactiondemo.domain.Order">
+        SELECT id, sku, quantity, status FROM demo_order
+        WHERE owner_issuer = #{buyer.issuer} AND owner_subject = #{buyer.subject} AND creation_key = #{key}
+        FOR SHARE
+    </select>
+
+    <select id="lockOwned" resultType="com.example.platform.transactiondemo.domain.Order">
+        SELECT id, sku, quantity, status FROM demo_order
+        WHERE id = #{id} AND owner_issuer = #{buyer.issuer} AND owner_subject = #{buyer.subject}
+        FOR UPDATE
+    </select>
+
+    <update id="finish">
+        UPDATE demo_order SET status = #{status}
+        WHERE id = #{id} AND status = 'PLACED'
+    </update>
+</mapper>

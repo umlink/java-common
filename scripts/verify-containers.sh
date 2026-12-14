@@ -94,7 +94,12 @@ YAML
 echo 'spring.profiles.active: docs' >"$tmp/config/h5/application.yml"
 chmod 644 "$tmp"/config/*/application.yml
 boot h5
-docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs | grep -q '"paths":{}'
+h5_docs=$(docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs)
+printf '%s' "$h5_docs" | grep -q '"openapi"'
+if printf '%s' "$h5_docs" | grep -q '/admin/'; then
+    echo "Admin routes leaked into H5 OpenAPI" >&2
+    exit 1
+fi
 stop h5
 compose up -d --wait --wait-timeout 150 mysql
 boot admin
@@ -102,7 +107,7 @@ docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs | grep -q '
 compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
     -e 'SELECT id FROM agent LIMIT 1; SELECT version FROM flyway_schema_history WHERE success' | grep -qx 1
 demo_tables=$(compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
-    -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='demo_product'")
+    -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('demo_product','demo_order','demo_inventory')")
 [ "$demo_tables" = 0 ]
 
 compose stop mysql

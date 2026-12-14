@@ -36,17 +36,19 @@ class AdminApplicationTest {
     }
 
     @Test
-    void agentRouteIsNotRegisteredByDefault(@Autowired @Qualifier("requestMappingHandlerMapping")
+    void optionalControllersAreNotRegisteredByDefault(@Autowired @Qualifier("requestMappingHandlerMapping")
                                              RequestMappingHandlerMapping mappings) {
-        assertThat(mappings.getHandlerMethods().keySet())
-                .flatExtracting(mapping -> mapping.getPatternValues())
-                .doesNotContain("/api/agent/admin/agents");
+        assertThat(mappings.getHandlerMethods().values())
+                .extracting(handler -> handler.getBeanType().getPackageName())
+                .noneMatch(pkg -> pkg.startsWith("com.example.platform.admin.agent.")
+                        || pkg.startsWith("com.example.platform.admin.productdemo.")
+                        || pkg.startsWith("com.example.platform.admin.transactiondemo."));
     }
 
     @Test
     void publicTraceHeadersCannotChooseTheLocalTraceOrBypassSecurity() throws Exception {
         String externalTrace = "11111111111111111111111111111111";
-        var result = mockMvc.perform(post("/api/agent/admin/agents")
+        var result = mockMvc.perform(post("/api/test-unmapped/private")
                         .header("traceparent", "00-" + externalTrace + "-2222222222222222-01"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer")))

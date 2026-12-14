@@ -1,12 +1,16 @@
+platform:
+  api:
+    modules:
+      product: product
+
+---
 spring:
+  config:
+    activate:
+      on-profile: "!transaction-demo"
   datasource:
     url: ${DEMO_DB_URL:}
     username: ${DEMO_DB_USERNAME:}
     password: ${DEMO_DB_PASSWORD:}
   flyway:
-    locations: classpath:db/migration/agent,classpath:db/migration/product
-
-platform:
-  api:
-    modules:
-      product: product
+    locations: classpath:db/migration/agent,classpath:db/examples/productdemo

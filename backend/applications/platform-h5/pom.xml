@@ -13,7 +13,17 @@
 
     <artifactId>platform-h5</artifactId>
 
+    <properties>
+        <middleware.suffix/>
+    </properties>
+
     <dependencies>
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit</artifactId>
+            <version>1.5.1</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>platform-framework</artifactId>
@@ -27,7 +37,13 @@
     </dependencies>
 
     <build>
+        <directory>target${middleware.suffix}</directory>
+        <finalName>${project.artifactId}${middleware.suffix}-${project.version}</finalName>
         <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+            </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
@@ -52,6 +68,9 @@
     <profiles>
         <profile>
             <id>h5-middleware</id>
+            <properties>
+                <middleware.suffix>-middleware</middleware.suffix>
+            </properties>
             <dependencies>
                 <dependency>
                     <groupId>${project.groupId}</groupId>

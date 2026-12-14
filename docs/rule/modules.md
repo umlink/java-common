@@ -11,6 +11,9 @@
 | `shared/platform-infrastructure` | 按需装配 MySQL、Redis 和 Elasticsearch。 |
 | `shared/platform-storage` | 提供对象存储接口并隔离 S3 SDK。 |
 | `examples/platform-product-demo` | 可选的端到端示例，由 `-Pproduct-demo` 加入构建。示例内按包区分 HTTP 入口和业务实现。 |
+| `examples/platform-transaction-demo` | 可选的订单与库存示例，由 `-Ptransaction-demo` 加入构建。 |
+
+示例保留 `productdemo`、`transactiondemo` 两个专用包名，正式商品、订单业务可以使用 `product`、`order`。示例的 Java 包、迁移及运行开关与正式代码隔离。正式包不得依赖示例。使用示例相同的 HTTP 路径或 Bean 名称时，不在同一进程同时启用两套实现。
 
 提取公共代码前，明确实际调用方、规则所有者和兼容范围。`shared/` 中的模块不得依赖启动端或具体业务。
 
@@ -22,7 +25,7 @@
 - 单元测试与被测职责同包，跨层用例测试归所属业务，跨业务的装配、模块边界和打包测试留在应用级。
 - 独立部署业务时增加对应启动应用，明确唯一写入方、数据库及迁移责任、授权和兼容窗口。把原有调用改到公开契约，验证网络超时、幂等与跨进程一致性后再切换流量。不要提前创建空目录、转发层或远程调用框架。
 
-以 [Admin 商品入口](../../backend/examples/platform-product-demo/src/main/java/com/example/platform/admin/product) 为例，各职责的归属如下。
+以 [Admin 商品入口](../../backend/examples/platform-product-demo/src/main/java/com/example/platform/admin/productdemo) 为例，各职责的归属如下。
 
 | 业务包内位置 | 职责 |
 | --- | --- |
@@ -91,4 +94,25 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 3. 接入 MySQL 时，将同类业务加入使用端的公共 profile 组（Admin 为 `admin-business`），按物理库核对迁移范围，按业务核对 Mapper 注册，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
 4. 装配或打包变更在 `backend/` 运行 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
-[架构测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、S3 SDK 限于存储适配包、业务不反向依赖启动端。分层检查核对业务 Controller、安全配置、JSON 请求体和响应 DTO 的包归属，以及 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和未接入业务的迁移。首次在 H5 接入业务时，按实际依赖更新隔离断言并覆盖相关分层。架构测试检查顶级包无环、业务模块只访问其他业务的 `api` 包。按注解、返回类型和实际依赖识别职责，避免依赖类名后缀。集合、数组等响应检查其中的业务 DTO。迁移包时确认规则仍选中受约束的类型。
+[共享架构检查](../../backend/applications/src/test/java/com/example/platform/architecture/ApplicationBoundaries.java)由 [Admin](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java) 和 [H5](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/ModuleBoundariesTest.java) 分别在本端测试类路径扫描生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、S3 SDK 限于存储适配包、业务不反向依赖启动端。分层检查核对业务 Controller、安全配置、JSON 请求体和响应 DTO 的包归属，以及 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和未接入业务的迁移。应用在本端显式 `@Import` 业务根包下的模块配置，检查程序按此识别模块。首次接入时验证模块已被识别。模板测试应允许合法新增接口，针对禁用功能和跨端泄漏分别断言。架构测试检查顶级包无环、业务模块只访问其他业务的 `api` 包。按注解、返回类型和实际依赖识别职责，避免依赖类名后缀。集合、数组等响应检查其中的业务 DTO。迁移包时确认规则仍选中受约束的类型。
+
+## 迭代与架构演进
+
+AI 在需求分析和评审时只选择适用的场景。先写清用户影响、必须保持的业务约束和可观测目标，再查当前数据与故障记录。缺少容量证据时先测量。交付说明列出采用的方案、验证结果、回退条件和未解决的风险，无需单独生成过程文档。
+
+| 迭代信号 | 优先处理 | 升级条件与验收 |
+| --- | --- | --- |
+| 增加访问端或跨模块调用 | 复用用例，入口独立鉴权，提供方发布最小 `api/`。 | 只有真实的独立发布、隔离或伸缩需求才评估进程拆分。验证依赖方向和越权访问。 |
+| 新增库存、余额、积分或状态流转 | 列出不变量、合法转换、并发竞争点、重复请求和结果未知的处理。参照[交易示例](../../backend/examples/platform-transaction-demo/README.md)。 | 按[事务验证](consistency.md#验证)覆盖最后一份额度、乱序、重复执行和写后回滚。涉及外部支付时另验回调去重、主动查询和对账。 |
+| P99 上升或连接等待增加 | 分开看网关、应用、连接获取、慢 SQL、锁等待和下游。先缩短持锁时间、优化索引与批量查询。 | 数据库仍有余量才考虑扩大连接池。应用先饱和才增加副本，瓶颈在下游则限制入口或隔离高成本操作。用[相同负载复测](../verification.md#容量与恢复)。 |
+| 热点读持续拖慢数据库 | 确认可容忍的陈旧时间和权威数据源，再按[缓存约定](infrastructure.md)选择缓存。 | 测失效、并发回源、缓存不可用与旧值覆盖。回退前确认数据库能承受直接读取的负载。 |
+| 定时任务开始多副本运行 | 先用任务与批次唯一约束防重。长任务需要接管时再增加租约与旧执行者写入保护。 | 验证节点中断、重复调度和迟到提交。回退至单执行者时仍保留幂等记录。 |
+| 外部通知不能丢、同步链路影响时延 | 明确交付时限、重复和乱序语义。需要可靠投递时按[事务约定](consistency.md#写用例的事务边界)落库并去重。 | 积压、订阅或隔离需求明确后选择 MQ。验证提交后宕机、重复投递、补发与积压恢复。切换时保留未完成事件并防止双发。 |
+| 索引和查询优化后单库仍饱和 | 分清读、写、容量、热点和锁冲突。读副本需明确写后读一致性和可容忍延迟。 | 分片前先验证分片键、跨片唯一性、热点、再平衡和恢复。演练数据校验及切回，避免依赖未设计的跨库事务。 |
+
+### 拆分服务
+
+1. 以发布频率、资源竞争、事故影响或数据隔离要求证明拆分收益。先比较现有应用内的资源隔离、Admin 和 H5 分别扩容的成本。代码量、表数量和预估用户数不能单独决定拆分。
+2. 先在现有应用内收敛调用和数据所有权，清除跨模块直连表。列出跨边界事务、鉴权、超时、追踪、重试及结果未知时的恢复路径。不能接受最终一致性的强约束优先留在同一事务边界。
+3. 一次迁出一个边界。兼容旧契约后再迁移数据，校验历史及增量，灰度放量。每份数据始终明确唯一写入方。用失败率、尾延迟和业务对账决定暂停或切回。
+4. 回退时先暂停受影响的写入，核对已提交记录与在途事件。确认原路径可读取新数据，再切流量。兼容窗口结束后才移除旧入口、字段或迁移工具。

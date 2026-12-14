@@ -1,5 +1,6 @@
 package com.example.platform.admin.security;
 
+import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -39,7 +40,8 @@ class AdminJwtConfigTest {
             "https://issuer.example.test:65536/keys", "https://invalid host/keys"})
     void rejectsInvalidKeyEndpointsWithoutEchoingTheSetting(String uri) {
         var error = assertThrows(IllegalArgumentException.class,
-                () -> new AdminJwtProperties("https://issuer.example.test", "agents", uri, true));
+                () -> new AdminJwtProperties("https://issuer.example.test", "agents", uri, true,
+                        Duration.ofSeconds(2), Duration.ofSeconds(3)));
         assertEquals("admin.security.jwk-set-uri must be an HTTPS URL", error.getMessage());
         assertNull(error.getCause());
     }
@@ -47,7 +49,16 @@ class AdminJwtConfigTest {
     @Test
     void evenLoopbackRequiresHttpsByDefault() {
         assertThrows(IllegalArgumentException.class, () -> new AdminJwtProperties(
-                "https://issuer.example.test", "agents", "http://127.0.0.1:8888/keys", false));
+                "https://issuer.example.test", "agents", "http://127.0.0.1:8888/keys", false,
+                Duration.ofSeconds(2), Duration.ofSeconds(3)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-1, 0, 2147483648L})
+    void rejectsUnboundedOrOverflowingTimeouts(long millis) {
+        assertThrows(IllegalArgumentException.class, () -> new AdminJwtProperties(
+                "https://issuer.example.test", "agents", "https://issuer.example.test/keys", false,
+                Duration.ofSeconds(2), Duration.ofMillis(millis)));
     }
 
     private static AnnotationConfigApplicationContext contextWithAudience(String audience) {

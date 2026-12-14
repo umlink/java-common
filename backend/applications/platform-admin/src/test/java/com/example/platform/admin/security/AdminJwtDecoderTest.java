@@ -9,6 +9,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import org.junit.jupiter.api.AfterEach;
@@ -31,7 +32,8 @@ class AdminJwtDecoderTest {
     @BeforeEach
     void startIssuer() throws Exception {
         jwks = new TestJwksServer();
-        decoder = new AdminJwtConfig().adminJwtDecoder(new AdminJwtProperties(ISSUER, AUDIENCE, jwks.uri(), true));
+        decoder = new AdminJwtConfig().adminJwtDecoder(new AdminJwtProperties(
+                ISSUER, AUDIENCE, jwks.uri(), true, Duration.ofSeconds(2), Duration.ofSeconds(3)));
     }
 
     @AfterEach

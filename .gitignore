@@ -1,5 +1,6 @@
 /target/
 **/target/
+/backend/applications/*/target-*/
 .idea/
 *.iml
 .classpath

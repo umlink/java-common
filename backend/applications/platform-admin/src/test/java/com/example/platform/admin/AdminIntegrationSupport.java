@@ -39,6 +39,13 @@ public abstract class AdminIntegrationSupport {
 
     @DynamicPropertySource
     static void configureDatabase(DynamicPropertyRegistry config) throws Exception {
+        String url = databaseUrl();
+        config.add("spring.datasource.url", () -> url);
+        config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
+        config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
+    }
+
+    static String databaseUrl() throws Exception {
         String url = System.getenv("AGENT_TEST_DB_URL");
         if (url == null || !url.matches("jdbc:mysql://[^/?]+/[a-zA-Z0-9_]+_test(\\?.*)?")) {
             throw new IllegalArgumentException("AGENT_TEST_DB_URL must point to a dedicated MySQL database ending in _test");
@@ -52,9 +59,7 @@ public abstract class AdminIntegrationSupport {
                 assertThat(metadata.getDatabaseMinorVersion()).as("release checks require MySQL 8.4 LTS").isEqualTo(4);
             }
         }
-        config.add("spring.datasource.url", () -> url);
-        config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
-        config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
+        return url;
     }
 
     protected static String required(String variable) {
@@ -91,7 +96,11 @@ public abstract class AdminIntegrationSupport {
         }
     }
 
-    protected String token(String subject, String scope, String issuer, String audience, Instant expires, RSAKey signingKey)
+    protected String issue(String subject, String scope) throws Exception {
+        return token(subject, scope, ISSUER, AUDIENCE, Instant.now().plusSeconds(300), rsa);
+    }
+
+    protected static String token(String subject, String scope, String issuer, String audience, Instant expires, RSAKey signingKey)
             throws Exception {
         JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).subject(subject).audience(audience)
                 .claim("scope", scope).expirationTime(Date.from(expires)).build();

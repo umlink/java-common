@@ -10,7 +10,7 @@ admin:
 spring:
   config:
     activate:
-      on-profile: "!product-demo"
+      on-profile: "!product-demo & !transaction-demo"
   datasource:
     url: ${AGENT_DB_URL:}
     username: ${AGENT_DB_USERNAME:}

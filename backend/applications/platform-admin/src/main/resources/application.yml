@@ -5,6 +5,7 @@ spring:
     group:
       agent: admin-business
       product-demo: admin-business
+      transaction-demo: admin-business
       admin-business: mysql
   flyway:
     enabled: false
@@ -45,3 +46,10 @@ spring:
     activate:
       on-profile: product-demo
     import: classpath:product-demo.yml
+
+---
+spring:
+  config:
+    activate:
+      on-profile: transaction-demo
+    import: classpath:transaction-demo.yml

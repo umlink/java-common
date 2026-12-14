@@ -6,6 +6,7 @@
 !applications
 !modules
 **/target
+applications/*/target-*
 **/src/test
 **/.env*
 **/application-local.yml

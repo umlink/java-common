@@ -62,3 +62,7 @@ Controller 使用 [HttpReplies](../../backend/shared/platform-framework/src/main
 - 按操作列出成功、已知失败和统一异常响应，描述状态、媒体类型、正文和客户端依赖的响应头。例如创建接口的 `500 / INTERNAL_ERROR` 复用错误 Schema，各响应声明 `X-Trace-Id`，401 还声明 `WWW-Authenticate`。成功 JSON 保留 `ApiResponse<T>` 的实际数据类型，失败 JSON 的 Schema 将 `data` 声明为必填且类型为 `null`。无正文响应省略 content。OpenAPI JSON/YAML 直接返回原生格式。
 - 接口变更时，对照生成的文档与实际请求结果验证必填项、边界、状态码、响应头及正文。覆盖拒绝请求的副作用，例如[名称缺失时不调用创建服务](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/agent/controller/AgentDocsTest.java)。
 - `/v3/api-docs`、`/v3/api-docs.yaml`、`/v3/api-docs/swagger-config`、`/swagger-ui.html` 和 `/swagger-ui/**` 专用于接口文档。修改开关或路径时同步验证安全链、文档读取和业务鉴权。[启用方式](../../README.md#接口文档)
+
+## 写入冲突与临时故障
+
+`409 / STATE_CONFLICT` 表示资源状态与操作冲突。幂等键被不同输入占用仍为 `409 / IDEMPOTENCY_KEY_REUSED`。开始事务时临时拿不到连接、[公钥服务不可用](security.md#公钥服务故障)返回 `503 / SERVICE_UNAVAILABLE`。调用端仍须根据具体操作的幂等契约重试。提交结果未知时先核对业务结果，不能根据 5xx 断定未写入。

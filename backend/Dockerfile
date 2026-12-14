@@ -6,9 +6,13 @@ ARG APP_MODULE=platform-admin
 ARG H5_MIDDLEWARE=false
 RUN --mount=type=cache,target=/root/.m2,sharing=locked \
     case "$APP_MODULE" in platform-admin|platform-h5) ;; *) echo "Unknown application: $APP_MODULE" >&2; exit 1 ;; esac && \
-    case "$H5_MIDDLEWARE" in true) set -- -Ph5-middleware ;; false) set -- ;; *) exit 1 ;; esac && \
+    case "$APP_MODULE:$H5_MIDDLEWARE" in \
+        platform-h5:true) output=target-middleware; set -- -Ph5-middleware ;; \
+        *:false) output=target; set -- ;; \
+        *) echo "Invalid H5_MIDDLEWARE for $APP_MODULE" >&2; exit 1 ;; \
+    esac && \
     sh ./mvnw -B -ntp -pl "applications/$APP_MODULE" -am "$@" -DskipTests package && \
-    cp "applications/$APP_MODULE"/target/*.jar /application.jar
+    cp "applications/$APP_MODULE/$output"/*.jar /application.jar
 
 FROM eclipse-temurin:21-jre-noble
 WORKDIR /app

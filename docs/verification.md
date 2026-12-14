@@ -12,9 +12,9 @@ Maven 命令在 `backend/` 下执行，Windows 下将 `sh ./mvnw` 换成 `.\mvnw
 
 按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl applications/platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。[商品示例](../backend/examples/platform-product-demo/README.md)追加 Maven `-Pproduct-demo`，选择 `ProductCrudIT` 时同时开启 Agent 与商品，验证真实 JWT、分页、归属隔离和接口文档。完整验证时去掉筛选条件并从 `backend/` 构建全部模块。
 
-[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先用 `-Pproduct-demo` 验证模块、示例与专用 MySQL，再验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
+[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先验证默认构建，再用 `"-Pproduct-demo,transaction-demo,h5-middleware"` 在未清理的工作目录验证两种示例、MySQL 和 H5 中间件。检查正式包不含示例、精简 H5 不含业务和中间件，随后验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
 
-JaCoCo 的 HTML 入口分别在 `applications/platform-admin/target/site/jacoco-aggregate/index.html` 和 `applications/platform-h5/target/site/jacoco-aggregate/index.html`。CI 归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
+JaCoCo 的 HTML 入口分别在 `applications/platform-admin/target/site/jacoco-aggregate/index.html` 和 `applications/platform-h5/target/site/jacoco-aggregate/index.html`。CI 还收集对应可选构建目录下的报告，统一归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
 
 ## 对象存储联调
 
@@ -64,3 +64,25 @@ Admin 和 H5 的 JAR 分别为 72.4 MiB 和 67.8 MiB，内含 147 和 134 个依
 - Admin 启用 Agent 时，数据库不可达或已应用的迁移校验不一致应阻止启动。运行期间中断 MySQL，就绪探针应为 503、存活探针为 200，恢复连接后就绪探针回到 200。
 - 使用 `http.server.requests` 的方法、路由模板、状态区分请求耗时和错误。创建冲突可结合状态 409 与访问日志的 `IDEMPOTENCY_KEY_REUSED` 核实。按 traceId 对照响应、请求日志和异常定位信息。
 - 查看 `jvm.memory.used`、GC 事件以及 `hikaricp.connections.acquire` 和连接等待量。排查 SQL 耗时时，在数据库侧按语句摘要查看执行次数、耗时和错误数。应用默认仍只公开健康探针。
+
+## 容量与恢复
+
+先考虑业务时限、允许的错误率、数据规模和并发分布，再选[部署参数](../backend/config/application.example.yml)。示例数值只用于起步。最大同时运行副本数包含滚动发布期间的新旧实例，乘以每实例连接池上限后，加上其他应用及运维预留，不能超过数据库可用连接预算。
+
+- 分别限制建立连接、连接池等待、数据库通信、SQL 执行及锁等待。JDBC URL 示例以毫秒为单位。池等待、业务执行、远程调用及可能的重试共同占用请求时限。HTTP 连接超时不限制整个用例时长。让应用有时间在网关超时前返回明确结果。
+- 优先观察请求吞吐、P95/P99、失败类别、线程队列、GC、数据库连接等待、慢 SQL 和锁竞争。使用 Actuator/Micrometer 的 `http.server.requests`、`hikaricp.connections.*`、`jvm.*` 等已有指标。按部署平台接入受控采集，默认只开放健康探针。禁止用订单号、用户 ID 等高基数值作标签。
+- 按[MySQL 集成测试](../README.md#mysql-集成测试)准备独立可丢弃的测试库。在 `backend/` 手动运行[压测程序](../backend/examples/platform-transaction-demo/src/it/java/com/example/platform/admin/OrderLoadBaseline.java)，普通 CI 不执行该程序。
+
+```sh
+sh ./mvnw "-Ptransaction-demo,mysql-it" "-Dit.test=OrderLoadBaseline" verify
+```
+
+本机回环 HTTP，真实 MySQL，单节点、连接池上限 2。先预热 20 次，再以 1、4、12、1 个客户端逐级运行，每级 120 个请求，20% 使用同一个已提交的键。每级重置为新的 SKU。`OrderLoad` 行输出请求吞吐、端到端耗时、错误率、采样连接峰值、排队峰值及平均取连接耗时，并按实际订单核对库存守恒。吞吐包含重放。短时采样可能错过峰值，不能外推生产容量。
+
+复测固定机器、JDK、数据量、日志及数据库配置。记录何时开始排队，吞吐是否继续上升，降载后错误率、排队数和尾延迟是否恢复。发布前按真实读写比例、热点、持续时间和目标环境另测。出现数据错误立即停止，延迟或错误率超标时撤销本次调参或扩容并复测。
+
+### 多实例和停机
+
+[双实例测试](../backend/examples/platform-transaction-demo/src/it/java/com/example/platform/admin/OrderClusterIT.java)在同一 JVM 启动两个独立 Spring 上下文、HTTP 监听器和连接池。用数据库行锁让请求重叠，验证争抢最后一件库存、同键只扣一次、一个池耗尽时另一实例可用，以及关闭监听后在途订单完成、另一实例重放成功。
+
+部署时先摘流，再发送 SIGTERM。容器退出宽限期应覆盖摘流、各关闭阶段及余量。[Compose](../deploy/compose.yaml)设置 45 秒，示例配置每个关闭阶段允许 20 秒。按实际后台任务和长请求调整。在真实入口验证新流量转移、在途结果可查、进程按时退出和重启后就绪。失败时暂停发布并恢复可用副本，避免直接重发结果未知的写入。

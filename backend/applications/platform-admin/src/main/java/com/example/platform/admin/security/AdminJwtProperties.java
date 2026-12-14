@@ -2,11 +2,16 @@ package com.example.platform.admin.security;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties("admin.security")
-record AdminJwtProperties(String issuer, String audience, String jwkSetUri, boolean allowHttpLoopback) {
+record AdminJwtProperties(String issuer, String audience, String jwkSetUri, boolean allowHttpLoopback,
+                          @DefaultValue("2s") Duration connectTimeout, @DefaultValue("3s") Duration readTimeout) {
     AdminJwtProperties {
+        requireTimeout(connectTimeout);
+        requireTimeout(readTimeout);
         if (issuer == null || issuer.isBlank() || issuer.length() > 320) {
             throw new IllegalArgumentException("admin.security.issuer must contain 1 to 320 characters");
         }
@@ -18,6 +23,12 @@ record AdminJwtProperties(String issuer, String audience, String jwkSetUri, bool
         }
         if (!isAllowedJwkSetUri(jwkSetUri, allowHttpLoopback)) {
             throw new IllegalArgumentException("admin.security.jwk-set-uri must be an HTTPS URL");
+        }
+    }
+
+    private static void requireTimeout(Duration timeout) {
+        if (timeout.compareTo(Duration.ofMillis(1)) < 0 || timeout.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
+            throw new IllegalArgumentException("JWT timeouts must fit a positive millisecond value");
         }
     }
 

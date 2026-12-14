@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    url: ${DEMO_DB_URL:}
+    username: ${DEMO_DB_USERNAME:}
+    password: ${DEMO_DB_PASSWORD:}
+  flyway:
+    locations: classpath:db/migration/agent,classpath:db/examples
+
+platform:
+  api:
+    modules:
+      transaction: transaction

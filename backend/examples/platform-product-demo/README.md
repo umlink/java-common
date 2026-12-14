@@ -1,6 +1,6 @@
 # 商品 CRUD 示例
 
-[商品接口](src/main/java/com/example/platform/admin/product/controller/ProductController.java)使用独立的[请求](src/main/java/com/example/platform/admin/product/dto/request)、[响应](src/main/java/com/example/platform/admin/product/dto/response)和[权限配置](src/main/java/com/example/platform/admin/product/security)，由[业务模块](src/main/java/com/example/platform/product)处理数据和规则。[集成测试](src/it/java/com/example/platform/admin/product/controller/ProductCrudIT.java)覆盖完整流程。
+[商品接口](src/main/java/com/example/platform/admin/productdemo/controller/ProductController.java)使用独立的[请求](src/main/java/com/example/platform/admin/productdemo/dto/request)、[响应](src/main/java/com/example/platform/admin/productdemo/dto/response)和[权限配置](src/main/java/com/example/platform/admin/productdemo/security)，由[业务模块](src/main/java/com/example/platform/productdemo)处理数据和规则。[集成测试](src/it/java/com/example/platform/admin/productdemo/controller/ProductCrudIT.java)覆盖完整流程。
 
 示例默认关闭，使用独立的 MySQL 8.4 演示库。商品归属来自已验证的 JWT 签发方和主体。每人可以使用相同的商品编码，编码区分大小写，允许 1 至 32 个英文字母、数字、下划线或连字符。
 
@@ -18,7 +18,7 @@ Maven 的 `product-demo` 决定是否打包示例。Spring 的同名 profile 决
 
 ```sh
 sh ./mvnw -Pproduct-demo -pl applications/platform-admin -am clean package
-java -jar applications/platform-admin/target/platform-admin-demo-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ --spring.profiles.active=product-demo,docs --server.address=127.0.0.1
+java -jar applications/platform-admin/target-demo/platform-admin-demo-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ --spring.profiles.active=product-demo,docs --server.address=127.0.0.1
 ```
 
 Windows 将 `sh ./mvnw` 换成 `.\mvnw.cmd`。商品示例库会按顺序执行 V1 和 V2，方便在同一演示库启用 Agent。旧库先核对[迁移范围](../../../README.md#admin-数据库迁移)。

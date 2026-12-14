@@ -4,6 +4,7 @@ import com.example.platform.common.web.ApiResponse;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.framework.web.HttpReplies;
 import jakarta.servlet.http.HttpServletResponse;
+import java.sql.SQLTransientConnectionException;
 import java.util.Arrays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,9 +15,9 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
@@ -64,13 +65,19 @@ public class ApiExceptionAdvice extends ResponseEntityExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
-    public ApiResponse<Void> unexpected(Exception error, HttpServletResponse response) throws Exception {
+    public ResponseEntity<ApiResponse<Void>> unexpected(Exception error, HttpServletResponse response) throws Exception {
         // The stream or file already owns the body once the response has been committed.
         if (response.isCommitted() || error instanceof AuthenticationException || error instanceof AccessDeniedException) {
             throw error;
         }
+        // Only failure to start the transaction is known to precede all business writes.
+        if (error instanceof CannotCreateTransactionException failure
+                && failure.contains(SQLTransientConnectionException.class)) {
+            log.warn("Database connection unavailable at transaction start");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(HttpReplies.error(ApiError.SERVICE_UNAVAILABLE, response));
+        }
         logFailure("Business request failed", error);
-        return HttpReplies.error(ApiError.INTERNAL_ERROR, response);
+        return ResponseEntity.internalServerError().body(HttpReplies.error(ApiError.INTERNAL_ERROR, response));
     }
 }

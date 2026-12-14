@@ -1,10 +1,22 @@
 # 在 backend/ 下复制到 config/admin/application.yml 或 config/h5/application.yml。
 # Admin 示例：active: [agent, redis]。本地查看 OpenAPI 可添加 docs。
-# 商品示例单独构建与启动，配置见 examples/platform-product-demo/README.md。
+# 商品和交易示例单独构建与启动，配置见 examples/ 下对应 README。
 # 空列表启动 Web 基座，无需任何中间件。
 spring:
   profiles:
     active: []
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+# 按入口时限和并发实测调整。连接超时不会终止业务执行。
+# server:
+#   tomcat:
+#     connection-timeout: 5s
+#     keep-alive-timeout: 15s
+#     threads:
+#       max: 100
+#     max-connections: 512
+#     accept-count: 64
 
 platform:
   storage:
@@ -23,12 +35,17 @@ platform:
 spring:
   config:
     activate:
-      on-profile: "mysql & !product-demo"
+      on-profile: "mysql & !product-demo & !transaction-demo"
   datasource:
-    # MySQL 示例：jdbc:mysql://db.internal:3306/agent_platform
+    # MySQL 示例：jdbc:mysql://db.internal:3306/agent_platform?connectTimeout=3000&socketTimeout=10000
     url: ""
     username: ""
     password: ""
+    # 连接上限按滚动发布时的最大副本数分摊，等待和校验超时单位为毫秒。
+    # hikari:
+    #   maximum-pool-size: 10
+    #   connection-timeout: 2000
+    #   validation-timeout: 1000
 
 ---
 spring:
@@ -44,6 +61,8 @@ admin:
     issuer: ${ADMIN_JWT_ISSUER:}
     audience: ${ADMIN_JWT_AUDIENCE:}
     jwk-set-uri: ${ADMIN_JWT_JWK_SET_URI:}
+    connect-timeout: 2s
+    read-timeout: 3s
 
 ---
 spring:

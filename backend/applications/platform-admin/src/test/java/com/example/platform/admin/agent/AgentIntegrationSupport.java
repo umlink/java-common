@@ -2,7 +2,6 @@ package com.example.platform.admin.agent;
 
 import com.example.platform.admin.AdminIntegrationSupport;
 import com.example.platform.framework.logging.ApiResultLoggingAdvice;
-import java.time.Instant;
 import java.util.Map;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MvcResult;
@@ -15,7 +14,7 @@ public abstract class AgentIntegrationSupport extends AdminIntegrationSupport {
     protected static final String CREATE_AGENT = "/api/agent/admin/agents";
 
     protected String writer(String subject) throws Exception {
-        return token(subject, "agent.write", ISSUER, AUDIENCE, Instant.now().plusSeconds(300), rsa);
+        return issue(subject, "agent.write");
     }
 
     protected MvcResult create(String key, String name, String token) throws Exception {

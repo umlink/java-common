@@ -44,7 +44,7 @@ class H5ApplicationTest {
     void h5ClasspathExcludesAdminAndUninstalledMigrations(@Autowired ApplicationContext context) throws IOException {
         assertThat(context.getResources("classpath*:com/example/platform/admin/**/*.class")).isEmpty();
         assertThat(context.getResources("classpath*:db/migration/agent/*.sql")).isEmpty();
-        assertThat(context.getResources("classpath*:db/migration/product/*.sql")).isEmpty();
+        assertThat(context.getResources("classpath*:db/examples/**/*.sql")).isEmpty();
     }
 
     @Test
@@ -52,7 +52,7 @@ class H5ApplicationTest {
                                     RequestMappingHandlerMapping mappings) {
         assertThat(mappings.getHandlerMethods().keySet())
                 .flatExtracting(mapping -> mapping.getPatternValues())
-                .doesNotContain("/api/agent/admin/agents", "/api/product/admin/products");
+                .doesNotContain("/api/agent/admin/agents");
     }
 
     @Test

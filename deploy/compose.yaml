@@ -4,6 +4,7 @@ services:
       context: ../backend
       args:
         APP_MODULE: platform-admin
+    stop_grace_period: 45s
     ports:
       - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-8080}:8080"
     volumes:
@@ -15,6 +16,7 @@ services:
       args:
         APP_MODULE: platform-h5
         H5_MIDDLEWARE: "${H5_MIDDLEWARE:-false}"
+    stop_grace_period: 45s
     ports:
       - "${H5_BIND:-127.0.0.1}:${H5_PORT:-8081}:8080"
     volumes:

@@ -8,9 +8,12 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 
 @Configuration(proxyBeanMethods = false)
@@ -24,6 +27,24 @@ public class ApiSecurityConfig {
                 .requestCache(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(errors).accessDeniedHandler(errors));
+    }
+
+    public static HttpSecurity bearer(HttpSecurity http, BearerErrorHandler errors, JwtDecoder decoder) {
+        return stateless(http, errors).oauth2ResourceServer(oauth -> oauth.authenticationEntryPoint(errors)
+                .accessDeniedHandler(errors)
+                .withObjectPostProcessor(bearerFailures(errors))
+                .jwt(jwt -> jwt.decoder(decoder)));
+    }
+
+    private static ObjectPostProcessor<BearerTokenAuthenticationFilter> bearerFailures(BearerErrorHandler errors) {
+        return new ObjectPostProcessor<>() {
+            @Override
+            public <T extends BearerTokenAuthenticationFilter> T postProcess(T filter) {
+                // The default failure handler rethrows service outages before the entry point can respond.
+                filter.setAuthenticationFailureHandler(errors::commence);
+                return filter;
+            }
+        };
     }
 
     @Bean

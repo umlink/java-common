@@ -59,6 +59,7 @@ class ApiDocumentation {
         var errors = EnumSet.of(ApiError.INTERNAL_ERROR);
         if (bearer) {
             errors.add(ApiError.UNAUTHENTICATED);
+            errors.add(ApiError.SERVICE_UNAVAILABLE);
         }
         if (operation.getRequestBody() != null) {
             errors.add(ApiError.UNSUPPORTED_MEDIA_TYPE);

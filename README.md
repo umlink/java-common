@@ -14,7 +14,8 @@ backend/                       Java 21 / Maven 多模块工程
 ├── modules/                   业务 JAR，拥有用例、领域规则、Mapper 和迁移
 │   └── platform-agent/        Agent 创建和幂等
 ├── examples/
-│   └── platform-product-demo/  可选商品 CRUD 示例，默认不参与构建
+│   ├── platform-product-demo/      可选商品 CRUD 示例
+│   └── platform-transaction-demo/  可选订单和库存示例
 └── shared/
     ├── platform-common/       纯 Java 响应和错误契约
     ├── platform-framework/    MVC、安全响应、追踪和 OpenAPI
@@ -26,12 +27,12 @@ deploy/                        Admin 与 H5 容器编排
 
 前端应用单独构建、部署及回滚，静态产物不进 JAR。H5 在本文中指用户端 API。[前端接入](frontend/AGENTS.md)
 
-Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品示例按需构建，在独立演示库运行。H5 独立发布，当前不引入这两个业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
+Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品和交易示例分别按需构建，在独立演示库运行。H5 独立发布，默认不引入 Admin 业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
 - **按需启动**。Admin 通过本地 YAML 选择中间件。H5 默认只打包 Web 入口。默认启动无需连接外部服务，启用组件后会校验其必需端点。
-- **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent 或商品时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
+- **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent、商品或交易时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
 - **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。原先读取 `success` 的客户端应按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
 - **可执行的开发约束**。ArchUnit 检查公共模块的依赖方向，以及 Admin 和已接入业务的 Controller、Service 和领域分层。[开发约定](AGENTS.md)
@@ -60,9 +61,21 @@ java -jar applications/platform-admin/target/platform-admin-0.1.0-SNAPSHOT.jar "
 java -jar applications/platform-h5/target/platform-h5-0.1.0-SNAPSHOT.jar "--spring.config.location=classpath:/,optional:file:./config/h5/" --server.port=8081
 ```
 
+可选构建的输出目录相对各自的应用目录。构建开关选择依赖，运行开关选择要启用的业务。示例 JAR 不用于正式部署。
+
+| 应用 | Maven 参数 | 输出目录 | 用途 |
+| --- | --- | --- | --- |
+| Admin / H5 | 无 | `target/` | 正式 Admin / 精简 H5 |
+| Admin | `-Pproduct-demo` | `target-demo/` | [商品 CRUD](backend/examples/platform-product-demo/README.md) |
+| Admin | `-Ptransaction-demo` | `target-transaction-demo/` | [订单、库存和多实例](backend/examples/platform-transaction-demo/README.md) |
+| Admin | `"-Pproduct-demo,transaction-demo"` | `target-demo-transaction-demo/` | 联合验证 |
+| H5 | `-Ph5-middleware` | `target-middleware/` | 带中间件的 H5 |
+
+升级构建脚本时，商品示例从 `target/` 改为 `target-demo/`，带中间件的 H5 改用 `target-middleware/platform-h5-middleware-0.1.0-SNAPSHOT.jar`。默认制品路径不变。首次升级清理旧输出，回退时同时恢复原构建命令、路径和配置。按目录精确取包，避免跨目录匹配。容量、恢复与压测见[验证指南](docs/verification.md#容量与恢复)，扩容、消息和拆分决策见[架构演进](docs/rule/modules.md#迭代与架构演进)。
+
 H5 原来依赖 MySQL、Redis、Elasticsearch 或对象存储的部署，升级前需用 `sh ./mvnw -Ph5-middleware -pl applications/platform-h5 -am clean package` 构建，Compose 部署设置 `H5_MIDDLEWARE=true` 后重新构建镜像。仅设置运行期配置时，精简版会拒绝启动并提示缺少依赖。
 
-两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent 或商品时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
+两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent、商品或交易时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
 
 <details>
 <summary>Windows 启动提示：Unable to establish loopback connection</summary>
@@ -107,6 +120,7 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -jar applications/platform-admin/target/
 | --- | --- |
 | `mysql` | 单独启用只提供数据源 `spring.datasource.*`，不注册业务 Mapper、分页和迁移。 |
 | `agent` | 仅 Admin。开放 Agent 接口，配置数据源与 `admin.security.*`。 |
+| `transaction-demo` | 仅[交易示例构建](backend/examples/platform-transaction-demo/README.md)。使用专用演示库，启用下单、取消和完成接口。 |
 | `product-demo` | 仅[示例构建](#商品-crud-示例)。使用独立演示库，不加载旧 Agent 数据源别名。 |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
@@ -115,9 +129,9 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -jar applications/platform-admin/target/
 
 正式 Admin 通过 `agent` 启用 MySQL、分页、JWT 和 Flyway，只包含 [V1](backend/modules/platform-agent/src/main/resources/db/migration/agent/V1__create_agent.sql)。[商品示例](#商品-crud-示例)使用独立库。环境切换前先备份并核对 `flyway_schema_history`、目标库和账号权限。
 
-- 空库及只有 V1 的正式库直接启动。不会新增 `demo_product`。
-- 旧版已执行 V1、V2 的正式库保留原表、历史及校验和。将原 [V2](backend/examples/platform-product-demo/src/main/resources/db/migration/product/V2__create_demo_product.sql) 按原名只读挂载到专用的历史迁移目录，在该库配置 `spring.flyway.locations=classpath:db/migration/agent,filesystem:/app/legacy-migrations`，使 V2 继续参与校验。仅用于已应用 V2 的库，后续正式版本从 V3 起。不要将示例的后续脚本放入此目录。
-- 仅 V2 的旧演示库可在示例构建中固定 `spring.flyway.locations=classpath:db/migration/product` 并只启用商品。要联合演示时，用新库顺序执行 V1 和 V2，停写、转入并核对商品数据再切换连接，保留旧库供回退。
+- 空库及只有 V1 的正式库直接启动。不会新增商品、订单或库存示例表。
+- 旧版已执行 V1、V2 的正式库保留原表、历史及校验和。将原 [V2](backend/examples/platform-product-demo/src/main/resources/db/examples/productdemo/V2__create_demo_product.sql) 按原名只读挂载到专用的历史迁移目录，在该库配置 `spring.flyway.locations=classpath:db/migration/agent,filesystem:/app/legacy-migrations`，使 V2 继续参与校验。仅用于已应用 V2 的库，后续正式版本从 V3 起。不要将示例的后续脚本放入此目录。
+- 仅 V2 的旧演示库可在示例构建中固定 `spring.flyway.locations=classpath:db/examples/productdemo` 并只启用商品。要联合演示时，用新库顺序执行 V1 和 V2，停写、转入并核对商品数据再切换连接，保留旧库供回退。
 
 [配置示例](backend/config/application.example.yml) 包含可选的 Flyway 独立账号。生产环境将 DDL 权限交给迁移账号，运行账号只授予业务所需读写。若由部署任务统一迁移，确认完成后再以 `spring.flyway.enabled=false` 启动应用。
 
@@ -173,6 +187,7 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 | 406 | Accept 不兼容，空正文、带 `X-Trace-Id`，无写入 |
 | 409 | `IDEMPOTENCY_KEY_REUSED`，同键不同名称 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE`，请求的 `Content-Type` 不受支持，无写入 |
+| 503 | `SERVICE_UNAVAILABLE`，公钥服务暂时不可用或开启事务时临时无法取得数据库连接。核对结果后按原幂等键重试。 |
 | 500 | `INTERNAL_ERROR`，服务内部错误。重试同一创建请求时复用原幂等键和名称 |
 
 响应字段、错误码及媒体协商见 [HTTP 契约](docs/rule/http-api.md)。
@@ -189,4 +204,4 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 
 测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放与权限隔离。加上 `-Pproduct-demo` 时还会验证示例 CRUD 和分页。Admin 测试上下文忽略系统环境中的部署配置，直接读取上述三个测试变量。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
 
-合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw -Pproduct-demo clean verify` 覆盖示例并自动启用集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。
+合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw clean verify` 和 `sh ./mvnw "-Pproduct-demo,transaction-demo,h5-middleware" verify`，验证正式包和可选组合。CI 自动运行集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。

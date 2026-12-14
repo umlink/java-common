@@ -87,9 +87,11 @@ class AgentDocsTest {
 
     private static void assertResponses(JsonNode spec, JsonNode responses) {
         assertThat(responses.propertyNames()).containsExactlyInAnyOrder(
-                "201", "400", "401", "403", "406", "409", "415", "500");
+                "201", "400", "401", "403", "406", "409", "415", "500", "503");
         assertThat(responses.at("/400/description").asString()).contains("VALIDATION_FAILED");
         assertThat(responses.at("/401/description").asString()).contains("UNAUTHENTICATED");
+        assertThat(responses.at("/503/description").asString()).contains("SERVICE_UNAVAILABLE");
+        assertThat(responses.at("/503/headers/WWW-Authenticate").isMissingNode()).isTrue();
         assertThat(responses.at("/403/description").asString()).contains("FORBIDDEN");
         assertThat(responses.at("/415/description").asString()).contains("UNSUPPORTED_MEDIA_TYPE");
         for (String status : responses.propertyNames()) {
@@ -110,7 +112,7 @@ class AgentDocsTest {
         assertThat(responses.at("/406/content").isMissingNode()).isTrue();
         assertThat(responses.at("/409/description").asString()).contains("IDEMPOTENCY_KEY_REUSED");
         assertThat(responses.at("/500/description").asString()).contains("INTERNAL_ERROR");
-        for (String code : List.of("400", "401", "403", "409", "415", "500")) {
+        for (String code : List.of("400", "401", "403", "409", "415", "500", "503")) {
             JsonNode failure = resolveSchema(spec, responses.at("/" + code + "/content/application~1json/schema"));
             assertThat(failure.path("properties").propertyNames()).containsExactlyInAnyOrder("code", "message", "data", "traceId");
             assertThat(failure.at("/properties/data/type").asString()).as("HTTP %s failure data type", code)

@@ -44,13 +44,29 @@ jobs:
           # Deliberately unreachable. Integration tests must isolate migrations and writes to AGENT_TEST_DB_URL.
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:1/conflict_test
           SPRING_FLYWAY_URL: jdbc:mysql://127.0.0.1:1/conflict_test
-        run: sh ./mvnw -B -ntp -Pproduct-demo clean verify
+        run: |
+          sh ./mvnw -B -ntp clean verify
+          sh ./mvnw -B -ntp -Pproduct-demo,transaction-demo,h5-middleware verify
+          jar tf applications/platform-admin/target/*.jar > "$RUNNER_TEMP/admin.txt"
+          jar tf applications/platform-h5/target/*.jar > "$RUNNER_TEMP/h5.txt"
+          if grep -E 'BOOT-INF/lib/platform-(product|transaction)-demo-' "$RUNNER_TEMP/admin.txt" "$RUNNER_TEMP/h5.txt"; then
+            echo "Demo dependency in production JAR" >&2
+            exit 1
+          fi
+          if grep -E 'BOOT-INF/lib/platform-(infrastructure|storage|agent)-' "$RUNNER_TEMP/h5.txt"; then
+            echo "Unexpected dependency in minimal H5 JAR" >&2
+            exit 1
+          fi
+          jar tf applications/platform-h5/target-middleware/*.jar > "$RUNNER_TEMP/h5-middleware.txt"
+          grep -q 'BOOT-INF/lib/platform-storage-' "$RUNNER_TEMP/h5-middleware.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: jacoco-reports
           path: |
             backend/applications/platform-admin/target/site/jacoco-aggregate/
             backend/applications/platform-h5/target/site/jacoco-aggregate/
+            backend/applications/platform-admin/target-demo-transaction-demo/site/jacoco-aggregate/
+            backend/applications/platform-h5/target-middleware/site/jacoco-aggregate/
           if-no-files-found: error
 
   containers:

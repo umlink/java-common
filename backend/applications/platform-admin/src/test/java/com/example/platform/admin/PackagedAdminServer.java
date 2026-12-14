@@ -28,6 +28,9 @@ final class PackagedAdminServer implements AutoCloseable {
                 spring:
                   profiles:
                     active: [agent]
+                admin:
+                  security:
+                    read-timeout: 750ms
                 agent:
                   security:
                     allow-http-loopback: true
