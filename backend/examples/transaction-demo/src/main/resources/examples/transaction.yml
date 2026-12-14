@@ -1,0 +1,23 @@
+spring:
+  datasource:
+    url: ${DEMO_DB_URL:}
+    username: ${DEMO_DB_USERNAME:}
+    password: ${DEMO_DB_PASSWORD:}
+  flyway:
+    locations: classpath:db/examples/agent,classpath:db/examples/product,classpath:db/examples/transaction
+
+platform:
+  api:
+    modules:
+      transaction: transaction
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!agent"
+admin:
+  security:
+    issuer: ${ADMIN_JWT_ISSUER:}
+    audience: ${ADMIN_JWT_AUDIENCE:}
+    jwk-set-uri: ${ADMIN_JWT_JWK_SET_URI:}

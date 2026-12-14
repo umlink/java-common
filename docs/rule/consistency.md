@@ -2,7 +2,7 @@
 
 ## 写用例的事务边界
 
-- 仅凭输入即可判断的格式和取值约束，在进入事务前通过领域对象校验，避免无效请求等待数据库连接。依赖数据库当前状态的判断仍在事务内完成。见[连接池占满时的输入校验测试](../../src/test/java/com/example/platform/admin/AgentInputValidationIT.java)。
+- 仅凭输入即可判断的格式和取值约束，在进入事务前通过领域对象校验，避免无效请求等待数据库连接。依赖数据库当前状态的判断仍在事务内完成。见[连接池占满时的输入校验测试](../../backend/examples/agent-demo/src/test/java/com/example/platform/modules/agentdemo/AgentInputValidationIT.java)。
 - 需要原子提交时，在经 Spring 代理调用的 Service 方法上开启事务。用例要求幂等记录或同库成功审计时，与业务变更一并提交。明确受检异常的回滚规则；捕获异常并正常返回前确认事务可提交。[Spring 事务回滚](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html)
 - 将远程请求、推理和消息发送移出本地事务。采用 outbox 保证可靠通知时，事务内写入业务数据和事件记录，提交后投递，消费端按事件 ID 去重。第三方结果未知时先查询，确认下游幂等后才可重放；无法核实的高代价操作留待对账。
 - 异步线程独立建事务。隔离级别按业务约束选择，多行写入固定锁顺序。瞬时死锁或序列化冲突可在新事务中重试整个用例，前提是外部副作用可安全重放，并有退避、次数和总时限。
@@ -29,6 +29,6 @@
 | 改动 | 最小验证 |
 | --- | --- |
 | 事务回滚 | 让 Service 自己开启事务，在实际写入后触发失败，事务外核对行数和副作用，再验证回滚后重试。测试外层事务会掩盖 Service 缺少事务的问题。 |
-| 幂等写入 | 用目标引擎的独立连接，在事务内、竞争写入前同步。显式键同参只产生一次变更，异参竞争只保留胜者结果，HTTP 败方返回 409。按契约验证结果字段变更后重放或响应丢失后的重试。示例见 [AgentTransactionIT](../../src/test/java/com/example/platform/admin/AgentTransactionIT.java)。 |
+| 幂等写入 | 用目标引擎的独立连接，在事务内、竞争写入前同步。显式键同参只产生一次变更，异参竞争只保留胜者结果，HTTP 败方返回 409。按契约验证结果字段变更后重放或响应丢失后的重试。示例见 [AgentTransactionIT](../../backend/examples/agent-demo/src/test/java/com/example/platform/modules/agentdemo/AgentTransactionIT.java)。 |
 | 版本或配额 | 同版本竞争仅一次成功；不同资源竞争最后一个名额时总量守约。若用了锁，覆盖超时接管和旧所有者迟到。 |
 | 异步与性能 | 不同主体复用线程，检查异常、拒绝、超时后的上下文和资源释放。性能改动在相同数据量、并发下比较吞吐、P95/P99、错误率和饱和点，检查降载后恢复。 |

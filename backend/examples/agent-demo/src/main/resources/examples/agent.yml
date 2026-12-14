@@ -1,0 +1,22 @@
+platform:
+  api:
+    modules:
+      agent: agent
+
+admin:
+  security:
+    issuer: ${ADMIN_JWT_ISSUER:${agent.security.issuer:${AGENT_JWT_ISSUER:}}}
+    audience: ${ADMIN_JWT_AUDIENCE:${agent.security.audience:${AGENT_JWT_AUDIENCE:}}}
+    jwk-set-uri: ${ADMIN_JWT_JWK_SET_URI:${agent.security.jwk-set-uri:${AGENT_JWT_JWK_SET_URI:}}}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!product-demo & !transaction-demo"
+  datasource:
+    url: ${AGENT_DB_URL:}
+    username: ${AGENT_DB_USERNAME:}
+    password: ${AGENT_DB_PASSWORD:}
+  flyway:
+    locations: classpath:db/examples/agent

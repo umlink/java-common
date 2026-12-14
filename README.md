@@ -1,152 +1,86 @@
 # Java Common
 
-Java Common 是基于 Java 21 和 Spring Boot 4 的模块化单体后端模板。根目录一个 `pom.xml`，产出一个可执行 JAR。MySQL、Redis 和 Elasticsearch 按需启用。
+Java 21 和 Spring Boot 4 模块化单体模板。一个后端 POM、一个启动类、一次构建产出一个可执行 JAR。默认启动不要求数据库、认证服务或对象存储。
 
-[快速开始](#构建与启动) · [Docker 部署](#docker-部署) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [开发指南](AGENTS.md)
+[开发约定](AGENTS.md) · [模块接入清单](docs/rule/modules.md#模块接入清单) · [验证矩阵](docs/verification.md)
 
 ## 项目架构
 
-```text
-pom.xml
-src/
-├── main/
-│   ├── java/com/example/platform/
-│   │   ├── PlatformApplication.java    启动入口
-│   │   ├── admin/                      管理端路由、鉴权和 HTTP DTO
-│   │   ├── agent/                      Agent 用例、领域规则和 Mapper
-│   │   ├── common/                     JSON 响应、错误码等公共契约
-│   │   ├── framework/                  Spring MVC、安全响应与追踪
-│   │   └── infrastructure/             MySQL、Redis、Elasticsearch 按需装配
-│   └── resources/                     应用配置、Mapper XML 和迁移
-└── test/java/                          按对应源码包组织测试
-```
+[backend/](backend/) 是完整的 Java 单体工程，[deploy/](deploy/) 存放部署编排。后续前端使用平级 `frontend/`，独立构建与部署。下表的 Java 包位于 `backend/src/main/java/com/example/platform/`。
 
-Agent 管理接口的路由和鉴权归 `admin`。`agent` 内部由领域对象维护名称和创建键规则，创建用例负责事务、写入和幂等判断。[模块内部职责划分](docs/rule/modules.md#模块化与可插拔设计) · [模块接入指南](docs/rule/modules.md#模块接入清单)
+| 路径 | 用途 |
+| --- | --- |
+| `modules/<业务>/` | 新业务在这里开始，按需增加 `web/admin`、`web/h5`、`service`、`domain`、`mapper` |
+| [common](backend/src/main/java/com/example/platform/common/) | 响应、错误码和路径契约 |
+| [framework](backend/src/main/java/com/example/platform/framework/) | Web、认证、OpenAPI、异常与追踪 |
+| [infrastructure](backend/src/main/java/com/example/platform/infrastructure/) | 数据库、分页、[对象存储与 S3 适配器](backend/src/main/java/com/example/platform/infrastructure/storage/)、中间件装配及配置校验 |
+| [商品 CRUD](backend/examples/product-demo/README.md) | 完整的读写权限、资源归属、分页、增删改查示例 |
+| [Agent](backend/examples/agent-demo/README.md) | 事务、并发幂等、跨实例重放、JWKS 轮换与故障恢复示例 |
+| [交易](backend/examples/transaction-demo/README.md) | 库存扣减、下单幂等、取消补偿、双实例竞争和带负载停机 |
 
-## 核心能力
+## 从模板开始
 
-- **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
-- **持久化与分页**。MyBatis-Plus 提供单表 CRUD，启用 Agent 业务时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
-- **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
-- **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
-- **可执行的开发约束**。ArchUnit 检查分层依赖、领域隔离以及一级包和业务内部能力之间的循环引用。[开发约定](AGENTS.md)
+进入 `backend/`，先按下方命令验证默认启动。首个业务放在 `src/main/java/com/example/platform/modules/<业务>/`，测试放在 `src/test/java/` 的对应包。按[模块接入清单](docs/rule/modules.md#模块接入清单)接入权限、数据和接口。可直接使用 `product` 等业务名，保留 `examples/` 不影响正式打包。
 
 ## 构建与启动
 
-安装 JDK 21，在仓库根目录构建并启动：
+在 `backend/` 下使用 JDK 21。Windows PowerShell 使用 `.\mvnw.cmd` 替换 `sh ./mvnw`。包含逗号的 Maven 或 Spring 参数用引号包裹。
 
 ```sh
-# macOS / Linux
 sh ./mvnw clean verify
-java -jar target/java-common-0.1.0-SNAPSHOT.jar
+java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-```powershell
-# Windows PowerShell
-.\mvnw.cmd clean verify
-java -jar target/java-common-0.1.0-SNAPSHOT.jar
-```
+默认监听 8080。访问 `/actuator/health` 应返回 HTTP 200 和 `UP`。`liveness` 检查进程，`persistence` 开启后 `readiness` 还检查数据库。健康探针允许匿名 GET，部署时限制外部访问。
 
-默认端口为 8080。访问 `http://localhost:8080/actuator/health`，返回 HTTP 200 和 `UP` 即启动成功。`/actuator/health/liveness` 检查进程；启用 Agent 后，`/actuator/health/readiness` 也检查数据库。健康端点允许匿名 GET，部署时限制访问范围。
+| 构建参数 | 输出目录 | 用途 |
+| --- | --- | --- |
+| 无 | `target/build/` | 正式应用，包含 Web、JWT、MySQL、Flyway、MyBatis-Plus、Redis、Elasticsearch 和 S3 |
+| `-Pexamples` | `target/build-examples/` | 演示与旧 Agent 兼容构建 |
 
-<details>
-<summary>Windows 启动提示：Unable to establish loopback connection</summary>
+每种构建使用独立的 classes、测试报告和 JAR，避免切换选项时复用其他产物。不要将示例发布为正式模板。Windows 上遇到 `Unable to establish loopback connection`，先创建 `target` 目录，再将 `"-Djdk.net.unixdomain.tmpdir=$(Resolve-Path target)"` 传给 Maven 或放在 `java -jar` 的 `-jar` 前。
 
-遇到此错误时，可临时将 Java 的 Unix 域套接字目录指向构建目录。
+## 从旧单体升级
 
-```powershell
-java "-Djdk.net.unixdomain.tmpdir=$(Resolve-Path target)" -jar target/java-common-0.1.0-SNAPSHOT.jar
-```
+- Maven、启动和示例命令改在 `backend/` 执行。原仓库根目录的 `config/application.yml` 不会自动合并到 `backend/config/application.yml`。切换前核对目标数据库、认证和已启用的功能。Compose 改在 `deploy/` 执行。
 
-</details>
+- 旧版 `target/java-common-*.jar` 路径已变更。更新部署脚本并保留旧包和配置供回滚。新正式包不含示例类、Mapper XML 或示例迁移。误启用 `agent`、`product-demo` 或 `transaction-demo` 会因缺少对应资源而启动失败。
+- 继续运行 Agent 时先用 `-Pexamples` 构建，保留 `agent` 运行配置、原数据库和鉴权参数。兼容入口及 SQL 说明见 [Agent 升级](backend/examples/agent-demo/README.md)。生产镜像构建不复制示例，旧 Agent 容器部署须先准备独立的兼容 JAR 交付流程，再切换。
+- Redis、Elasticsearch 和 S3 已随正式 JAR 交付。升级时移除旧的中间件构建参数，保留运行配置。
+- JSON 请求拒绝重复字段、数字或布尔值冒充字符串。客户端按 OpenAPI 类型提交数据。
 
 ## Docker 部署
 
-在仓库根目录使用支持 BuildKit 的 Docker 和 Docker Compose 插件。镜像内使用 Maven Wrapper 编译，宿主机无需安装 JDK。
-
-```sh
-docker compose up -d --build
-```
-
-[Compose](compose.yaml) 启动 `app` 容器。`APP_PORT` 设置宿主机端口（默认 8080），容器内端口固定为 8080。只构建镜像可运行 `docker build -t java-common .`。
-
-Compose 将 `config/` 只读挂载到 `/app/config`。配置须允许容器用户（UID 10001）读取；中间件地址填写容器能访问的主机名。
-
-`docker compose ps` 查看健康状态，`docker compose down` 停止本次部署。镜像构建不替代测试；发布前按下文运行 `clean verify`。
+使用 BuildKit，在 `deploy/` 执行 `docker compose up -d --build`。Compose 只构建 `backend/`，将 `backend/config/` 只读挂载到 `/app/config`。容器用户 UID 10001 需能读取配置。`APP_PORT` 控制宿主机端口，容器内固定为 8080。通过 `docker compose ps` 核对健康状态，`docker compose down` 停止。
 
 ## 按需启用基础设施
 
-将[本地 YAML 示例](config/application.example.yml)复制为应用工作目录下的 `config/application.yml`，填写对应段，在 `spring.profiles.active` 加入所需项并重启。默认列表为空，启用的组件缺少必需端点时启动失败。
+在 `backend/` 下运行时，配置文件为 `backend/config/application.yml`。首次使用可从[配置样例](backend/config/application.example.yml)复制，已有文件请保留并核对差异。配置 `spring.profiles.active` 和对应连接参数。不要提交私有配置。各环境共用同一份正式 JAR 或镜像。修改运行配置后重启即可，未启用的客户端不会创建。
 
-| Profile | 启用行为及配置 |
+| 运行选项 | 行为 |
 | --- | --- |
-| `mysql` | 数据源使用 `spring.datasource.*`。单独启用提供数据库基础设施，Agent Mapper、分页及业务迁移仍由 `agent` 装配。 |
-| `agent` | 启用 Agent 管理 API、MySQL、业务迁移和分页，须配置数据源与 `agent.security.*`。 |
-| `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
-| `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
+| `mysql` | 根据 `spring.datasource.*` 创建数据源，不自动执行迁移 |
+| `persistence` | 包含 `mysql`，启用分页及 `db/migration` 正式迁移 |
+| `admin` | 启用共享管理端 JWT 校验，需要 `admin.security.*`。权限由业务入口声明 |
+| `redis` / `elasticsearch` | 分别配置 `spring.data.redis.*`、`spring.elasticsearch.uris` |
+| `platform.storage.enabled=true` | 配置 [S3 兼容存储](docs/rule/infrastructure.md#对象存储) |
+| `agent` / `product-demo` / `transaction-demo` | 需要示例构建，自动启用 `admin` 及 `persistence`，使用示例迁移 |
+| `docs` | 启用接口文档，默认关闭 |
+
+容量规划、按需压测和停机验收见[容量与恢复](docs/verification.md#容量与恢复)。业务增长后的缓存、消息、任务、分库和服务拆分取舍见[迭代与架构演进](docs/rule/modules.md#迭代与架构演进)。
 
 ## 接口文档
 
-默认关闭 OpenAPI 与 Swagger UI。在本地 `config/application.yml` 中将 `docs` 加入 `spring.profiles.active`，重启后在应用端口访问：
+启用 `docs` 后，在受控环境访问 `/swagger-ui.html`、`/v3/api-docs` 或 `/v3/api-docs.yaml`。仅展示已装配的业务路由。文档不授予业务权限。公网入口应限制文档访问。
 
-- Swagger UI 使用 `/swagger-ui.html`。
-- OpenAPI JSON 使用 `/v3/api-docs`，YAML 使用 `/v3/api-docs.yaml`。
-
-仅启用 `docs` 无需中间件。使用 `active: [docs, agent]` 并完成下节的 Agent 配置后，文档才包含创建接口。只需机器可读文档时，可设置 `springdoc.swagger-ui.enabled: false`。
-
-文档端点启用后可匿名读取。仅在本机或受控环境启用；使用 UI 调试业务接口仍需该接口要求的令牌与权限。[OpenAPI 开发约定](docs/rule/http-api.md#openapi)
-
-## 启用 Agent 业务
-
-创建专用 MySQL 8.4 LTS 数据库（InnoDB），账号须能执行 Flyway 迁移和业务读写。启用 `agent` profile，可在本地 YAML 配置，也可用 `--spring.profiles.active=agent` 启动应用。连接和鉴权参数可通过以下环境变量提供；使用变量时省略本地 YAML 对应键，避免空值覆盖。
-
-Agent 的 `mybatis-plus.mapper-locations` 默认为 `classpath*:mybatis/agent/*.xml`。
-
-| 环境变量 | 用途 |
-| --- | --- |
-| `AGENT_DB_URL`、`AGENT_DB_USERNAME`、`AGENT_DB_PASSWORD` | JDBC 地址及凭据，如 `jdbc:mysql://localhost:3306/agent_platform` |
-| `AGENT_JWT_ISSUER`、`AGENT_JWT_AUDIENCE` | 受信签发方、资源受众 |
-| `AGENT_JWT_JWK_SET_URI` | 发行方受信的 HTTPS JWKS 地址，资源服务仅验签 RS256 访问令牌。启用时检查[地址格式](docs/rule/security.md#jwks-地址)。 |
-
-### 接口前缀
-
-[公共根](src/main/resources/platform-web.yml) `platform.api.prefix` 默认 `/api`，[模块段](src/main/resources/application-agent.yml) `platform.api.modules.agent` 默认 `agent`。若两项分别配置为 `/backend` 和 `assistants`，创建路径为 `/backend/assistants/admin/agents`。网关向同一应用转发完整路径，运维端点独立。
-
-### 创建 Agent
-
-`POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 Accept，应允许 JSON。
-
-`name` 必须是 JSON 字符串。去除首尾空白后为 1–120 个 Unicode 码点，不能包含控制字符或未配对的代理码元。例如 `"123"` 是有效名称，传入数字 `123`、布尔值或 `"\uD800"` 会返回 400 且不写入。
-
-幂等键为 1–100 个 ASCII 字母、数字或 `._:-`。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
-
-| HTTP | 结果 |
-| --- | --- |
-| 201 | `OK`；同一创建者同键同参重放得到相同的 `data.id` |
-| 400 | `VALIDATION_FAILED`，名称、请求体或键无效。名称与键的格式校验在申请数据库连接前完成 |
-| 401 / 403 | `UNAUTHENTICATED` / `FORBIDDEN`，身份无效或权限不足 |
-| 405 | `METHOD_NOT_ALLOWED`，有权限但方法不符，返回 `Allow: POST` |
-| 406 | Accept 不兼容，空正文、带 `X-Trace-Id`，无写入 |
-| 409 | `IDEMPOTENCY_KEY_REUSED`，同键不同名称 |
-| 415 | `UNSUPPORTED_MEDIA_TYPE`，请求的 `Content-Type` 不受支持，无写入 |
-| 503 | `SERVICE_UNAVAILABLE`，验证令牌所需的公钥暂时无法获取。服务恢复后可用相同的键和名称重试 |
-
-响应字段、错误码及媒体协商见 [HTTP 契约](docs/rule/http-api.md)。
+业务 JSON 包含 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态和业务码处理，响应头 `X-Trace-Id` 关联请求日志。详见 [HTTP 契约](docs/rule/http-api.md)。
 
 ## MySQL 集成测试
 
-默认构建覆盖领域和响应契约、包边界、基础设施按需装配、BaseMapper 语句生成与参数绑定、鉴权与追踪，以及无中间件时的健康状态和默认不注册 Agent 路由。
-
-数据库集成测试使用专用 MySQL 8.4 库（库名以 `_test` 结尾）。测试上下文和打包后的 JAR 使用同一组测试连接参数。请给测试账号仅授予该库的迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后运行以下命令。
+在 `backend/` 下使用专用 MySQL 8.4 测试库，库名以 `_test` 结尾。仅为测试账号授予该库迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后执行：
 
 ```sh
-sh ./mvnw -Pmysql-it clean verify
+sh ./mvnw "-Pexamples,mysql-it" clean verify
 ```
 
-```powershell
-.\mvnw.cmd -Pmysql-it clean verify
-```
-
-测试会迁移并写入样本记录，验证连接池占满时的输入校验、写入后回读失败时的事务回滚、独立连接的同键并发与重放，以及分页的行范围、计数、顺序和上限。打包后的应用 JAR 读取外部 YAML，验证前缀、创建、跨实例重放及 [JWT 公钥轮换、故障和恢复](docs/rule/security.md)。
-
-合并和发布设置 `CI=true`，提供同一组测试变量，运行根目录 `clean verify` 自动启用集成测试并校验引擎版本。[单体分支验证](.github/workflows/verify-monolith.yml)在推送到 `refactor/monolith` 或向该分支发起合并请求时使用 Java 21 和 MySQL 8.4 运行完整构建。
+测试会迁移并写入样本记录，验证事务回滚、并发竞争、幂等重放、商品 CRUD、订单库存守恒、权限隔离和双实例停机恢复。打包测试通过临时 YAML 与本机公钥服务验证跨实例重放和故障恢复。CI 显式启用 `mysql-it`，`CI=true` 时还检查 MySQL 8.4 引擎版本。发布检查见[验证矩阵](docs/verification.md)。

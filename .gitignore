@@ -10,6 +10,7 @@
 .env
 application-local.yml
 /config/application.yml
+/backend/config/application.yml
 /config/admin/
 /config/h5/
 /docs/temp/

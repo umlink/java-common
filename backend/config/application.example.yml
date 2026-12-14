@@ -1,0 +1,88 @@
+# 复制为运行目录下的 config/application.yml，填写需要启用的部分。
+# 正式业务按需使用 [persistence, admin]。本地查看 OpenAPI 可添加 docs。
+# -Pexamples 构建可启用 [agent]、[product-demo] 或 [transaction-demo]，仅使用示例数据库。
+# Redis 和 Elasticsearch 通过 active 启用，S3 通过 platform.storage.enabled 启用。
+# 空列表启动 Web 基座，无需任何中间件。
+spring:
+  profiles:
+    active: []
+  # 停机时给在途请求留出时间，容器退出宽限期还需覆盖其他关闭阶段。
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+# 按单实例并发、网关时限和压测结果选用。连接超时不限制业务执行时间。
+# server:
+#   tomcat:
+#     connection-timeout: 5s
+#     keep-alive-timeout: 15s
+#     threads:
+#       max: 100
+#     max-connections: 512
+#     accept-count: 64
+
+---
+spring:
+  config:
+    activate:
+      on-profile: mysql
+  # datasource:
+    # url: jdbc:mysql://db.internal:3306/example?connectTimeout=3000&socketTimeout=10000
+    # username: example
+    # password: ${DB_PASSWORD}
+    # hikari:
+      # 按最大副本数（含滚动发布）分摊数据库连接预算，单位为毫秒。
+      # maximum-pool-size: 10
+      # connection-timeout: 2000
+      # validation-timeout: 1000
+
+---
+spring:
+  config:
+    activate:
+      on-profile: admin
+admin:
+  security:
+    # 使用环境变量时保留下列注释，避免空值覆盖部署配置。
+    # issuer: https://issuer.example.test
+    # audience: admin-api
+    # jwk-set-uri: https://issuer.example.test/keys
+    connect-timeout: 2s
+    read-timeout: 3s
+
+---
+spring:
+  config:
+    activate:
+      on-profile: redis
+  data:
+    redis:
+      host: ""
+      port: 6379
+      connect-timeout: 2s
+      timeout: 2s
+      # username:
+      # password:
+      # ssl.enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: elasticsearch
+  elasticsearch:
+    uris: []
+    # username:
+    # password:
+
+---
+platform:
+  storage:
+    enabled: false
+    # endpoint: https://s3.example.test
+    # public-endpoint: https://files.example.test
+    # region: us-east-1
+    # bucket: private-files
+    # prefix: reports
+    # access-key-id: ${STORAGE_KEY}
+    # secret-access-key: ${STORAGE_SECRET}
+    timeout: 15s

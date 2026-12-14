@@ -1,0 +1,54 @@
+spring:
+  application:
+    name: java-common
+  config:
+    import: classpath:platform-web.yml
+  profiles:
+    group:
+      persistence: mysql
+      agent: persistence,admin
+      product-demo: persistence,admin
+      transaction-demo: persistence,admin
+  flyway:
+    enabled: false
+
+springdoc:
+  packages-to-scan: com.example.platform.modules
+
+---
+spring:
+  config:
+    activate:
+      on-profile: persistence
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db
+
+---
+# Missing resources deliberately stop a production JAR started with a demo profile.
+spring:
+  config:
+    activate:
+      on-profile: agent
+    import: classpath:examples/agent.yml
+
+---
+spring:
+  config:
+    activate:
+      on-profile: product-demo
+    import: classpath:examples/product.yml
+
+---
+spring:
+  config:
+    activate:
+      on-profile: transaction-demo
+    import: classpath:examples/transaction.yml

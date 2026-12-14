@@ -1,0 +1,9 @@
+services:
+  app:
+    build:
+      context: ../backend
+    stop_grace_period: 45s
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      - ../backend/config:/app/config:ro
