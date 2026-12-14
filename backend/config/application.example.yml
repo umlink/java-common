@@ -1,6 +1,6 @@
 # 在 backend/ 下复制到 config/admin/application.yml 或 config/h5/application.yml。
 # Admin 示例：active: [agent, redis]。本地查看 OpenAPI 可添加 docs。
-# 商品示例：active: [product-demo, docs]，请使用独立演示库。
+# 商品示例单独构建与启动，配置见 examples/platform-product-demo/README.md。
 # 空列表启动 Web 基座，无需任何中间件。
 spring:
   profiles:
@@ -23,20 +23,22 @@ platform:
 spring:
   config:
     activate:
-      on-profile: mysql
+      on-profile: "mysql & !product-demo"
   datasource:
     # MySQL 示例：jdbc:mysql://db.internal:3306/agent_platform
     url: ""
     username: ""
     password: ""
+
 ---
 spring:
   config:
     activate:
       on-profile: admin-business
-  # 默认迁移 Agent 和商品两张表。仅维护 Agent 的专用库可在首次升级前固定范围。
+  # 迁移与业务账号分离时同时配置以下两项。默认沿用数据源账号。
   # flyway:
-  #   locations: classpath:db/migration/agent
+  #   user: ${DB_MIGRATION_USERNAME}
+  #   password: ${DB_MIGRATION_PASSWORD}
 admin:
   security:
     issuer: ${ADMIN_JWT_ISSUER:}

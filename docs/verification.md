@@ -10,9 +10,9 @@ Maven 命令在 `backend/` 下执行，Windows 下将 `sh ./mvnw` 换成 `.\mvnw
 | 集成验证 | 准备[专用 MySQL 测试库](../README.md#mysql-集成测试)，运行 `sh ./mvnw -Pmysql-it clean verify`。合并与发布使用 `CI=true` 校验 MySQL 8.4。 |
 | 容器验证 | Docker、BuildKit 和支持 `!reset` 和 `!override` 的 Compose，运行 `sh scripts/verify-containers.sh`。使用独立 Compose 项目、配置目录和临时 MySQL，不映射主机端口。结束后清理本次容器、卷和应用镜像。 |
 
-按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl applications/platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。商品示例使用 `ProductCrudIT`，同时开启 Agent 与商品，验证真实 JWT、分页、归属隔离和接口文档。完整验证时去掉筛选条件并从 `backend/` 构建全部模块。
+按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl applications/platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。[商品示例](../backend/examples/platform-product-demo/README.md)追加 Maven `-Pproduct-demo`，选择 `ProductCrudIT` 时同时开启 Agent 与商品，验证真实 JWT、分页、归属隔离和接口文档。完整验证时去掉筛选条件并从 `backend/` 构建全部模块。
 
-[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先验证模块与专用 MySQL，再验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
+[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先用 `-Pproduct-demo` 验证模块、示例与专用 MySQL，再验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
 
 JaCoCo 的 HTML 入口分别在 `applications/platform-admin/target/site/jacoco-aggregate/index.html` 和 `applications/platform-h5/target/site/jacoco-aggregate/index.html`。CI 归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
 
@@ -28,7 +28,7 @@ RUSTFS_ADDRESS=127.0.0.1:49186 RUSTFS_CONSOLE_ENABLE=false \
 RUSTFS_ACCESS_KEY=fixture RUSTFS_SECRET_KEY=fixture-secret rustfs ./data
 ```
 
-在另一个终端进入 `backend/`，运行 `sh ./mvnw -pl shared/platform-infrastructure -Dtest=S3ObjectStorageIT test`。验证流式上传和读取、匿名访问拒绝、签名下载、缓存头、删除和缺失对象。结束后停止测试实例。
+在另一个终端进入 `backend/`，运行 `sh ./mvnw -pl shared/platform-storage -Dtest=S3ObjectStorageIT test`。验证流式上传和读取、匿名访问拒绝、签名下载、缓存头、删除和缺失对象。结束后停止测试实例。
 
 ## 创建接口基线
 
@@ -57,7 +57,7 @@ RUSTFS_ACCESS_KEY=fixture RUSTFS_SECRET_KEY=fixture-secret rustfs ./data
 | H5 默认 | 7.76（7.28–9.26） | 273.1（270.9–274.9） |
 | Admin 启用 Agent，已迁移 | 10.11（9.99–10.16） | 230.5（205.1–291.7） |
 
-Admin 和 H5 的 JAR 分别为 72.4 MiB 和 67.8 MiB，内含 147 和 134 个依赖 JAR。两端各自打包的 MySQL 驱动、Flyway、Lettuce、Spring Data Redis、Elasticsearch Java 和 Spring Data Elasticsearch 文件合计约 22.3 MiB。当前保留按配置启用中间件的方式。若出现独立裁剪部署的需求，再对照制品大小和运行资源评估拆分，不能据此直接推算可节省内存。
+Admin 和 H5 的 JAR 分别为 72.4 MiB 和 67.8 MiB，内含 147 和 134 个依赖 JAR。两端各自打包的 MySQL 驱动、Flyway、Lettuce、Spring Data Redis、Elasticsearch Java 和 Spring Data Elasticsearch 文件合计约 22.3 MiB。这些历史数据不能直接用于推算当前内存。H5 精简版与 `-Ph5-middleware` 版应在相同 JDK、构建参数和测试环境下分别测量。
 
 ## 故障与观测
 

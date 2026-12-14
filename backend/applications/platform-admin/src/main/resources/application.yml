@@ -21,8 +21,7 @@ spring:
       on-profile: admin-business
   flyway:
     enabled: true
-    # A single history for the Admin database, independent of the active HTTP modules.
-    locations: classpath:db/migration/agent,classpath:db/migration/product
+    locations: classpath:db/migration/agent
 admin:
   security:
     issuer: ${ADMIN_JWT_ISSUER:}
@@ -39,4 +38,10 @@ platform:
   api:
     modules:
       agent: agent
-      product: product
+
+---
+spring:
+  config:
+    activate:
+      on-profile: product-demo
+    import: classpath:product-demo.yml

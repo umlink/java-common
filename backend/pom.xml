@@ -94,10 +94,19 @@
     <modules>
         <module>shared/platform-common</module>
         <module>shared/platform-infrastructure</module>
+        <module>shared/platform-storage</module>
         <module>shared/platform-framework</module>
         <module>modules/platform-agent</module>
-        <module>modules/platform-product</module>
         <module>applications/platform-admin</module>
         <module>applications/platform-h5</module>
     </modules>
+
+    <profiles>
+        <profile>
+            <id>product-demo</id>
+            <modules>
+                <module>examples/platform-product-demo</module>
+            </modules>
+        </profile>
+    </profiles>
 </project>

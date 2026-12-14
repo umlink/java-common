@@ -44,7 +44,7 @@ jobs:
           # Deliberately unreachable. Integration tests must isolate migrations and writes to AGENT_TEST_DB_URL.
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:1/conflict_test
           SPRING_FLYWAY_URL: jdbc:mysql://127.0.0.1:1/conflict_test
-        run: sh ./mvnw -B -ntp clean verify
+        run: sh ./mvnw -B -ntp -Pproduct-demo clean verify
       - uses: actions/upload-artifact@v4
         with:
           name: jacoco-reports

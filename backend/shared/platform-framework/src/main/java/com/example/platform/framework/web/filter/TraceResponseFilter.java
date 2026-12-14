@@ -63,18 +63,32 @@ public class TraceResponseFilter extends OncePerRequestFilter {
         long start = System.nanoTime();
         try {
             chain.doFilter(request, response);
-        } finally {
-            Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            LoggingEventBuilder event = log.atInfo()
-                    .addKeyValue("method", request.getMethod())
-                    .addKeyValue("route", route == null ? "unmatched" : route)
-                    .addKeyValue("status", response.getStatus())
-                    .addKeyValue("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
-            Object code = request.getAttribute(ApiResultLoggingAdvice.RESULT_CODE_ATTRIBUTE);
-            if (code != null) {
-                event.addKeyValue("code", code);
+        } catch (IOException | ServletException | RuntimeException | Error failure) {
+            var event = requestEvent(log.atWarn(), request, start)
+                    .addKeyValue("outcome", "aborted")
+                    .addKeyValue("error.type", failure.getClass().getName());
+            // The container can still replace the status until the response is committed.
+            if (response.isCommitted()) {
+                event.addKeyValue("status", response.getStatus());
             }
-            event.log("HTTP request completed");
+            event.log("HTTP request aborted");
+            throw failure;
         }
+        requestEvent(log.atInfo(), request, start)
+                .addKeyValue("outcome", "completed")
+                .addKeyValue("status", response.getStatus())
+                .log("HTTP request completed");
+    }
+
+    private static LoggingEventBuilder requestEvent(LoggingEventBuilder event, HttpServletRequest request, long start) {
+        Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        event.addKeyValue("method", request.getMethod())
+                .addKeyValue("route", route == null ? "unmatched" : route)
+                .addKeyValue("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        Object code = request.getAttribute(ApiResultLoggingAdvice.RESULT_CODE_ATTRIBUTE);
+        if (code != null) {
+            event.addKeyValue("code", code);
+        }
+        return event;
     }
 }

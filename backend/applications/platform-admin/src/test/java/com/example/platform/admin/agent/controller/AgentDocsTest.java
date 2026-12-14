@@ -133,8 +133,9 @@ class AgentDocsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"name\":null}"})
-    void rejectsMissingNameBeforeCallingService(String body, @Autowired MockMvc mvc) throws Exception {
+    @ValueSource(strings = {"{}", "{\"name\":null}", "{\"name\":123}", "{\"name\":true}", "{\"name\":1.5}",
+            "{\"name\":\"first\",\"name\":\"second\"}"})
+    void rejectsInvalidNameBeforeCallingService(String body, @Autowired MockMvc mvc) throws Exception {
         when(decoder.decode("write")).thenReturn(Jwt.withTokenValue("write")
                 .header("alg", "RS256").issuer("https://issuer.example.test").subject("owner")
                 .claim("scope", "agent.write").build());

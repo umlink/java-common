@@ -101,6 +101,9 @@ boot admin
 docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs | grep -q '"/check/agent/admin/agents"'
 compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
     -e 'SELECT id FROM agent LIMIT 1; SELECT version FROM flyway_schema_history WHERE success' | grep -qx 1
+demo_tables=$(compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
+    -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='demo_product'")
+[ "$demo_tables" = 0 ]
 
 compose stop mysql
 probe readiness 503

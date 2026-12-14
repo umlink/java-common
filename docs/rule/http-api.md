@@ -31,9 +31,11 @@ Controller 使用 [HttpReplies](../../backend/shared/platform-framework/src/main
 
 创建用 201，普通成功用 200，无正文可用 204。按实际失败原因返回 400、401、403、404、409、412（`If-Match`）、429 或 503；适用时保留 `Retry-After`、`WWW-Authenticate`、`Allow` 等协议头。保留 MVC 和安全层已确定的状态；未细分的框架 4xx 用 `REQUEST_REJECTED`，未知故障用 500 和 `INTERNAL_ERROR`，仅在转换边界记录一次堆栈。[HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110)
 
-有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。通配符不能覆盖更具体的排除条件，例如 `*/*, application/json;q=0` 排除 JSON。用[协商测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/web/JsonResponseNegotiationTest.java)验证匹配规则，用[入口测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/PackagedAdminIT.java)验证拒绝后无写入。
+有响应正文的写接口声明成功媒体类型，在业务写入前完成协商。`Accept` 不兼容时返回空正文的 406，保留原协商头和 `X-Trace-Id`。通配符不能覆盖更具体的排除条件，例如 `*/*, application/json;q=0` 排除 JSON。用[协商测试](../../backend/shared/platform-framework/src/test/java/com/example/platform/framework/web/JsonResponseNegotiationTest.java)验证匹配规则，用[入口测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/PackagedAdminIT.java)验证拒绝后无写入。
 
 受保护入口先执行安全链。例如 Admin 创建路径须先取得写权限，方法不符才返回 405 和 `Allow`。
+
+[Jackson 输入设置](../../backend/shared/platform-framework/src/main/java/com/example/platform/framework/web/JsonInputConfig.java)拒绝重复字段、将数字或布尔值转换为字符串、将文本转换为 `BigDecimal`。商品价格必须为数值且可精确表示为整数分。未知字段沿用框架兼容策略。变更类型策略时用原始 JSON 验证拒绝、错误体和无写入，注意直接用对象序列化构造测试数据会丢掉重复字段。
 
 ## 响应字段
 

@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContext;
+import org.springframework.util.ClassUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
@@ -18,6 +20,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 class H5ApplicationTest {
+    @Test
+    void middlewareRequestsRequireBothTheDependencyAndAnEndpoint() {
+        boolean installed = ClassUtils.isPresent("com.example.platform.infrastructure.InfrastructureSettings",
+                H5Application.class.getClassLoader());
+        var runner = new WebApplicationContextRunner().withUserConfiguration(H5Application.class);
+        runner.withPropertyValues("spring.profiles.active=mysql", "spring.datasource.url=").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining(
+                        installed ? "Configure an explicit endpoint: spring.datasource.url" : "-Ph5-middleware"));
+        runner.withPropertyValues("platform.storage.enabled=true", "platform.storage.endpoint=").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining(
+                        installed ? "Storage requires HTTPS origins" : "-Ph5-middleware"));
+    }
+
     @Test
     void defaultApplicationIsHealthyWithoutMiddleware(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/actuator/health"))

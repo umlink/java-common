@@ -4,20 +4,20 @@
 
 - 两端共用的驱动、starter 和客户端归[基础设施 POM](../../backend/shared/platform-infrastructure/pom.xml)，优先由父 BOM 管理版本。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配依赖由使用方声明。
 - 启动应用选择业务 profile，统一管理共享连接和认证参数。业务模块维护 SQL、Mapper XML 和自身业务参数。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
-- 按物理数据库指定唯一迁移责任方、稳定的 `spring.flyway.locations` 和全局版本序列。新增模块在所属库的清单登记一次，避免按业务开关组合拼接路径。已发布迁移保留版本和校验和，升级前核对已有历史与新增表范围。参见 [Admin 数据库迁移](../../README.md#admin-数据库迁移)。
+- 按物理数据库指定唯一迁移责任方、稳定的 `spring.flyway.locations` 和全局版本序列。新增模块在所属库的清单登记一次，避免按业务开关组合拼接路径。已发布迁移保留版本和校验和，升级前核对已有历史与新增表范围。按[升级与回退规则](consistency.md#数据库升级与回退)核对新旧版本。参见 [Admin 数据库迁移](../../README.md#admin-数据库迁移)。
 - 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
-- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../backend/shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
+- 升级 Boot 或修改装配开关时，核对[客户端和仓库扫描的自动配置入口](../../backend/shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## 对象存储
 
-- 业务使用 [ObjectStorage](../../backend/shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/storage/ObjectStorage.java)，SDK 和连接参数留在 `storage/s3`。默认不开启。提供自定义 `ObjectStorage` Bean 时，内置适配器退让，替代实现自行管理配置和生命周期。[配置方式](../../README.md#对象存储)
+- 业务使用 [ObjectStorage](../../backend/shared/platform-storage/src/main/java/com/example/platform/infrastructure/storage/ObjectStorage.java)，SDK 和连接参数留在 `storage/s3`。默认不开启。提供自定义 `ObjectStorage` Bean 时，内置适配器退让，替代实现自行管理配置和生命周期。[配置方式](../../README.md#对象存储)
 - 先校验资源归属，再以服务端生成的相对键操作私有对象。上传须提供准确字节数和已验证的媒体类型，调用方关闭输入输出流。读取缺失对象抛出 `NoSuchFileException`，重复删除成功。签名 GET 仅授予 1 至 300 整秒有效期，签名链接按临时凭据保护，不入日志。
 - 不在数据库事务内等待远端传输。上传结果不明时保留键以便核对或清理，数据库回滚不会删除对象。按用例验证授权、配额、失败清理和[真实存储读写](../verification.md#对象存储联调)。
 
 ## MyBatis-Plus 与分页
 
 - [后端 POM](../../backend/pom.xml) 同版管理 Boot 4 Starter 和 `mybatis-plus-jsqlparser`。使用 MySQL 持久化的业务模块声明 Starter，使用分页的启动端声明解析器。同一应用使用一套 MyBatis-Plus 自动配置。
-- 业务 profile 通过 `@MapperScan` 注册本模块接口。XML 在 `src/main/resources` 下与接口同包同名，namespace 使用接口全限定名，例如 [ProductMapper.xml](../../backend/modules/platform-product/src/main/resources/com/example/platform/product/mapper/ProductMapper.xml)。由 MyBatis 注册接口时加载，关闭业务时验证 Mapper 和语句均未注册。
+- 业务 profile 通过 `@MapperScan` 注册本模块接口。XML 在 `src/main/resources` 下与接口同包同名，namespace 使用接口全限定名，例如 [ProductMapper.xml](../../backend/examples/platform-product-demo/src/main/resources/com/example/platform/product/mapper/ProductMapper.xml)。由 MyBatis 注册接口时加载，关闭业务时验证 Mapper 和语句均未注册。
 - 普通单表 CRUD 优先用 `BaseMapper` 和 Lambda Wrapper。映射类型归业务持久化层，用 `@TableName` 显式声明对应表。确定主键策略、允许更新的字段及清空字段的语义。Service 负责资源授权与事务。幂等、锁和复杂查询等有专门语义的操作使用自定义 SQL。表结构由 Flyway 迁移管理。
 - 接口查询按用例显式选列，使用 Lambda Wrapper 的 `select` 或 SQL 投影。只读取响应组装、授权和业务判断实际需要的值。仅用于数据库过滤、连接或排序的列通常无需返回。避免先查整行再裁剪 DTO，以及为未返回且用例不使用的关联数据追加查询。改动时核对实际查询的列和关联范围。
 - 使用分页的 `SqlSessionFactory` 装配一条 Plus 拦截器链，分页放最后。Admin 启用 `agent` 或 `product-demo` 时使用 MySQL 方言，单页上限 100。单次查询的 `IPage.maxLimit()` 优先于插件设置，覆盖值须为不超过插件上限的正整数。入参校验见 [HTTP 分页契约](http-api.md#分页接口)。

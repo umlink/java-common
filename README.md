@@ -12,23 +12,25 @@ backend/                       Java 21 / Maven 多模块工程
 │   ├── platform-admin/        管理端 API，按业务组织路由、DTO 和权限
 │   └── platform-h5/           用户端 API，当前提供 Web 入口和健康探针
 ├── modules/                   业务 JAR，拥有用例、领域规则、Mapper 和迁移
-│   ├── platform-agent/        Agent 创建和幂等
-│   └── platform-product/      商品增删改查示例
+│   └── platform-agent/        Agent 创建和幂等
+├── examples/
+│   └── platform-product-demo/  可选商品 CRUD 示例，默认不参与构建
 └── shared/
     ├── platform-common/       纯 Java 响应和错误契约
     ├── platform-framework/    MVC、安全响应、追踪和 OpenAPI
-    └── platform-infrastructure/   中间件装配和对象存储适配
+    ├── platform-infrastructure/   MySQL、Redis 和 Elasticsearch 按需装配
+    └── platform-storage/      对象存储接口和 S3 适配
 frontend/                      独立前端应用的接入约定，当前模板未附带页面
 deploy/                        Admin 与 H5 容器编排
 ~~~
 
 前端应用单独构建、部署及回滚，静态产物不进 JAR。H5 在本文中指用户端 API。[前端接入](frontend/AGENTS.md)
 
-Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品示例由 `product-demo` 独立启用。H5 独立发布，当前不引入这两个业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
+Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品示例按需构建，在独立演示库运行。H5 独立发布，当前不引入这两个业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
-- **按需启动**。同一个 JAR 通过本地 YAML 选择中间件。默认启动无需连接外部服务，启用组件后会校验其必需端点。
+- **按需启动**。Admin 通过本地 YAML 选择中间件。H5 默认只打包 Web 入口。默认启动无需连接外部服务，启用组件后会校验其必需端点。
 - **持久化与分页**。MyBatis-Plus 提供单表 CRUD，Admin 启用 Agent 或商品时装配 MySQL 分页。业务模块可用 XML 表达自定义 SQL。[持久化开发规范](docs/rule/infrastructure.md#mybatis-plus-与分页)
 - **统一接口与追踪**。业务 JSON 返回 `code`、`message`、`data`、`traceId`。原先读取 `success` 的客户端应按 HTTP 状态判断结果，再按 `code` 处理具体原因。响应头 `X-Trace-Id` 可关联服务端日志。
 - **可重试的写入示例**。Agent 创建结合 MySQL 唯一约束和事务处理并发请求。同一创建者用相同键和名称重试会得到原资源 ID，换用不同名称则返回 409。
@@ -57,6 +59,8 @@ java -jar applications/platform-admin/target/platform-admin-0.1.0-SNAPSHOT.jar "
 ```powershell
 java -jar applications/platform-h5/target/platform-h5-0.1.0-SNAPSHOT.jar "--spring.config.location=classpath:/,optional:file:./config/h5/" --server.port=8081
 ```
+
+H5 原来依赖 MySQL、Redis、Elasticsearch 或对象存储的部署，升级前需用 `sh ./mvnw -Ph5-middleware -pl applications/platform-h5 -am clean package` 构建，Compose 部署设置 `H5_MIDDLEWARE=true` 后重新构建镜像。仅设置运行期配置时，精简版会拒绝启动并提示缺少依赖。
 
 两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent 或商品时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
 
@@ -103,18 +107,19 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -jar applications/platform-admin/target/
 | --- | --- |
 | `mysql` | 单独启用只提供数据源 `spring.datasource.*`，不注册业务 Mapper、分页和迁移。 |
 | `agent` | 仅 Admin。开放 Agent 接口，配置数据源与 `admin.security.*`。 |
-| `product-demo` | 仅 Admin。开放商品 CRUD，使用同一套 Admin 数据源和 JWT 配置。 |
+| `product-demo` | 仅[示例构建](#商品-crud-示例)。使用独立演示库，不加载旧 Agent 数据源别名。 |
 | `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
 
 ### Admin 数据库迁移
 
-`agent` 和 `product-demo` 都引入 `admin-business` 以及 `mysql`。Admin 统一装配分页、JWT 校验和 Flyway。默认从 [Admin 配置](backend/applications/platform-admin/src/main/resources/application.yml) 读取固定迁移清单，首次启用任一业务就会建好 Agent 和示例商品两张表。业务开关只注册对应的 Controller、鉴权链、Service 和 Mapper。后续切换业务无需变更迁移范围，关闭接口不会删除数据。
+正式 Admin 通过 `agent` 启用 MySQL、分页、JWT 和 Flyway，只包含 [V1](backend/modules/platform-agent/src/main/resources/db/migration/agent/V1__create_agent.sql)。[商品示例](#商品-crud-示例)使用独立库。环境切换前先备份并核对 `flyway_schema_history`、目标库和账号权限。
 
-升级前检查目标库的 `flyway_schema_history`，保留备份和当前配置。
+- 空库及只有 V1 的正式库直接启动。不会新增 `demo_product`。
+- 旧版已执行 V1、V2 的正式库保留原表、历史及校验和。将原 [V2](backend/examples/platform-product-demo/src/main/resources/db/migration/product/V2__create_demo_product.sql) 按原名只读挂载到专用的历史迁移目录，在该库配置 `spring.flyway.locations=classpath:db/migration/agent,filesystem:/app/legacy-migrations`，使 V2 继续参与校验。仅用于已应用 V2 的库，后续正式版本从 V3 起。不要将示例的后续脚本放入此目录。
+- 仅 V2 的旧演示库可在示例构建中固定 `spring.flyway.locations=classpath:db/migration/product` 并只启用商品。要联合演示时，用新库顺序执行 V1 和 V2，停写、转入并核对商品数据再切换连接，保留旧库供回退。
 
-- 空库、仅有 V1 的库或已有 V1 和 V2 的库可按默认顺序迁移。**原来只启用 Agent 的库默认会新增示例表**。生产库若只允许 Agent 表，在首次升级前将该库的 `spring.flyway.locations` 固定为 `classpath:db/migration/agent`，并保持商品示例关闭。
-- 旧演示库若只有 [V2](backend/modules/platform-product/src/main/resources/db/migration/product/V2__create_demo_product.sql)，可继续固定为 `classpath:db/migration/product` 并仅开商品。需要完整结构时，用新库执行默认迁移，停写后转入并核对商品数据，再切换连接。保留原库供回退，不篡改历史或跳过校验。
+[配置示例](backend/config/application.example.yml) 包含可选的 Flyway 独立账号。生产环境将 DDL 权限交给迁移账号，运行账号只授予业务所需读写。若由部署任务统一迁移，确认完成后再以 `spring.flyway.enabled=false` 启动应用。
 
 ### 对象存储
 
@@ -135,31 +140,7 @@ Admin 和 H5 默认关闭 OpenAPI 与 Swagger UI。在所需应用的本地 YAML
 
 ## 商品 CRUD 示例
 
-[商品接口](./backend/applications/platform-admin/src/main/java/com/example/platform/admin/product/controller/ProductController.java)使用独立的[请求](./backend/applications/platform-admin/src/main/java/com/example/platform/admin/product/dto/request)、[响应](./backend/applications/platform-admin/src/main/java/com/example/platform/admin/product/dto/response)和[权限配置](./backend/applications/platform-admin/src/main/java/com/example/platform/admin/product/security)，由[业务模块](./backend/modules/platform-product)处理数据和规则。[集成测试](./backend/applications/platform-admin/src/test/java/com/example/platform/admin/product/controller/ProductCrudIT.java)覆盖完整流程。
-
-示例默认关闭，使用独立的 MySQL 8.4 演示库。商品归属来自已验证的 JWT 签发方和主体。每人可以使用相同的商品编码，编码区分大小写，允许 1 至 32 个英文字母、数字、下划线或连字符。
-
-**最快体验**。准备下文的[专用测试库变量](#mysql-集成测试)，在 `backend/` 运行以下命令。测试自动生成临时签名密钥和令牌，通过 Spring MVC 和 MySQL 执行完整流程，无需外部登录服务。测试会迁移 Agent 和商品表，商品样本随事务回滚。
-
-```powershell
-.\mvnw.cmd -pl applications/platform-admin -am -Pmysql-it "-Dit.test=ProductCrudIT" verify
-```
-
-**手动调用**。将[配置示例](backend/config/application.example.yml)复制到 `backend/config/admin/application.yml`，设 `active: [product-demo, docs]`，填写数据源与 `admin.security`，按[启动命令](#构建与启动)运行 Admin。查询需要 `product.read`，写入需要 `product.write`。可以使用 Swagger UI 的 Authorize，也可在 POSIX Shell 中用同时含两个 scope 的访问令牌执行以下命令。
-
-```sh
-base=http://127.0.0.1:8080/api/product/admin/products
-auth="Authorization: Bearer ${TOKEN:?请设置访问令牌}"
-curl -H "$auth" -H 'Content-Type: application/json' -d '{"name":"笔记本","priceCents":1299}' "$base/BOOK-1"
-curl -H "$auth" "$base?page=1&size=20"
-curl -H "$auth" "$base/BOOK-1"
-curl -H "$auth" -H 'Content-Type: application/json' -d '{"name":"记事本","priceCents":999}' "$base/BOOK-1/update"
-curl -H "$auth" -X POST "$base/BOOK-1/delete"
-```
-
-创建返回 201，重复编码返回 `409 / ALREADY_EXISTS`。更新同时提交名称和价格，按最后一次成功写入生效。名称去除首尾空白后为 1 至 100 个字符，价格为 0 至 2147483647 整数分。列表按编码升序，页码从 1 开始，每页最多 100 条。删除为物理删除，成功返回 200 和空的 `data`。无权访问的其他用户商品与不存在的商品均返回 404。
-
-Agent 和商品同时运行时使用 `active: [agent, product-demo, docs]`，两个业务共用 Admin 签发方和受众，按各自 scope 授权。已有数据库升级请先核对 [Admin 数据库迁移](#admin-数据库迁移)。
+[完整例子和运行命令](backend/examples/platform-product-demo/README.md)包含领域、用例、Mapper、迁移、HTTP 入口、权限和测试。需要 Maven `-Pproduct-demo` 和 Spring `product-demo` 同时启用。示例复用 Admin 作为启动端，产物名为 `platform-admin-demo-0.1.0-SNAPSHOT.jar`，请勿用于正式发布。
 
 ## 启用 Agent 业务
 
@@ -206,6 +187,6 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 .\mvnw.cmd -Pmysql-it clean verify
 ```
 
-测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放、商品 CRUD、权限隔离及分页。Admin 测试上下文忽略系统环境中的部署配置，直接读取上述三个测试变量。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
+测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放与权限隔离。加上 `-Pproduct-demo` 时还会验证示例 CRUD 和分页。Admin 测试上下文忽略系统环境中的部署配置，直接读取上述三个测试变量。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
 
-合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw clean verify` 自动启用集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。
+合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw -Pproduct-demo clean verify` 覆盖示例并自动启用集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。

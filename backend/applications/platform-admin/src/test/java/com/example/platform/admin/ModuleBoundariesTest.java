@@ -1,7 +1,7 @@
 package com.example.platform.admin;
 
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.example.platform.admin.product.dto.response.ProductResponse;
+import com.example.platform.admin.agent.dto.response.CreatedAgent;
 import com.example.platform.common.web.ApiResponse;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -9,9 +9,11 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
@@ -88,12 +90,18 @@ class ModuleBoundariesTest {
                 .check(PRODUCTION);
     }
 
-    static Class<?>[] businessModules() {
-        return AdminApplication.class.getDeclaredAnnotation(Import.class).value();
+    static Stream<Class<?>> businessModules() {
+        return PRODUCTION.that(resideInAnyPackage("com.example.platform.admin..").and(annotatedWith(Import.class)))
+                .stream().flatMap(type -> Stream.of(type.reflect().getDeclaredAnnotation(Import.class).value()))
+                .distinct();
+    }
+
+    static Stream<Class<?>> persistentModules() {
+        return businessModules().filter(type -> type.isAnnotationPresent(MapperScan.class));
     }
 
     @ParameterizedTest
-    @MethodSource("businessModules")
+    @MethodSource("persistentModules")
     void onlyTheOwningModuleCanUseItsPersistence(Class<?> module) {
         String root = module.getPackageName();
         classes().that().resideInAPackage(root + "..mapper..")
@@ -180,9 +188,9 @@ class ModuleBoundariesTest {
 
     @Test
     void collectionPayloadsCheckTheElementOwner() {
-        var products = ResolvableType.forClassWithGenerics(List.class, ProductResponse.class);
-        checkDto(products, "com.example.platform.admin.product.dto.response");
-        assertThrows(AssertionError.class, () -> checkDto(products, "com.example.platform.admin.agent.dto.response"));
+        var agents = ResolvableType.forClassWithGenerics(List.class, CreatedAgent.class);
+        checkDto(agents, "com.example.platform.admin.agent.dto.response");
+        assertThrows(AssertionError.class, () -> checkDto(agents, "com.example.platform.admin.other.dto.response"));
     }
 
     @Test
