@@ -1,0 +1,13 @@
+# Compatibility for existing Agent deployments. New deployments use the Admin settings.
+spring:
+  datasource:
+    url: ${AGENT_DB_URL:}
+    username: ${AGENT_DB_USERNAME:}
+    password: ${AGENT_DB_PASSWORD:}
+
+admin:
+  security:
+    issuer: ${ADMIN_JWT_ISSUER:${agent.security.issuer:${AGENT_JWT_ISSUER:}}}
+    audience: ${ADMIN_JWT_AUDIENCE:${agent.security.audience:${AGENT_JWT_AUDIENCE:}}}
+    jwk-set-uri: ${ADMIN_JWT_JWK_SET_URI:${agent.security.jwk-set-uri:${AGENT_JWT_JWK_SET_URI:}}}
+    allow-http-loopback: ${agent.security.allow-http-loopback:false}

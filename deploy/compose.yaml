@@ -1,0 +1,20 @@
+services:
+  admin:
+    build:
+      context: ../backend
+      args:
+        APP_MODULE: platform-admin
+    ports:
+      - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-8080}:8080"
+    volumes:
+      - ../backend/config/admin:/app/config:ro
+
+  h5:
+    build:
+      context: ../backend
+      args:
+        APP_MODULE: platform-h5
+    ports:
+      - "${H5_BIND:-127.0.0.1}:${H5_PORT:-8081}:8080"
+    volumes:
+      - ../backend/config/h5:/app/config:ro

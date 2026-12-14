@@ -1,0 +1,11 @@
+*
+!pom.xml
+!mvnw
+!.mvn
+!shared
+!applications
+!modules
+**/target
+**/src/test
+**/.env*
+**/application-local.yml

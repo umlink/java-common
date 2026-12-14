@@ -35,6 +35,7 @@ jobs:
           java-version: "21"
           cache: maven
       - name: Verify modules, MySQL integration and packaged Admin
+        working-directory: backend
         env:
           CI: "true"
           AGENT_TEST_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports['3306'] }}/java_common_test
@@ -48,8 +49,8 @@ jobs:
         with:
           name: jacoco-reports
           path: |
-            platform-admin/target/site/jacoco-aggregate/
-            platform-h5/target/site/jacoco-aggregate/
+            backend/applications/platform-admin/target/site/jacoco-aggregate/
+            backend/applications/platform-h5/target/site/jacoco-aggregate/
           if-no-files-found: error
 
   containers:

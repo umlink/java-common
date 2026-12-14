@@ -1,16 +1,36 @@
 # 模块与目录
 
-[根 POM](../../pom.xml) 直接聚合以下模块。子模块声明直接依赖，依赖单向、无环。`shared/` 只做目录分组。
+[后端 POM](../../backend/pom.xml) 直接聚合以下模块。子模块声明直接依赖，依赖单向、无环。`applications/`、`modules/`、`shared/` 只做目录分组，不新增父工程。
 
 | 模块 | 职责 |
 | --- | --- |
-| `platform-admin`、`platform-h5` | 分别打包和部署，各自拥有 Controller、HTTP DTO、路由鉴权、业务装配和部署配置。 |
-| `platform-agent` | 普通业务 JAR，拥有 Agent 用例、领域规则、Mapper 和迁移，当前由 Admin 引入。 |
+| `applications/platform-admin`、`applications/platform-h5` | 分别打包和部署，各自拥有 Controller、HTTP DTO、路由鉴权、业务装配和部署配置。 |
+| `modules/platform-agent`、`modules/platform-product` | 普通业务 JAR，各自拥有用例、领域规则、Mapper 和迁移，当前由 Admin 引入。 |
 | `shared/platform-common` | 需要共同维持兼容的基础契约，如 `ApiResponse`。 |
 | `shared/platform-framework` | 两端复用的 Spring 技术行为，如 Web 异常映射、认证响应和追踪。 |
-| `shared/platform-infrastructure` | 中间件依赖、按 profile 装配及端点校验。 |
+| `shared/platform-infrastructure` | 按需装配中间件，隔离对象存储 SDK 和连接配置。 |
 
 提取公共代码前，明确实际调用方、规则所有者和兼容范围。`shared/` 中的模块不得依赖启动端或具体业务。
+
+## 按业务组织
+
+- 启动应用决定部署单元，业务模块拥有用例和数据。保留应用的 Java 根包，如 `com.example.platform.admin`，限定 Spring 扫描、OpenAPI 和安全规则。Admin 与 H5 不能互相依赖。
+- 应用内先分业务，再分职责。例如 `admin.agent` 与 `admin.product` 各自维护 HTTP 入口。应用级 `config/`、`security/`、`web/` 只放跨业务共用的装配、身份校验和协议处理。
+- 分类、定价等子业务开始独立演进时，先在业务内建立子业务包，再按下表分层。例如 `admin.product.pricing.controller` 对应 `admin.product.pricing.dto.request`。有实现时再建目录，避免空包和按文件数量机械拆分。
+- 单元测试与被测职责同包，跨层用例测试归所属业务，跨业务的装配、模块边界和打包测试留在应用级。
+- 独立部署业务时增加对应启动应用，明确唯一写入方、数据库及迁移责任、授权和兼容窗口。把原有调用改到公开契约，验证网络超时、幂等与跨进程一致性后再切换流量。不要提前创建空目录、转发层或远程调用框架。
+
+以 [Admin 商品入口](../../backend/applications/platform-admin/src/main/java/com/example/platform/admin/product) 为例，各职责的归属如下。
+
+| 业务包内位置 | 职责 |
+| --- | --- |
+| `controller/` | 声明路由、提取身份、调用用例、处理 HTTP 响应和业务异常 |
+| `dto/request/` | 描述请求字段及输入格式，将 HTTP 输入转换为用例参数 |
+| `dto/response/` | 明确对外可见的字段，区分单项、分页等返回类型 |
+| `security/` | 维护该业务的安全链和权限匹配规则 |
+| 业务根包的 `*Routes` | 提供 Controller 和安全链共用的路径常量 |
+
+DTO 只做数据表达和必要转换，不反向依赖 Controller、鉴权配置或业务 Service。领域规则和事务由 `modules/` 下的业务模块维护。
 
 ## 模块化与可插拔设计
 
@@ -27,18 +47,18 @@
 
 先确定本次改动要改变哪个结果、谁维护这条规则、哪些副作用必须一起成功或回滚。能在现有方法中说清的步骤就地保留。遇到独立变化的规则、协议判断或资源生命周期时，提取到能独立验证的最小范围，默认限制在本包或本模块。
 
-以创建 Agent 为例，调整 `Accept` 匹配规则时，在[响应协商](../../platform-admin/src/main/java/com/example/platform/admin/controller/JsonResponseNegotiation.java)中修改并验证，无需触碰创建事务。调整名称规则时，从[领域对象](domain.md#多入口复用)入手，核对接口声明与存储边界。写入、回读和冲突判定共同决定一次创建结果，保留在同一事务中。
+以创建 Agent 为例，调整 `Accept` 匹配规则时，在[响应协商](../../backend/applications/platform-admin/src/main/java/com/example/platform/admin/web/JsonResponseNegotiation.java)中修改并验证，无需触碰创建事务。调整名称规则时，从[领域对象](domain.md#多入口复用)入手，核对接口声明与存储边界。写入、回读和冲突判定共同决定一次创建结果，保留在同一事务中。
 
 评审时检查调用方能否只通过功能入口完成操作，是否绕过规则直接读写内部状态。对真实存在且稳定的依赖边界补架构测试，例如 Agent 的 Mapper 只供本域持久化代码、用例和模块装配引用，Mapper 不反向依赖 Service。
 
 ## 代码归属与依赖
 
-- **访问端**：在 `controller/` 将 HTTP DTO 转为用例参数，从认证上下文取操作者，调用已装配业务的公开 Service。`dto/request`、`dto/response` 归访问端，响应显式选择可公开字段。
+- **访问端**：在各业务包的 Controller 将 HTTP DTO 转为用例参数，从认证上下文取操作者，调用已装配业务的公开 Service。请求和响应 DTO 归访问端，响应显式选择可公开字段。
 - **业务之间**：出现跨业务调用时，使用提供方的 `api/` 契约或公开事件。业务模块不得调用另一业务的内部 Service、Mapper 或直接读写其表。
 - **Service**：位于 `com.example.platform.<业务名>.service`，负责资源授权、数据加载、事务及用例编排。可依赖领域类型和 Mapper，禁止依赖 Controller、HTTP DTO 或 Web 类型。任务、消息入口复用用例。查询可返回投影。
 - **领域与持久化**：`domain/` 仅依赖领域类型和 Java 类型。Mapper 接口位于 `mapper/`。自定义 SQL 的 XML 与接口同名，namespace 为接口全名，语句 ID 与方法同名。通用 CRUD 可只声明接口。写入冲突由用例解释。
 
-Service 默认使用具体类。授权、事务或依赖开始独立演进时再按职责拆分；同一事务内共同决定结果的步骤保持在一个用例中。目录先平铺，按实际需要增加查询、聚合、任务或外部适配包。测试包与源码对应。
+Service 默认使用具体类。授权、事务或依赖开始独立演进时再按职责拆分；同一事务内共同决定结果的步骤保持在一个用例中。同一职责内先平铺，用例的规则、权限或事务开始独立演进时再按用例细分。
 
 ## 按功能组织测试
 
@@ -60,13 +80,13 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 
 ## 部署与验证
 
-每个端从自己的运行目录加载 `config/application.yml`，通过本端业务 profile 装配接口和持久化。配置归属、同库多模块的扫描路径与版本号见[基础设施](infrastructure.md#配置与迁移)。
+前端项目在 `frontend/` 独立构建、部署和回滚，按[前端接入约定](../../frontend/AGENTS.md)验证公开路径。后端由 `backend/` 构建，容器编排在 `deploy/`。两端分别从自己的运行目录加载 `config/application.yml`，通过本端业务 profile 装配接口和持久化。配置归属、同库多模块的扫描路径与版本号见[基础设施](infrastructure.md#配置与迁移)。
 
 ### 模块接入清单
 
-1. 新增业务 JAR 时注册到根 POM。启动端声明直接依赖，通过扫描或显式导入装配业务。以 Agent 为例，Admin 显式导入 [AgentModule](../../platform-agent/src/main/java/com/example/platform/agent/AgentModule.java)，由业务模块按 profile 注册 Service 和 Mapper。Admin 保留路由和鉴权职责。验证默认关闭和启用两种情况。
+1. 新增业务 JAR 时放在 `modules/`，注册到后端 POM，由实际使用端显式接入。启动端声明直接依赖，Admin 在 `AdminApplication` 的 `@Import` 中登记业务入口，架构测试复用这份清单。以 Agent 为例，Admin 显式导入 [AgentModule](../../backend/modules/platform-agent/src/main/java/com/example/platform/agent/AgentModule.java)，由业务模块按 profile 注册 Service 和 Mapper。Admin 保留路由和鉴权职责。验证默认关闭和启用两种情况。
 2. 提供 HTTP 接口时，在启动端分配业务路径段，Controller 与鉴权复用路由。验证本端权限及另一端路由隔离。见 [HTTP 契约](http-api.md#路由与拦截)。
-3. 接入 MySQL 时，在使用端配置 profile 组，核对 Mapper 和迁移范围，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
-4. 装配或打包变更运行根目录 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
+3. 接入 MySQL 时，将同类业务加入使用端的公共 profile 组（Admin 为 `admin-business`），按物理库核对迁移范围，按业务核对 Mapper 注册，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
+4. 装配或打包变更在 `backend/` 运行 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
-[架构测试](../../platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、业务不反向依赖启动端。分层检查覆盖 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和 Agent 迁移。首次在 H5 接入业务时，按实际依赖更新隔离断言并覆盖相关分层。首次引入跨业务依赖时，验证调用方只访问提供方的公开契约。
+[架构测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java)扫描 Admin 测试类路径上的生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、S3 SDK 限于存储适配包、业务不反向依赖启动端。分层检查核对业务 Controller、安全配置、JSON 请求体和响应 DTO 的包归属，以及 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和未接入业务的迁移。首次在 H5 接入业务时，按实际依赖更新隔离断言并覆盖相关分层。架构测试检查顶级包无环、业务模块只访问其他业务的 `api` 包。按注解、返回类型和实际依赖识别职责，避免依赖类名后缀。集合、数组等响应检查其中的业务 DTO。迁移包时确认规则仍选中受约束的类型。

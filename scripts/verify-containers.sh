@@ -7,7 +7,7 @@ tmp=$(mktemp -d "$PWD/docs/temp/containers-XXXXXXXX")
 project=$(basename "$tmp" | tr '[:upper:]' '[:lower:]')
 compose() {
     docker compose --project-directory "$tmp" --env-file /dev/null -p "$project" \
-        -f "$PWD/compose.yaml" -f "$tmp/verify.yaml" "$@"
+        -f "$PWD/deploy/compose.yaml" -f "$tmp/verify.yaml" "$@"
 }
 cleanup() {
     if [ "$?" -ne 0 ]; then compose logs --tail 40 admin h5 >&2 || true; fi
@@ -18,10 +18,12 @@ mkdir -p "$tmp/config/admin" "$tmp/config/h5"
 cat >"$tmp/verify.yaml" <<YAML
 services:
   admin:
-    build: { context: "$PWD" }
+    build: { context: "$PWD/backend" }
+    volumes: !override ["$tmp/config/admin:/app/config:ro"]
     ports: !reset []
   h5:
-    build: { context: "$PWD" }
+    build: { context: "$PWD/backend" }
+    volumes: !override ["$tmp/config/h5:/app/config:ro"]
     ports: !reset []
   mysql:
     image: mysql:8.4

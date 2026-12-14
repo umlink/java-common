@@ -13,6 +13,8 @@
 - **上传**：约定 multipart 字段，按允许类型核对扩展名、媒体类型及内容。限制文件数、单文件及总大小，流式输入按实读计量。原名仅展示，服务端生成存储键，隔离可执行内容并按风险扫描。成功后发布文件 ID（201）；需继续处理时返回 202 和查询入口。验证合法文件可取回，拒绝超限或类型不符，失败和取消时清理临时对象。[上传指南](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 - **下载**：按文件 ID 重新鉴权并解析存储位置。返回实际媒体类型，使用框架生成 `Content-Disposition: attachment`，清理文件名路径及控制字符，正确编码非 ASCII 名称。仅在准确时设置 Content-Length，分块读写并关闭流。验证越权、中文名、字节一致性及中途失败。承诺断点续传时另测 206、Content-Range 和范围无效的 416。[RFC 6266](https://www.rfc-editor.org/rfc/rfc6266)
 
+私有对象的签名、流关闭和失败清理见[对象存储](infrastructure.md#对象存储)。
+
 ## Excel 导出
 
 同步下载 `.xlsx` 使用 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`。复用查询权限和筛选，显式选列并脱敏。固定排序，定义导出期间数据变更的快照或分页语义。用户输入（含等号开头的文本）按字符串写入，公式仅来自服务端。需保留前导零或完整精度的标识用文本；明确日期、时区、空值。

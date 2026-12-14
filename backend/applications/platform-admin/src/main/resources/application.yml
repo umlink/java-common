@@ -1,0 +1,42 @@
+spring:
+  config:
+    import: classpath:platform-web.yml
+  profiles:
+    group:
+      agent: admin-business
+      product-demo: admin-business
+      admin-business: mysql
+  flyway:
+    enabled: false
+  application:
+    name: platform-admin
+
+springdoc:
+  packages-to-scan: com.example.platform.admin
+
+---
+spring:
+  config:
+    activate:
+      on-profile: admin-business
+  flyway:
+    enabled: true
+    # A single history for the Admin database, independent of the active HTTP modules.
+    locations: classpath:db/migration/agent,classpath:db/migration/product
+admin:
+  security:
+    issuer: ${ADMIN_JWT_ISSUER:}
+    audience: ${ADMIN_JWT_AUDIENCE:}
+    jwk-set-uri: ${ADMIN_JWT_JWK_SET_URI:}
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db
+
+platform:
+  api:
+    modules:
+      agent: agent
+      product: product
