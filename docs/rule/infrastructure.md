@@ -2,20 +2,20 @@
 
 ## 配置与迁移
 
-- 驱动、starter 和客户端在[根 POM](../../pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../config/application.example.yml)。业务专用适配放在对应业务包。
+- 驱动、starter 和客户端在[后端 POM](../../backend/pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配放在对应业务包。
 - 应用选择业务 profile。业务包维护 SQL、Mapper XML 和业务参数，成组参数用模块前缀和 `@ConfigurationProperties` 校验。
-- [迁移配置](../../src/main/java/com/example/platform/infrastructure/InfrastructureSettings.java)按启用的业务选择 `db/migration/<业务>/`。显式设置 `spring.flyway.locations` 会跳过自动选择及部分模块的历史兼容设置。共用历史表时统一分配版本号，已发布迁移保留版本和校验和。
+- [迁移配置](../../backend/src/main/java/com/example/platform/infrastructure/InfrastructureSettings.java)按启用的业务选择 `db/migration/<业务>/`。显式设置 `spring.flyway.locations` 会跳过自动选择及部分模块的历史兼容设置。共用历史表时统一分配版本号，已发布迁移保留版本和校验和。
 - 部署配置统一绑定同进程共享连接。优先复用 Spring 管理的连接池和客户端。确需多套时用独立属性前缀、命名 Bean 和显式注入。多数据源明确各自的事务管理器、Mapper 和迁移范围。
-- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
+- 升级 Boot 或修改装配开关时，核对[自动配置包前缀](../../backend/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../backend/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## Redis Key 规范与清单
 
 - 按 `<namespace>:<模块>[:<版本>]:<资源>[:<标识>][:<用途>]` 命名。固定段用小写英文，多词用 `-`，层级用 `:`。版本仅用于区分不兼容的数据格式，保留现有 `v13` 和无版本的 `h5:auth`。
-- [命名空间](../../src/main/java/com/example/platform/infrastructure/RedisNamespace.java)为 1～64 个 ASCII 字母、数字或 `._:-`。不同环境使用不同前缀，例如 `demo:dev`。聊天配置为 `chat.redis-namespace`，默认读取 `CHAT_REDIS_NAMESPACE`。登录配置 `h5-auth.redis-namespace` 默认沿用聊天命名空间。改前缀会隔离原有会话、额度、事件流和准入开关。
+- [命名空间](../../backend/src/main/java/com/example/platform/infrastructure/RedisNamespace.java)为 1～64 个 ASCII 字母、数字或 `._:-`。不同环境使用不同前缀，例如 `demo:dev`。聊天配置为 `chat.redis-namespace`，默认读取 `CHAT_REDIS_NAMESPACE`。登录配置 `h5-auth.redis-namespace` 默认沿用聊天命名空间。改前缀会隔离原有会话、额度、事件流和准入开关。
 - Key 由所属模块统一构造，调用方传业务参数。账号、地址和会话令牌使用摘要。同一 Lua 脚本操作的多个 Key 保留同一个 `{owner}` 标签，花括号是实际键名的一部分。
 - 新增或变更 Key 时同步此表，明确读写方、数据类型、过期与释放方式。临时数据随写入设置 TTL。改名、改类型或改摘要算法前确认旧数据兼容和回退方式。
 
-下表省略 `<namespace>:`。以 `demo:dev` 为例，按 `demo:dev:chat:v13:run:*` 查看对话事件流，按 `demo:dev:h5:auth:session:*` 查看登录会话。`<id>` 为任务 ID，`owner` 是[签发方与用户主体的摘要](../../src/main/java/com/example/platform/chat/domain/ChatIdentity.java)。聊天由 [ChatRedis](../../src/main/java/com/example/platform/chat/service/ChatRedis.java) 管理，登录由 [H5SessionService](../../src/main/java/com/example/platform/user/service/H5SessionService.java) 管理。
+下表省略 `<namespace>:`。以 `demo:dev` 为例，按 `demo:dev:chat:v13:run:*` 查看对话事件流，按 `demo:dev:h5:auth:session:*` 查看登录会话。`<id>` 为任务 ID，`owner` 是[签发方与用户主体的摘要](../../backend/src/main/java/com/example/platform/chat/domain/ChatIdentity.java)。聊天配额由 [RedisChatQuota](../../backend/src/main/java/com/example/platform/chat/redis/RedisChatQuota.java) 管理，事件流由 [RedisChatEventStore](../../backend/src/main/java/com/example/platform/chat/redis/RedisChatEventStore.java) 管理，登录由 [H5SessionService](../../backend/src/main/java/com/example/platform/user/service/H5SessionService.java) 管理。
 
 | Key | 类型与用途 | 有效期与清理 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@
 ## MyBatis-Plus 与分页
 
 - Boot 4 Starter 和 `mybatis-plus-jsqlparser` 同版管理。应用共用一套 MyBatis-Plus 自动配置，业务 profile 通过 `@MapperScan` 注册本模块接口。
-- 自定义 XML 放在 `mybatis/<业务>/`，避开默认 `mapper/` 通配扫描。用 `classpath*:` 显式加载并保留其他模块路径。[Agent](../../src/main/resources/agent-persistence.yml) 设置 `mybatis-plus.mapper-locations`，[Chat](../../src/main/java/com/example/platform/chat/config/ChatConfiguration.java) 追加自己的路径。
+- 自定义 XML 放在 `mybatis/<业务>/`，避开默认 `mapper/` 通配扫描。用 `classpath*:` 显式加载并保留其他模块路径。[Agent](../../backend/src/main/resources/agent-persistence.yml) 设置 `mybatis-plus.mapper-locations`，[Chat](../../backend/src/main/java/com/example/platform/chat/config/ChatConfiguration.java) 追加自己的路径。
 - 普通单表 CRUD 优先用 `BaseMapper` 和 Lambda Wrapper。持久化类型用 `@TableName` 声明对应表。明确主键策略、可更新字段及清空语义。Service 负责授权和事务。幂等、锁和复杂查询用自定义 SQL，表结构由 Flyway 管理。
 - 用 Lambda Wrapper 的 `select` 或 SQL 投影显式选列。只读取响应、授权和业务判断所需的值，过滤、连接和排序列通常无需返回。避免查整行再裁剪 DTO 或追加无用的关联查询。改动时核对实际选列和关联范围。
 - 使用分页的 `SqlSessionFactory` 装配一条 Plus 拦截器链，分页放最后。当前在 `agent` profile 下使用 MySQL 方言，单页上限 100。单次查询的 `IPage.maxLimit()` 优先于插件设置，覆盖值须为不超过插件上限的正整数。入参校验见 [HTTP 分页契约](http-api.md#分页接口)。

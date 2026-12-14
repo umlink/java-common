@@ -5,7 +5,7 @@
 ## SSE
 
 - **传输。** 用 `200 text/event-stream` 发送 UTF-8 事件并逐条刷新。约定事件类型、载荷、结束条件及续传窗口。Bearer 鉴权用支持请求头的客户端，令牌不得写入 URL 或日志。[SSE 规范](https://html.spec.whatwg.org/multipage/server-sent-events.html)
-- **对话续读。** [每次订阅](../../src/main/java/com/example/platform/h5/stream/ChatStream.java)按认证主体和路径中的任务 ID 校验归属。`Last-Event-ID` 只表示该任务已应用的十进制增量序号，缺省从 0 开始。客户端按[恢复规则](../chat-v1.3.md#按任务和版本合并数据终态优先)去重、处理缺段并从 HTTP 快照校正终态。
+- **对话续读。** [每次订阅](../../backend/src/main/java/com/example/platform/h5/stream/ChatStream.java)按认证主体和路径中的任务 ID 校验归属。`Last-Event-ID` 只表示该任务已应用的十进制增量序号，缺省从 0 开始。客户端按[恢复规则](../chat-v1.3.md#按任务和版本合并数据终态优先)去重、处理缺段并从 HTTP 快照校正终态。
 - **资源。** 按链路空闲超时设心跳，限制连接数、连接时长和慢客户端队列，不持有长事务。断开、超时或发送失败时释放连接资源，仅取消连接独占的任务。对话断开只释放订阅，停止生成走取消接口或任务自身的停止条件。
 - **验证。** 检查首条事件在流结束前到达、断连释放订阅、重复及过期游标处理。经网关部署时从网关入口验证。
 

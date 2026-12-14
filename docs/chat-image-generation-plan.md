@@ -10,9 +10,9 @@
 
 ## 2. 启用与停用
 
-1. 先完成 [V5 迁移](../src/main/resources/db/migration/chat/V5__chat_image_output.sql)及全部后端、H5 升级。`chat_model` 与 `chat_run` 的 `output_type` 默认为 `text`，原文字记录保持兼容。保留默认模型、Redis 和[对话接纳开关](../README.md#文本对话-api)。
+1. 先完成 [V5 迁移](../backend/src/main/resources/db/migration/chat/V5__chat_image_output.sql)及全部后端、H5 升级。`chat_model` 与 `chat_run` 的 `output_type` 默认为 `text`，原文字记录保持兼容。保留默认模型、Redis 和[对话接纳开关](../README.md#文本对话-api)。
 2. 为私有桶的 `generated/` 前缀配置应用读写删除权限和文件域名只读路由。实际核对写入、匿名拒绝、签名预览与下载。模型列表只检查存储配置，不探测存储连通性。
-3. 在各实例的 `chat.catalog.targets` 下合并[示例中的 studio](../config/application.example.yml)。设置 `output-type: image`，以 `CHAT_IMAGE_URL` 指定完整、无查询串的 HTTPS 生图接口，`CHAT_IMAGE_KEY`、`CHAT_IMAGE_MODEL`、`CHAT_IMAGE_PROVIDER` 分别提供密钥、模型名和真实接收方。使用 Compose 时须给应用显式注入这四项，RustFS 扩展只注入存储参数。
+3. 在各实例的 `chat.catalog.targets` 下合并[示例中的 studio](../backend/config/application.example.yml)。设置 `output-type: image`，以 `CHAT_IMAGE_URL` 指定完整、无查询串的 HTTPS 生图接口，`CHAT_IMAGE_KEY`、`CHAT_IMAGE_MODEL`、`CHAT_IMAGE_PROVIDER` 分别提供密钥、模型名和真实接收方。使用 Compose 时须给应用显式注入这四项，RustFS 扩展只注入存储参数。
 4. 在隔离环境设置调用次数与费用硬上限，核对同步响应、默认图片尺寸和延时。按[管理端启用条件](chat-enhancements-implementation.md#6-启用与联调)以具有 `chat.model.write` 的管理令牌向 `POST /api/chat/admin/models/studio` 提交完整登记。
 
 ```json
@@ -51,9 +51,9 @@
 
 ## 4. 保存与故障处理
 
-[生图服务](../src/main/java/com/example/platform/chat/service/ChatImageGeneration.java)沿用任务认领、续租与截止时间。事务外调用模型并校验结果，生成缩略图，以 `STAGING` 登记未绑定的临时附件，再写入原件和预览。
+[生图服务](../backend/src/main/java/com/example/platform/chat/service/run/ChatImageGeneration.java)沿用任务认领、续租与截止时间。事务外调用模型并校验结果，生成缩略图，以 `STAGING` 登记未绑定的临时附件，再写入原件和预览。
 
-[收尾事务](../src/main/java/com/example/platform/chat/service/ChatRunTransactions.java)依次锁会话和任务，复核占位、状态和租约。将附件转为 `READY`、绑定会话、清空过期时间、写助手消息附件 ID、提交成功并释放占位须一起完成。条件更新失败则回滚。提交后才通知订阅者。
+[收尾事务](../backend/src/main/java/com/example/platform/chat/service/run/ChatRunTransactions.java)依次锁会话和任务，复核占位、状态和租约。将附件转为 `READY`、绑定会话、清空过期时间、写助手消息附件 ID、提交成功并释放占位须一起完成。条件更新失败则回滚。提交后才通知订阅者。
 
 | 场景 | 处理 |
 | --- | --- |
@@ -65,8 +65,8 @@
 
 ## 5. 上游适配、容量与成本
 
-- [同步适配器](../src/main/java/com/example/platform/chat/service/OpenAiImageModel.java)发送 `model`、`prompt`、`n=1` 和 `Idempotency-Key: <runId>`，其余采用上游默认值。不重定向、不自动重画。只接收恰好一张 `data[0].b64_json`，不下载返回的 URL，不接受异步任务 ID。
-- 响应实读最多 8 MiB，解码前限 Base64 长度，只允许不超过 5 MiB 的 JPEG 或 PNG，不限制原图像素；解码时降采样至不超过 1,600 万像素。共用[图片解码限制](chat-enhancements-implementation.md#4-文件与资源)。日志禁止包含响应体、描述、凭证或签名地址。
+- [同步适配器](../backend/src/main/java/com/example/platform/chat/provider/openai/OpenAiImageModel.java)发送 `model`、`prompt`、`n=1` 和 `Idempotency-Key: <runId>`，其余采用上游默认值。不重定向、不自动重画。只接收恰好一张 `data[0].b64_json`，不下载返回的 URL，不接受异步任务 ID。
+- 响应实读最多 8 MiB，解码前限 Base64 长度，只允许不超过 5 MiB 的 JPEG 或 PNG。原图边长和降采样遵循[图片解码限制](chat-enhancements-implementation.md#4-文件与资源)。日志禁止包含响应体、描述、凭证或签名地址。
 - 排队上限沿用[对话配置](chat-v1.3.md#资源限制与故障处理)，生图不使用文字流空闲计时。整轮默认 120 秒，预留两次存储超时和 3 秒收尾。存储超时为 15 秒时，模型最多约 87 秒，还要扣除调用前已用时间。
 - 复用用户生成频率、活跃任务限额和执行器。每实例最多占用一个生图名额，无空位返回 `429 SYSTEM_BUSY`。未入队或执行结束时释放。默认四个生成槽位，单槽部署不能隔离文字请求。
 - 网关或供应商负责硬额度。用任务 ID、可得的供应商请求号、终态、[调用次数与耗时](chat-enhancements-implementation.md#文档超时与运行指标)核对账单。幂等键不保证供应商去重或退款，文字 token 不能折算图片费用。

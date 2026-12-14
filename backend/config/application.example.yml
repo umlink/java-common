@@ -1,0 +1,125 @@
+# 复制为运行目录下的 config/application.yml，填写需要启用的部分。
+# 示例：active: [agent]、[chat] 或 [chat, h5-auth]。查看接口文档可添加 docs。
+# 空列表启动 Web 基座，无需任何中间件。
+spring:
+  profiles:
+    active: []
+
+---
+spring:
+  config:
+    activate:
+      on-profile: mysql
+  datasource:
+    # MySQL 示例：jdbc:mysql://db.internal:3306/agent_platform
+    url: ""
+    username: ""
+    password: ""
+---
+spring:
+  config:
+    activate:
+      on-profile: "agent | h5-auth"
+agent:
+  security:
+    issuer: ${AGENT_JWT_ISSUER:}
+    audience: ${AGENT_JWT_AUDIENCE:}
+    jwk-set-uri: ${AGENT_JWT_JWK_SET_URI:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: redis
+  data:
+    redis:
+      host: ""
+      port: 6379
+      connect-timeout: 2s
+      timeout: 5s
+      # username:
+      # password:
+      # ssl.enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: elasticsearch
+  elasticsearch:
+    uris: []
+    # username:
+    # password:
+
+---
+spring:
+  config:
+    activate:
+      on-profile: chat
+chat:
+  redis-namespace: ${CHAT_REDIS_NAMESPACE:}
+  model-url: ""
+  model: ""
+  # api-key 通过 CHAT_MODEL_API_KEY 环境变量设置。
+  # 内置模型的附件输入需配置 catalog.storage。单图预算按上游上限填写，0 关闭图片。
+  # model-image-budget: 0
+  # model-text-files: false
+  # 开启 DeepSeek Files 还需 model-text-files。发送时上传原件，PDF、Word、PPT 按页计费。
+  # model-deepseek-files: false
+  # 上下文压缩会单独调用所选文字模型，可能计费。两个开关均默认关闭。
+  # compaction:
+  #   enabled: false
+  #   automatic: false
+  #   trigger-percent: 85
+  #   target-percent: 40
+  #   max-summary-tokens: 2048
+  #   timeout: 30s
+  # 可选。启用步骤及模型登记见 docs/chat-enhancements-implementation.md。
+  # catalog:
+  #   default-provider: provider-a
+  #   allow-provider-switch: false
+  #   targets:
+  #     vision:
+  #       url: ${CHAT_VISION_URL}
+  #       api-key: ${CHAT_VISION_KEY}
+  #       model: ${CHAT_VISION_MODEL}
+  #       provider: provider-a
+  #       images: true
+  #       image-budget: 4096  # 示例，按实际单图 token 上限调整
+  #       context-tokens: 32768  # 可省略。覆盖后端内置的上下文窗口
+  #       max-output-tokens: 4096  # 可省略。两级均未设置时使用服务商默认输出上限
+  #       text-files: true
+  #       deepseek-files: false  # 仅对支持 DeepSeek Files 的目标启用
+  #       efforts: [low, high]
+  #       completion-tokens: true
+  #     # 可选生图目标。登记、存储权限和代理配置见 docs/chat-image-generation-plan.md。
+  #     studio:
+  #       output-type: image
+  #       url: ${CHAT_IMAGE_URL}
+  #       api-key: ${CHAT_IMAGE_KEY}
+  #       model: ${CHAT_IMAGE_MODEL}
+  #       provider: ${CHAT_IMAGE_PROVIDER}
+  #   # RustFS 单机示例。使用独立 HTTPS 域名，仅授权 uploads 及启用生图所需的 generated 前缀。
+  #   storage:
+  #     # prefix 与 timeout 适用于所有存储实现。配置 bucket 时启用 S3。
+  #     prefix: chat
+  #     timeout: 15s
+  #     bucket: chat-files
+  #     region: us-east-1
+  #     endpoint: http://rustfs:9000
+  #     domain: ${CHAT_S3_DOMAIN}
+  #     access-key-id: ${CHAT_S3_KEY_ID}
+  #     access-key-secret: ${CHAT_S3_SECRET}
+  security:
+    issuer: ${CHAT_JWT_ISSUER:}
+    audience: ${CHAT_JWT_AUDIENCE:}
+    jwk-set-uri: ${CHAT_JWT_JWK_SET_URI:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: h5-auth
+# 与 chat 一起激活时使用 CHAT_JWT_ISSUER、CHAT_JWT_AUDIENCE 统一签发与验签。
+# 管理员建号使用现有管理端 issuer、audience 和 JWKS，令牌必须具备 user.write。
+# H5_JWT_PRIVATE_KEY、H5_JWT_PUBLIC_KEY 指向实例共用的外部 file: 密钥。

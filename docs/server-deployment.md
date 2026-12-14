@@ -1,5 +1,7 @@
 # 服务器部署与维护
 
+以下记录对应前后端合包的历史部署。当前分支采用[前后端独立部署](../README.md#docker-部署)，尚未在该服务器切换。
+
 本次部署于 2026-12-13，入口为 `http://101.34.52.229:8088/chat/`，根路径自动跳转。服务器为 x86_64，Docker Compose 项目名 `java-common`，工作目录 `/opt/java-common`。SpecFlow 保持原容器、镜像、网络、端口和数据配置。
 
 ## 服务与持久化
@@ -54,7 +56,7 @@ docker compose restart app
 curl -fsS http://127.0.0.1:18088/actuator/health/readiness
 ```
 
-发布新 JAR 前备份当前 JAR、配置、数据库和对象存储。按[构建与验证](../README.md#h5-用户端)在本机生成 H5 整包，传至新的版本文件，检查校验和后更新 `releases/current.jar` 并重建应用容器。JAR 需对 UID 10001 可读。不要直接覆盖正在运行的 JAR，也不要用 `down -v` 清理持久化数据。
+升级到独立部署前，保留当前 JAR、网关配置、数据库和对象存储备份。按[部署说明](../README.md#docker-部署)分别构建 H5 和 API，在新入口核对同源登录、SSE、附件签名和权限，再切换流量。回滚时恢复对应的入口和构建产物。
 
 服务器内核为 3.10。本次使用已验证的 Temurin 21 Jammy 与 Nginx 1.27.5 Bookworm 镜像；更新基础镜像时先核对内核兼容性。跨架构传镜像须用 `docker save --platform linux/amd64` 单独导出并在服务器核对架构，避免多平台归档被旧 Docker 选成 ARM 镜像。
 
