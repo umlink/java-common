@@ -13,3 +13,8 @@ application-local.yml
 /config/admin/
 /config/h5/
 /docs/temp/
+
+/backend/config/application.yml
+/backend/config/admin/
+/backend/config/h5/
+__pycache__/

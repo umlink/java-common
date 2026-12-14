@@ -1,6 +1,6 @@
 # 认证与授权
 
-[`framework.security`](../../src/main/java/com/example/platform/framework/security/ApiSecurityConfig.java) 提供无状态安全链。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配请求由兜底链拒绝。[文档端点](http-api.md#openapi)按 OpenAPI 和 Swagger UI 开关开放。
+[`framework.security`](../../backend/src/main/java/com/example/platform/framework/security/ApiSecurityConfig.java) 提供无状态安全链。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配请求由兜底链拒绝。[文档端点](http-api.md#openapi)按 OpenAPI 和 Swagger UI 开关开放。
 
 - **管理端。** `admin/config/` 按路由检查已验证的 scope 或角色。创建 Agent、开通用户和管理模型分别要求 `agent.write`、`user.write` 和 `chat.model.write`。
 - **H5。** 单独定义路由权限，不沿用管理权限。登录、恢复和退出遵循[H5 认证契约](../h5-user-auth.md)。聊天接口校验用户 Bearer JWT，用例再校验资源归属。

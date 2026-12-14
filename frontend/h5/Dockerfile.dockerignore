@@ -1,0 +1,12 @@
+*
+!frontend/
+frontend/*
+!frontend/h5/
+!frontend/h5/**
+!deploy/
+deploy/*
+!deploy/nginx/
+!deploy/nginx/**
+**/node_modules
+**/dist
+**/.env*

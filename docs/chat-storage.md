@@ -1,12 +1,14 @@
 # 聊天附件私有存储
 
-各实例通过 AWS SDK for Java 2.x 共享一个 S3 私有桶。未配置 `chat.catalog.storage` 时，文字聊天仍可用，附件和生图关闭。
+文件服务依赖 [ObjectStorage](../backend/src/main/java/com/example/platform/chat/storage/ObjectStorage.java)，负责资源归属和生命周期。默认实现 [S3ObjectStorage](../backend/src/main/java/com/example/platform/chat/storage/S3ObjectStorage.java) 使用 AWS SDK for Java 2.x，各实例共享同一个 S3 私有桶。未配置 `chat.catalog.storage` 时，文字聊天仍可用，附件和生图关闭。
+
+同一路径下 `prefix` 与 `timeout` 属于通用文件配置。配置 `bucket` 时启用 S3 并由 [S3Settings](../backend/src/main/java/com/example/platform/chat/storage/S3Settings.java) 校验连接参数。替换实现时移除 S3 专属字段，保留通用配置并提供唯一的 `ObjectStorage` Bean。原件与预览部分写入失败时保留暂存记录，清理须可重复执行，签名不得超过五分钟或草稿剩余时间。
 
 ## 1. 启动单机 RustFS
 
-[Compose 扩展](../compose.rustfs.yaml)固定 RustFS 1.0.7 及镜像摘要，使用命名卷 `rustfs-data`。S3 API 和控制台分别只绑定宿主机回环地址的 9000 和 9001 端口。
+[Compose 扩展](../deploy/compose.rustfs.yaml)固定 RustFS 1.0.7 及镜像摘要，使用命名卷 `rustfs-data`。S3 API 和控制台分别只绑定宿主机回环地址的 9000 和 9001 端口。
 
-通过部署环境或仓库根目录的 `.env` 设置 `RUSTFS_ACCESS_KEY` 和 `RUSTFS_SECRET_KEY`，分别用 `openssl rand -hex 16` 生成随机值。本地文件权限设为 600，勿提交。管理凭证仅供 RustFS 使用。在仓库根目录运行以下命令。
+通过部署环境或 `deploy/` 目录的 `.env` 设置 `RUSTFS_ACCESS_KEY` 和 `RUSTFS_SECRET_KEY`，分别用 `openssl rand -hex 16` 生成随机值。本地文件权限设为 600，勿提交。管理凭证仅供 RustFS 使用。在 `deploy/` 目录运行本文的 Compose 命令。
 
 ```sh
 docker compose -f compose.yaml -f compose.rustfs.yaml config --quiet
@@ -53,11 +55,11 @@ location / { return 404; }
 
 在反向代理、错误日志与链路采集端一并屏蔽签名参数。保持实例、代理与存储时钟同步。H5 如启用了 CSP，`img-src` 需要允许文件域名。
 
-本机开发若使用 `https://localhost:9443` 和自签证书，可在 `web/h5/.env` 写入 `H5_DEV_FILES_CERT=/本机路径/localhost.crt`，只提供公开证书。Vite 只为本机开发转发 `/chat-files/chat/uploads/` 与 `/chat-files/chat/generated/` 下的签名 GET，使用该证书验证上游，去除 Cookie 和 Authorization。生产构建仍使用独立 HTTPS 文件域名。预览失败可点击占位图重载，原件下载单独申请地址。
+本机开发若使用 `https://localhost:9443` 和自签证书，可在 `frontend/h5/.env` 写入 `H5_DEV_FILES_CERT=/本机路径/localhost.crt`，只提供公开证书。Vite 只为本机开发转发 `/chat-files/chat/uploads/` 与 `/chat-files/chat/generated/` 下的签名 GET，使用该证书验证上游，去除 Cookie 和 Authorization。生产构建仍使用独立 HTTPS 文件域名。预览失败可点击占位图重载，原件下载单独申请地址。
 
 ## 3. 启用应用
 
-按[示例](../config/application.example.yml)在 `config/application.yml` 中配置 `chat.catalog.storage`。[基础 Compose](../compose.yaml) 挂载 `./config`，扩展只向应用传入下列存储变量。另行配置 [MySQL、Redis、认证、模型与接纳开关](../README.md#文本对话-api)，应用依赖的其他环境变量须显式注入容器。
+按[示例](../backend/config/application.example.yml)在 `config/application.yml` 中配置 `chat.catalog.storage`。[基础 Compose](../deploy/compose.yaml) 挂载 `../backend/config`，扩展只向应用传入下列存储变量。另行配置 [MySQL、Redis、认证、模型与接纳开关](../README.md#文本对话-api)，应用依赖的其他环境变量须显式注入容器。
 
 | 变量 | 值 |
 | --- | --- |
@@ -70,11 +72,11 @@ docker compose -f compose.yaml -f compose.rustfs.yaml up -d --build
 docker compose -f compose.yaml -f compose.rustfs.yaml ps
 ```
 
-基础 Dockerfile 构建后端。H5 可独立部署或按 [H5 整包说明](../README.md#h5-用户端)运行。按[模型登记流程](chat-enhancements-implementation.md#6-启用与联调)开放输入能力，核对[上传限制与文件外发范围](chat-enhancements-implementation.md#4-文件与资源)。
+基础 Dockerfile 构建后端。H5 按 [H5 部署说明](../README.md#h5-用户端)独立发布。按[模型登记流程](chat-enhancements-implementation.md#6-启用与联调)开放输入能力，核对[上传限制与文件外发范围](chat-enhancements-implementation.md#4-文件与资源)。
 
 ## 4. 验收、备份与切换
 
-- 本人可在同一会话预览图片、下载或再次引用附件。其他账号申请地址返回 404，移除签名后原件不可读。[签名](../src/main/java/com/example/platform/chat/service/PrivateObjects.java)最多有效 300 秒，且不超过草稿剩余期限。逻辑删除会话后无法再申请地址，已签链接仍可用至到期。要求即时撤权时不启用直链。
+- 本人可在同一会话预览图片、下载或再次引用附件。其他账号申请地址返回 404，移除签名后原件不可读。[签名](../backend/src/main/java/com/example/platform/chat/storage/S3ObjectStorage.java)最多有效 300 秒，且不超过草稿剩余期限。逻辑删除会话后无法再申请地址，已签链接仍可用至到期。要求即时撤权时不启用直链。
 - 示例前缀下原件键为 `chat/uploads/{uuid}` 或 `chat/generated/{uuid}`。图片另存最长边不超过 640 像素的 PNG，键为原件键加 `.preview.png`。预览不替代上游输入或下载原件。
 - 未绑定草稿和暂存文件 24 小时过期，清理任务先删除对象再移除记录，失败后重试。会话逻辑删除仍保留已绑定文件，勿给两个前缀设置统一到期删除规则。
 - 检查重启后原件仍可读取。单机单卷没有高可用保证。备份 MySQL 及对应私有对象至独立故障域，定期恢复抽检。禁止在保留数据的环境使用 `down -v`。监控磁盘余量及清理失败日志。

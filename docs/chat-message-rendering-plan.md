@@ -1,26 +1,26 @@
 # H5 对话恢复、消息展示与验收
 
-页面交互见 [H5 设计](../web/h5/design.md)。服务端维护[对话 HTTP 接口](chat-v1.3.md#对话-http-接口)和[模型与附件契约](chat-enhancements-implementation.md#2-http-契约)。H5 负责会话切换、连续读取和展示，不在消息行另发任务查询或推断生成结果。
+页面交互见 [H5 设计](../frontend/h5/design.md)。服务端维护[对话 HTTP 接口](chat-v1.3.md#对话-http-接口)和[模型与附件契约](chat-enhancements-implementation.md#2-http-契约)。H5 负责会话切换、连续读取和展示，不在消息行另发任务查询或推断生成结果。
 
 ## 会话与发送
 
-[useSessionList 和 useChatHistory](../web/h5/src/hooks/useChatSessions.ts) 按当前账号、会话和请求代次处理响应。旧请求不能覆盖新结果。
+[useSessionList 和 useChatHistory](../frontend/h5/src/hooks/useChatSessions.ts) 按当前账号、会话和请求代次处理响应。旧请求不能覆盖新结果。
 
 - **会话列表**　原样回传[成对游标](chat-v1.3.md#会话和历史)。刷新首页时按服务端结果更新覆盖区间。新旧区间重叠则保留分页进度。其他端新增会话占满首页、区间不相连时，保留当前选中项和较早记录，改从新首页的游标继续加载。
 - **消息历史**　向上翻页传回 `nextBeforeMessageSeq` 作为 `beforeMessageSeq`。刷新最新消息时合并相连区间，跨页出现缺口时采用新页和新游标，再上翻补齐。旧分页响应不能覆盖当前任务进度。已确认的临时消息退出本地列表。
-- **发送**　[useChatRun](../web/h5/src/hooks/useChatRun.ts) 为每次操作生成一个 `clientRequestId`。结果未确认时保留草稿，重试发送沿用原键和完整请求，包括当时的模型、版本、思考档位、附件顺序及确认参数。首发收到 `202` 或同键重放的 `200` 后才切换会话。未受理时不插入助手消息。离开前遵循[离开保护](../web/h5/design.md#交互约束)。
+- **发送**　[useChatRun](../frontend/h5/src/hooks/useChatRun.ts) 为每次操作生成一个 `clientRequestId`。结果未确认时保留草稿，重试发送沿用原键和完整请求，包括当时的模型、版本、思考档位、附件顺序及确认参数。首发收到 `202` 或同键重放的 `200` 后才切换会话。未受理时不插入助手消息。离开前遵循[离开保护](../frontend/h5/design.md#交互约束)。
 - **重新生成与续写**　仅用户主动为最新一轮符合条件的失败、中断或取消任务发起新请求，复用原问题。未改选时沿用原模型和思考档位，失效时提示重选。最新文字回复因输出上限中断且已有正文时，可用新键「继续生成」。受理后隐藏旧回复，先取新任务快照，再追加新片段。复制包含原前缀，时间取新任务的结束时刻。
 - **错误处理**　遇到 `409` 复查历史，忙碌时不另发任务，键冲突不自动换键。聊天请求遇到 `401` 仅刷新一次凭证，`404` 不披露归属。`429` 下自动恢复读取遵守 `Retry-After`，发送只提示限流，不自动补发。切换账号清除旧正文。
 
 ## 读取与终态
 
-[chat.ts](../web/h5/src/api/chat.ts) 发起 JSON、附件上传和 SSE 请求。[chatStream.ts](../web/h5/src/api/chatStream.ts) 负责解帧，[followChatRun](../web/h5/src/hooks/followChatRun.ts) 管理订阅、退避与计时，[chatRunReducer](../web/h5/src/state/chatRunReducer.ts) 合并连续正文和快照。读流、缺段、心跳及终态处理见[恢复协议](chat-v1.3.md#按任务和版本合并数据终态优先)。
+[chat.ts](../frontend/h5/src/api/chat.ts) 发起 JSON、附件上传和 SSE 请求。[chatStream.ts](../frontend/h5/src/api/chatStream.ts) 负责解帧，[followChatRun](../frontend/h5/src/hooks/followChatRun.ts) 管理订阅、退避与计时，[chatRunReducer](../frontend/h5/src/state/chatRunReducer.ts) 合并连续正文和快照。读流、缺段、心跳及终态处理见[恢复协议](chat-v1.3.md#按任务和版本合并数据终态优先)。
 
-- 首发受理将会话加入列表，从历史恢复活动任务。续聊受理、生成结束及页面恢复时刷新历史和会话首页。保留顶栏用量读取，历史回复不逐条查任务。切换会话或账号时按[页面生命周期](../web/h5/AGENTS.md#页面生命周期与弱网)清理。
+- 首发受理将会话加入列表，从历史恢复活动任务。续聊受理、生成结束及页面恢复时刷新历史和会话首页。保留顶栏用量读取，历史回复不逐条查任务。切换会话或账号时按[页面生命周期](../frontend/h5/AGENTS.md#页面生命周期与弱网)清理。
 - 点停止时保留下一条草稿，同一在途取消只发一次。自然完成可能先于取消生效，不能提前显示已停止。
 - 历史先返回终态时暂停动画，等待任务确认后才开放复制和结束时间。只有消息 ID、任务 ID、终态、正文和附件 ID 序列全部对齐，历史才接替本地终态。
 
-[chatDisplay](../web/h5/src/state/chatDisplay.ts) 从任务、历史与本地读取状态派生展示。已确认终态优先，其次处理读取阻止、恢复、停止或待核对，最后按类型和内容显示，避免重复提示。
+[chatDisplay](../frontend/h5/src/state/chatDisplay.ts) 从任务、历史与本地读取状态派生展示。已确认终态优先，其次处理读取阻止、恢复、停止或待核对，最后按类型和内容显示，避免重复提示。
 
 | 情况 | 展示规则 |
 | --- | --- |
@@ -34,26 +34,26 @@
 
 ## 正文与复制
 
-- 用户消息显示纯文本，助手保留模型标签。[AssistantMarkdown](../web/h5/src/components/chat/AssistantMarkdown.tsx) 用 Streamdown 按语法分块，复用未变块，解析前还原原文换行。实时与静态共用同一块树，不补全未闭合语法。跨帧围栏、表格分隔行、嵌套列表和后置链接定义不能按固定长度切段。
+- 用户消息显示纯文本，助手保留模型标签。[AssistantMarkdown](../frontend/h5/src/components/chat/AssistantMarkdown.tsx) 用 Streamdown 按语法分块，复用未变块，解析前还原原文换行。实时与静态共用同一块树，不补全未闭合语法。跨帧围栏、表格分隔行、嵌套列表和后置链接定义不能按固定长度切段。
 - 首个可见片段立即展示。协议层逐段更新，显示层按绘制帧合并，新增文字按字素最多分三次呈现。历史、终态校正和减弱动态效果直接显示。终态、取消校正或切会话时作废待绘制内容。减弱动态效果关闭打字、光标闪烁、等待点、骨架和图片淡入动画。
-- 禁用原始 HTML、Markdown 图片和自动外部图片请求。链接拒绝控制字符、协议相对地址及 HTTP(S) 以外的显式协议。保留 GFM 裸链接、删除线和只读任务列表。长字串换行，代码和原生 `table` 在块内横滑，[助手正文样式](../web/h5/src/styles/globals.css)让短表铺满可用宽度，保留表头、列对齐和单元格换行，纵滑仍滚动对话。
-- [AssistantReply](../web/h5/src/components/chat/AssistantReply.tsx) 仅对已确认的 `COMPLETED`、`INTERRUPTED`、`CANCELLED`、`FAILED` 回复开放复制。过滤后有可读文字或代码才显示「复制 Markdown 原文」。直接复制最终源字符串，保留原始标记、围栏与换行，排除界面标签、时间和签名地址。仅空白、注释、被禁图片或纯附件不显示复制。
+- 禁用原始 HTML、Markdown 图片和自动外部图片请求。链接拒绝控制字符、协议相对地址及 HTTP(S) 以外的显式协议。保留 GFM 裸链接、删除线和只读任务列表。长字串换行，代码和原生 `table` 在块内横滑，[助手正文样式](../frontend/h5/src/styles/globals.css)让短表铺满可用宽度，保留表头、列对齐和单元格换行，纵滑仍滚动对话。
+- [AssistantReply](../frontend/h5/src/components/chat/AssistantReply.tsx) 仅对已确认的 `COMPLETED`、`INTERRUPTED`、`CANCELLED`、`FAILED` 回复开放复制。过滤后有可读文字或代码才显示「复制 Markdown 原文」。直接复制最终源字符串，保留原始标记、围栏与换行，排除界面标签、时间和签名地址。仅空白、注释、被禁图片或纯附件不显示复制。
 - 非空白代码块的标题栏显示语言或「代码」和「复制代码」，不随代码横移。应只复制实际代码，保留缩进、空行和原末尾换行，排除围栏、语言和解析器额外换行。未闭合代码块末行含缩进或引用符号时，不应多复制换行。行内代码无独立操作。
-- [CopyButton](../web/h5/src/components/chat/CopyButton.tsx) 仅在点击时写剪贴板，保留焦点与横滑位置。成功时用 `aria-live="polite"` 播报一次，失败就近提示手动选择。重复点击、内容变化和卸载时清理计时器，旧回调失效。操作区左对齐、可换行，复制图标 16px、触控区域至少 44 × 44 CSS px，时间用 12px 次级色等宽数字。
+- [CopyButton](../frontend/h5/src/components/chat/CopyButton.tsx) 仅在点击时写剪贴板，保留焦点与横滑位置。成功时用 `aria-live="polite"` 播报一次，失败就近提示手动选择。重复点击、内容变化和卸载时清理计时器，旧回调失效。操作区左对齐、可换行，复制图标 16px、触控区域至少 44 × 44 CSS px，时间用 12px 次级色等宽数字。
 
 ## 图片与结束时间
 
-[Attachment](../web/h5/src/components/chat/Attachment.tsx) 和 [useAttachmentAccess](../web/h5/src/hooks/useAttachmentAccess.ts) 复用[私有附件授权](chat-storage.md)。纯图片只显示可用操作与时间。用户上传缩略图为 48px 正方形，生成图沿用[生图布局](../web/h5/design.md#单张文生图)。
+[Attachment](../frontend/h5/src/components/chat/Attachment.tsx) 和 [useAttachmentAccess](../frontend/h5/src/hooks/useAttachmentAccess.ts) 复用[私有附件授权](chat-storage.md)。纯图片只显示可用操作与时间。用户上传缩略图为 48px 正方形，生成图沿用[生图布局](../frontend/h5/design.md#单张文生图)。
 
 - 进入视口才申请预览。生成结束后撤掉等待文案，保留骨架至当前图片 `onLoad`，随后约 150ms 淡入。等待时禁用预览点击，原件可用时仍可下载和引用。文件或预览请求变化时忽略旧事件。
 - 预览签名或加载失败可就地重载，仅图片加载失败且地址已过期时自动续签，每次挂载最多一次。预览、原图、下载分别使用 `preview`、`original`、`download`，不互换地址。临时失败只提示本次操作失败，打开新窗口不推断下载结果。签名地址不进入正文、历史、剪贴板或日志。
 - 已完成但缺少图片，或失效占位 `byteSize = 0`，显示「图片暂不可用」，隐藏无效操作。停用生图后仍可按授权读取历史原图。再次引用须用户主动操作，受同会话和当前模型看图能力限制。
-- 仅有内容的助手终态显示 `messages[].finishedAt`。它来自[历史查询](../src/main/resources/mybatis/chat/ChatMapper.xml)联表的 `chat_run.finished_at`，同一记录类型的 `message` 查询对应列为 `NULL`。用户消息、活动任务及无记录时为空。沿用结束后的历史刷新，不增加查询，不用创建时间或客户端收流时间替代。旧服务缺字段、刷新失败或日期非法时隐藏时间，前后端可分开升级和回退。
-- [会话分组和页脚](../web/h5/src/components/chat/sessionGroups.ts) 共用时间解析。无偏移按 UTC，有偏移按原值，拒绝非法日历日期。按设备当地日期显示当天 `23:13`、同年跨日 `12-11 23:13` 或跨年 `2025-12-11 23:13`，`time` 提供完整时刻。
+- 仅有内容的助手终态显示 `messages[].finishedAt`。它来自[历史查询](../backend/src/main/resources/mybatis/chat/ChatMapper.xml)联表的 `chat_run.finished_at`，同一记录类型的 `message` 查询对应列为 `NULL`。用户消息、活动任务及无记录时为空。沿用结束后的历史刷新，不增加查询，不用创建时间或客户端收流时间替代。旧服务缺字段、刷新失败或日期非法时隐藏时间，前后端可分开升级和回退。
+- [会话分组和页脚](../frontend/h5/src/components/chat/sessionGroups.ts) 共用时间解析。无偏移按 UTC，有偏移按原值，拒绝非法日历日期。按设备当地日期显示当天 `23:13`、同年跨日 `12-11 23:13` 或跨年 `2025-12-11 23:13`，`time` 提供完整时刻。
 
 ## 阅读位置与长历史
 
-[ChatMessageList](../web/h5/src/components/chat/ChatMessageList.tsx) 用消息 ID 定位。跟随时按实际高度校正到底部，上翻或选中文字后不因正文、图片、时间、键盘或焦点变化跳底。同一正文从实时切到恢复或终态保留选区、焦点和横滑位置，真实改写以新正文为准。
+[ChatMessageList](../frontend/h5/src/components/chat/ChatMessageList.tsx) 用消息 ID 定位。跟随时按实际高度校正到底部，上翻或选中文字后不因正文、图片、时间、键盘或焦点变化跳底。同一正文从实时切到恢复或终态保留选区、焦点和横滑位置，真实改写以新正文为准。
 
 加载更早消息前记录首个可见行及纵坐标，请求期间随用户滑动更新锚点。插入后只补偿同一行的实际位置差，`ResizeObserver` 继续校正图片和占位重排。校正后用户重新滚动、翻页失败或锚点消失时释放。无主动滑动时前插偏移应不超过 1 CSS px。翻页请求期间主动回到底部时应恢复跟随，前插和追加消息后距底部均不超过 1 CSS px。
 
@@ -61,11 +61,11 @@
 
 ## 验证入口
 
-按改动选择下表中的验证入口。浏览器联调按 [H5 README](../web/h5/README.md#浏览器联调)准备整包和隔离环境。接口改动按[对话契约](chat-v1.3.md#对话-http-接口)核对实际响应。浏览器模拟与[真机验收](../web/h5/AGENTS.md#验收)分开记录。
+按改动选择下表中的验证入口。浏览器联调按 [H5 README](../frontend/h5/README.md#浏览器联调)准备两端产物、网关和隔离环境。接口改动按[对话契约](chat-v1.3.md#对话-http-接口)核对实际响应。浏览器模拟与[真机验收](../frontend/h5/AGENTS.md#验收)分开记录。
 
 | 入口 | 必验内容 |
 | --- | --- |
-| [H5 单测](../web/h5/tests/) | 中文拆帧、重复与跳号、轮询失败、终态缩短、历史先到、模型类型缺失、同键重试、无效日期和跨年 |
-| [浏览器冒烟](../src/test/scripts/h5_browser_smoke.mjs)与[流式展示](../src/test/scripts/h5_stream_display.mjs) | 独立检查正文、光标和页脚。确认减弱动态效果、断网恢复、切换账号、后台返回及旧响应失效，核对生成、取消、订阅和刷新次数 |
-| [消息回放](../src/test/scripts/h5_reply_rendering.mjs) | 连续追加时检查长代码、短表铺满、宽表横滑、列对齐、选区、焦点、取消竞态和空终态。核对复制实际值、CRLF、尾换行、剪贴板拒绝与乱序、危险链接和零外部图片请求。延迟签名与图片响应，覆盖过期、重载、失效、下载失败、关闭生图或看图、40 到 41 条历史与并发翻页 |
-| [双实例脚本](../src/test/scripts/chat_v13_smoke.py) | 同时启用 `CHAT_TEST_LOCAL_AUTH=1` 和 `CHAT_TEST_INPUTS=1` 才执行增强检查。比对 OpenAPI、历史 JSON 和数据库结束时间，验证跨账号拒绝、不暴露上游请求 ID、存储键或签名地址。配置 `CHAT_H5_PLAYWRIGHT` 才调用浏览器 |
+| [H5 单测](../frontend/h5/tests/) | 中文拆帧、重复与跳号、轮询失败、终态缩短、历史先到、模型类型缺失、同键重试、无效日期和跨年 |
+| [浏览器冒烟](../backend/src/test/scripts/h5_browser_smoke.mjs)与[流式展示](../backend/src/test/scripts/h5_stream_display.mjs) | 独立检查正文、光标和页脚。确认减弱动态效果、断网恢复、切换账号、后台返回及旧响应失效，核对生成、取消、订阅和刷新次数 |
+| [消息回放](../backend/src/test/scripts/h5_reply_rendering.mjs) | 连续追加时检查长代码、短表铺满、宽表横滑、列对齐、选区、焦点、取消竞态和空终态。核对复制实际值、CRLF、尾换行、剪贴板拒绝与乱序、危险链接和零外部图片请求。延迟签名与图片响应，覆盖过期、重载、失效、下载失败、关闭生图或看图、40 到 41 条历史与并发翻页 |
+| [双实例脚本](../backend/src/test/scripts/chat_v13_smoke.py) | 同时启用 `CHAT_TEST_LOCAL_AUTH=1` 和 `CHAT_TEST_INPUTS=1` 才执行增强检查。比对 OpenAPI、历史 JSON 和数据库结束时间，验证跨账号拒绝、不暴露上游请求 ID、存储键或签名地址。配置 `CHAT_H5_PLAYWRIGHT` 才调用浏览器 |

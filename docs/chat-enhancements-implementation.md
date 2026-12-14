@@ -4,8 +4,8 @@
 
 ## 1. 能力与数据归属
 
-- 部署配置决定可用目标、实际模型、地址、密钥、接收方、预算和已核实的能力。管理员只能登记已配置的别名、设置显示名、收窄能力或停用。[模型目录](../src/main/java/com/example/platform/chat/service/ChatModels.java)按部署、登记与存储配置的交集向已认证的 H5 用户开放能力。
-- [V4](../src/main/resources/db/migration/chat/V4__chat_inputs.sql) 用 `chat_model` 保存登记，`chat_attachment` 管理归属、私有对象键、状态和过期时间，`chat_message` 按顺序引用附件 ID。[V6](../src/main/resources/db/migration/chat/V6__chat_attachment_mime_type.sql) 扩展 Office 文件的 MIME 字段。
+- 部署配置决定可用目标、实际模型、地址、密钥、接收方、预算和已核实的能力。管理员只能登记已配置的别名、设置显示名、收窄能力或停用。[模型目录](../backend/src/main/java/com/example/platform/chat/service/model/ChatModels.java)按部署、登记与存储配置的交集向已认证的 H5 用户开放能力。
+- [V4](../backend/src/main/resources/db/migration/chat/V4__chat_inputs.sql) 用 `chat_model` 保存登记，`chat_attachment` 管理归属、私有对象键、状态和过期时间，`chat_message` 按顺序引用附件 ID。[V6](../backend/src/main/resources/db/migration/chat/V6__chat_attachment_mime_type.sql) 扩展 Office 文件的 MIME 字段。
 - `chat_run` 固定受理时的模型 ID、显示名、接收方、版本指纹和思考档位。指纹不含密钥。更换目标、模型、接收方、有效能力或上下文与输出限制后，旧选择可能返回 `MODEL_CHANGED`，须刷新并重选。
 - **升级旧库。** V4 之前的任务可能没有 `provider` 或 `model_id`。升级不会自动补录历史接收方，只能依据可核实的历史归属补录 `provider`。续聊、重试及压缩均使用已记录的接收方，缺失时按[跨接收方规则](#3-发送与外发确认)处理，不能用当前默认值推断。
 
@@ -34,7 +34,7 @@ H5 路径相对 `/api/chat/h5`，使用 Bearer 令牌。账号取自已验证的
 }
 ```
 
-历史用户消息带有序附件元数据。回复和任务查询带模型、档位及可空的 `errorCode`。手动重新生成默认复核原选择，可显式更换同类模型并提交新版本。续写沿用原选择。[V7](../src/main/resources/db/migration/chat/V7__chat_continuation.sql) 关联上一任务，历史只展示合并后的回答。两种操作均复用原问题及附件，无需传 `attachmentIds`。重新生成传入非空附件列表返回 `400 VALIDATION_FAILED`。附件失效时须重新上传并发送新消息。
+历史用户消息带有序附件元数据。回复和任务查询带模型、档位及可空的 `errorCode`。手动重新生成默认复核原选择，可显式更换同类模型并提交新版本。续写沿用原选择。[V7](../backend/src/main/resources/db/migration/chat/V7__chat_continuation.sql) 关联上一任务，历史只展示合并后的回答。两种操作均复用原问题及附件，无需传 `attachmentIds`。重新生成传入非空附件列表返回 `400 VALIDATION_FAILED`。附件失效时须重新上传并发送新消息。
 
 ## 3. 发送与外发确认
 
@@ -52,11 +52,11 @@ JPEG 预览及模型输入在重新编码前应用 EXIF 方向，支持旋转和
 
 上传拒绝日志以 `chat_file_rejected` 的 `reason` 区分声明、模型能力、字节数、实际编码、解码失败。日志关联已有 traceId，不记录文件名与文件内容。
 
-每轮不设固定附件数量上限，合计不超过 10 MiB，发送时仍需符合模型上下文预算。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
+每轮不设固定附件数量上限，合计不超过 10 MiB，发送时仍需符合模型上下文预算。`attachmentIds` 按顺序提交不重复的标准小写 UUID。H5 选择、拖放和粘贴共用格式与大小检查，按序上传，遇错列出未上传项，移除后可补选或只发送成功项。服务端按[文件类型](../backend/src/main/java/com/example/platform/chat/domain/ChatFileType.java)校验扩展名、媒体类型和内容。
 
 | 类型 | 单个上限 | 发给模型的内容 |
 | --- | --- | --- |
-| JPG、JPEG、PNG、GIF、WebP | 5 MiB，不限制原图像素 | 原件完整保存，解码时降采样至不超过 1,600 万像素。首帧去除元数据，重新编码为 JPEG 或 PNG。若超过 5 MiB，等比缩至最长边不超过 1024 像素再编码一次 |
+| JPG、JPEG、PNG、GIF、WebP | 5 MiB，原图宽高各不超过 32,768 像素 | 原件完整保存，解码时降采样至不超过 1,600 万像素。首帧去除元数据，重新编码为 JPEG 或 PNG。若超过 5 MiB，等比缩至最长边不超过 1024 像素再编码一次 |
 | UTF-8 文本、代码与配置 | 64 KiB | 按原顺序作为用户文本块传入 |
 | PDF、DOC、DOCX、PPT、PPTX | 5 MiB | 启用图片输入时按图文混排解析，否则提取文字 |
 | XLS、XLSX、EPUB、MOBI | 5 MiB | 以 `user_data` 上传解析 |
@@ -95,7 +95,7 @@ JPEG 预览及模型输入在重新编码前应用 EXIF 方向，支持旋转和
 ## 6. 启用与联调
 
 1. 按[文本对话 API](../README.md#文本对话-api)准备基础环境。使用附件时配置[私有存储](chat-storage.md)。内置模型无需管理登记，`chat.model-image-budget` 设为单图 token 成本上界可启用图片输入，默认 0。文本文件用 `chat.model-text-files: true`，文档需再开 `chat.model-deepseek-files: true`，两项默认关闭。
-2. 其他文字模型按[配置示例](../config/application.example.yml)填写 `chat.catalog.targets.<别名>`，各实例配置一致。使用完整 Chat Completions URL 和部署环境注入的密钥。只配置已核实的 `efforts`，否则留空。显式设置输出上限时，`completion-tokens: true` 发送 `max_completion_tokens`，否则发 `max_tokens`。
+2. 其他文字模型按[配置示例](../backend/config/application.example.yml)填写 `chat.catalog.targets.<别名>`，各实例配置一致。使用完整 Chat Completions URL 和部署环境注入的密钥。只配置已核实的 `efforts`，否则留空。显式设置输出上限时，`completion-tokens: true` 发送 `max_completion_tokens`，否则发 `max_tokens`。
 3. 图片输入需 `images: true` 和正数 `image-budget`。文档需同时开启 `text-files` 与 `deepseek-files`，并登记 `textFiles: true`。仅用于支持 DeepSeek Files 的目标，URL 须以 `/chat/completions` 结尾且无查询串。服务端替换为 `/files` 并沿用模型密钥。
 4. 为 `chat.catalog.default-provider` 与各目标的 `provider` 填写稳定的真实接收方标识。不同接收方不能共用标识。仅在允许跨接收方外发时设置 `chat.catalog.allow-provider-switch: true`。
 5. 管理接口要求启用 `chat` 并同时启用 `agent` 或 `h5-auth`。用管理令牌向 `POST /api/chat/admin/models/vision` 提交完整登记，别名须匹配部署目标。用 `GET /api/chat/admin/models` 核对，停用时将 `enabled` 改为 `false`。
@@ -110,16 +110,17 @@ JPEG 预览及模型输入在重新编码前应用 EXIF 方向，支持旋转和
 }
 ```
 
-按[双实例联调](../README.md#双实例联调)准备隔离测试库、Redis 和环境变量，按 [H5 README](../web/h5/README.md) 安装依赖。准备支持 `--aws-sigv4` 的 curl、OpenSSL 和 JDK 的 keytool。将 `rustfs` 加入 PATH，或设置 `CHAT_TEST_RUSTFS_IMAGE` 指向 [RustFS 镜像](../compose.rustfs.yaml)。脚本在回环地址启动临时 TLS 存储，使用隔离数据和随机凭证。
+按[双实例联调](../README.md#双实例联调)准备隔离测试库、Redis 和环境变量，按 [H5 README](../frontend/h5/README.md) 安装依赖。准备支持 `--aws-sigv4` 的 curl、OpenSSL 和 JDK 的 keytool。将 `rustfs` 加入 PATH，或设置 `CHAT_TEST_RUSTFS_IMAGE` 指向 [RustFS 镜像](../deploy/compose.rustfs.yaml)。脚本在回环地址启动临时 TLS 存储，使用隔离数据和随机凭证。
 
-在仓库根目录执行下列命令。若需浏览器验证，先安装 Playwright 和 Chromium，设置 `CHAT_H5_PLAYWRIGHT` 为 Playwright 模块入口的绝对路径。
+在仓库根目录执行下列命令。先安装 Nginx。若需浏览器验证，先安装 Playwright 和 Chromium，设置 `CHAT_H5_PLAYWRIGHT` 为 Playwright 模块入口的绝对路径。
 
 ```sh
-npm --prefix web/h5 run lint
-npm --prefix web/h5 test
-npm --prefix web/h5 run build
-sh ./mvnw -Ph5-web,mysql-it clean verify
+npm --prefix frontend/h5 run lint
+npm --prefix frontend/h5 test
+npm --prefix frontend/h5 run build
+cd backend
+sh ./mvnw -Pmysql-it clean verify
 CHAT_TEST_LOCAL_AUTH=1 CHAT_TEST_INPUTS=1 python3 src/test/scripts/chat_v13_smoke.py target/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-[冒烟脚本](../src/test/scripts/chat_v13_smoke.py)使用本地假模型与真实 RustFS。增加 `CHAT_TEST_LINK_EXPIRY=1` 可等待约 5 分钟，检查逻辑删除前签发的预览、原件和下载链接到期后均返回 403。真实通道透传、实际费用和生产代理行为仍需单独验证。
+[冒烟脚本](../backend/src/test/scripts/chat_v13_smoke.py)使用本地假模型与真实 RustFS。增加 `CHAT_TEST_LINK_EXPIRY=1` 可等待约 5 分钟，检查逻辑删除前签发的预览、原件和下载链接到期后均返回 403。真实通道透传、实际费用和生产代理行为仍需单独验证。

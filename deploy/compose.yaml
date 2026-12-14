@@ -1,0 +1,31 @@
+name: java-common
+services:
+  app:
+    build: ../backend
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    volumes:
+      - ../backend/config:/app/config:ro
+    environment:
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      PLATFORM_API_PREFIX: ${PLATFORM_API_PREFIX:-/api}
+      PLATFORM_API_MODULES_CHAT: ${PLATFORM_API_MODULES_CHAT:-chat}
+      PLATFORM_API_MODULES_USER: ${PLATFORM_API_MODULES_USER:-user}
+
+  h5:
+    build:
+      context: ..
+      dockerfile: frontend/h5/Dockerfile
+    ports:
+      - "127.0.0.1:${H5_PORT:-8081}:80"
+    volumes:
+      - h5-assets:/var/lib/h5
+    environment:
+      H5_TRUSTED_PROXY: ${H5_TRUSTED_PROXY:-}
+      API_UPSTREAM: ${API_UPSTREAM:-app:8080}
+      PLATFORM_API_PREFIX: ${PLATFORM_API_PREFIX:-/api}
+      PLATFORM_API_MODULES_CHAT: ${PLATFORM_API_MODULES_CHAT:-chat}
+      PLATFORM_API_MODULES_USER: ${PLATFORM_API_MODULES_USER:-user}
+
+volumes:
+  h5-assets:

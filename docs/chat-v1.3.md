@@ -12,14 +12,14 @@
 
 | 环节 | 职责 |
 | --- | --- |
-| [会话与历史](../src/main/java/com/example/platform/chat/service/ChatSessionService.java) | 校验归属，分页返回会话或消息，管理标题与逻辑删除。 |
-| [受理](../src/main/java/com/example/platform/chat/service/ChatRunService.java)与[事务](../src/main/java/com/example/platform/chat/service/ChatRunTransactions.java) | 原键查重、预留额度、占用会话、提交后投递。认领、续租、快照、取消与终态均由短事务裁决。 |
-| [任务执行](../src/main/java/com/example/platform/chat/service/ChatGenerationService.java) | 维护本实例的租约，调用[文字流处理](../src/main/java/com/example/platform/chat/service/ChatTextOutput.java)或[图片生成](chat-image-generation-plan.md)，回收过期任务。 |
-| [事件流](../src/main/java/com/example/platform/chat/service/ChatRedis.java)与[订阅](../src/main/java/com/example/platform/h5/stream/ChatStream.java) | Redis Streams 保存有限增量，SSE 按连接独立回放。正文、投递模式和终态以主库为准。 |
+| [会话与历史](../backend/src/main/java/com/example/platform/chat/service/session/ChatSessionService.java) | 校验归属，分页返回会话或消息，管理标题与逻辑删除。 |
+| [受理](../backend/src/main/java/com/example/platform/chat/service/run/ChatRunService.java)与[事务](../backend/src/main/java/com/example/platform/chat/service/run/ChatRunTransactions.java) | 原键查重、预留额度、占用会话、提交后投递。认领、续租、快照、取消与终态均由短事务裁决。 |
+| [任务执行](../backend/src/main/java/com/example/platform/chat/service/run/ChatGenerationService.java) | 维护本实例的租约，调用[文字流处理](../backend/src/main/java/com/example/platform/chat/service/run/ChatTextOutput.java)或[图片生成](chat-image-generation-plan.md)，回收过期任务。 |
+| [事件流](../backend/src/main/java/com/example/platform/chat/redis/RedisChatEventStore.java)与[订阅](../backend/src/main/java/com/example/platform/h5/stream/ChatStream.java) | Redis Streams 保存有限增量，SSE 按连接独立回放。正文、投递模式和终态以主库为准。 |
 
 ### 数据与可见性
 
-[聊天迁移](../src/main/resources/db/migration/chat/)共创建 7 张业务表。MySQL 使用 InnoDB，时间按 UTC 存储，精度到毫秒。服务端生成的资源 ID 以字符串返回。
+[聊天迁移](../backend/src/main/resources/db/migration/chat/)共创建 7 张业务表。MySQL 使用 InnoDB，时间按 UTC 存储，精度到毫秒。服务端生成的资源 ID 以字符串返回。
 
 | 表 | 约束 |
 | --- | --- |
@@ -33,7 +33,7 @@
 
 ## 对话 HTTP 接口
 
-[ChatController](../src/main/java/com/example/platform/h5/controller/ChatController.java) 默认前缀为 `/api/chat/h5`。请求携带 Bearer JWT，按签发方和主体识别用户。会话、任务和附件按归属校验，不存在或无权访问均返回 404。响应遵循 [HTTP 契约](rule/http-api.md#业务-json)，错误定位使用 `traceId` 和 `X-Trace-Id`。SSE 和 204 单独处理。
+[聊天接口](../backend/src/main/java/com/example/platform/h5/controller/chat/) 默认前缀为 `/api/chat/h5`。请求携带 Bearer JWT，按签发方和主体识别用户。会话、任务和附件按归属校验，不存在或无权访问均返回 404。响应遵循 [HTTP 契约](rule/http-api.md#业务-json)，错误定位使用 `traceId` 和 `X-Trace-Id`。SSE 和 204 单独处理。
 
 ### 会话和历史
 
@@ -80,13 +80,17 @@
 
 用量缺失时 `usage` 为 `null`，部分上报时 `promptTokens`、`completionTokens`、`totalTokens` 各自可空。估算量与上游实际用量分开，输入、输出不能再与合计相加。
 
+上下文预览、历史截取和自动压缩按同一口径估算。普通文字请求完成后，从上游输入量中扣除实际送出的历史窗口估算和系统提示预留，再计入回答及消息封装。上游提供 `completion_tokens_details.reasoning_tokens` 时扣除推理量。每轮估算以原字节预算为上限，差值无法使用时问题按字节估算。该值只用于规划后续上下文，不改变原始 `usage`。
+
+部署时执行 [V11 迁移](../backend/src/main/resources/db/migration/chat/V11__chat_history_tokens.sql)，新增可空的 `chat_run.history_tokens`。同一模型版本复用每轮估算。旧记录不回填，模型版本不匹配、缺少输入或输出用量、带附件或续写的轮次沿用字节估算。回滚应用可保留该列。
+
 ## 上下文预算
 
-[ChatContextService](../src/main/java/com/example/platform/chat/service/ChatContextService.java) 先校验问题长度。缺少 `text`、无附件且问题空白、问题超过输入字节上限均返回 `400 VALIDATION_FAILED`。再为系统提示、消息封装、回答、本轮问题、附件及续写前缀和指令预留空间。文字按 UTF-8 字节保守估算，文档解析后的实际长度由上游校验。本轮超出上下文预算返回 `400 CONTEXT_LIMIT`，不受理、不自动截断。
+[ChatContextService](../backend/src/main/java/com/example/platform/chat/service/context/ChatContextService.java) 先校验问题长度。缺少 `text`、无附件且问题空白、问题超过输入字节上限均返回 `400 VALIDATION_FAILED`。再为系统提示、消息封装、回答、本轮问题、附件及续写前缀和指令预留空间。本轮新增文字按 UTF-8 字节保守估算，文档解析后的实际长度由上游校验。本轮超出上下文预算返回 `400 CONTEXT_LIMIT`，不受理、不自动截断。
 
 只加载早于当前问题的已完成文字问答，按问题序号从近到远读取，首批 8 轮，后续批量翻倍。到第一轮放不下或达到 `chat.max-history-scan`（默认 100）即停，按正序交给模型。重新生成和续写按原问题截断，历史不重复拼接问题或重传附件。启用摘要后遵循[连续覆盖与回退](chat-context-compaction-plan.md#3-增量算法)。
 
-[模型预算](../src/main/java/com/example/platform/chat/config/ChatCatalog.java)优先使用 `chat.catalog.targets.<id>` 下的配置，其次使用 `chat` 下的同名字段。所有实例保持一致，启动和发送时不联网探测。
+[模型预算](../backend/src/main/java/com/example/platform/chat/config/ChatCatalog.java)优先使用 `chat.catalog.targets.<id>` 下的配置，其次使用 `chat` 下的同名字段。所有实例保持一致，启动和发送时不联网探测。
 
 | 配置 | 两级均未设置时 |
 | --- | --- |
@@ -97,7 +101,7 @@
 
 ## 同一请求只创建一个任务
 
-1. **校验与查重。** `clientRequestId` 为 1～100 个 ASCII 字母、数字或 `._:-`，区分大小写。首发按主体和键派生会话 ID。按会话和键查主库，比较[参数指纹](../src/main/java/com/example/platform/chat/domain/ChatInputs.java)，包括操作、会话、正文或目标任务、输出类型、选定模型与版本、档位、附件顺序和外发确认。重放也必须校验归属。
+1. **校验与查重。** `clientRequestId` 为 1～100 个 ASCII 字母、数字或 `._:-`，区分大小写。首发按主体和键派生会话 ID。按会话和键查主库，比较[参数指纹](../backend/src/main/java/com/example/platform/chat/domain/ChatInputs.java)，包括操作、会话、正文或目标任务、输出类型、选定模型与版本、档位、附件顺序和外发确认。重放也必须校验归属。
 2. **预留与写入。** 未命中才预留额度。预留失败时复查同键请求是否已经提交。受理事务使用 `READ COMMITTED`，锁定会话后再次查重，再检查占位、重试资格、模型与附件。首发同时建会话。消息、任务、附件绑定、序号和会话占位一起提交。唯一键竞争先回滚再复查。
 3. **提交后投递。** 交给本实例有界执行器，拒绝时在独立事务中断任务并清除占位。生成、续租、订阅读写分别限制并发。事务内不等待 Redis、模型、对象存储或浏览器。
 
@@ -112,7 +116,7 @@
 | `RUNNING → FAILED` | 明确拒绝 `MODEL_REFUSED`，无有效新增正文或确定性模型错误 `MODEL_ERROR`。 |
 | `RUNNING → INTERRUPTED` | 输出截断、超时、失租、依赖中断或无法确认调用结果。 |
 
-[上游结束原因](../src/main/java/com/example/platform/chat/service/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字或生图模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
+[上游结束原因](../backend/src/main/java/com/example/platform/chat/provider/openai/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字或生图模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
 
 ### 租约、收尾和提交结果未知
 
@@ -134,7 +138,7 @@
 普通发送和重新生成从空正文、`snapshotSeq=0` 开始。**续写的序号 0 已包含原回复**，只对新增后缀编号和计量。每个任务的 `seq` 从 1 连续递增，与会话内的 `messageSeq` 分开。
 
 - 单一生成线程先合批，再追加正文并编号。只将完整的已编号前缀与其末段序号一起保存。待合批尾段不进快照。正文变化才周期写入，成功或输出截断时先刷尾批再提交最终快照。生成实例仍持有有效租约时，模型断流或空闲超时也随终态保存已编号前缀。进程退出后只能恢复已提交的快照。
-- [事件流](../src/main/java/com/example/platform/chat/service/ChatRedis.java)使用 `<namespace>:chat:v13:run:<runId>`。增量的 Redis ID 为 `n-0`，每个订阅者从已应用位置独立读。写入和设置过期时间在同一脚本中完成。
+- [事件流](../backend/src/main/java/com/example/platform/chat/redis/RedisChatEventStore.java)使用 `<namespace>:chat:v13:run:<runId>`。增量的 Redis ID 为 `n-0`，每个订阅者从已应用位置独立读。写入和设置过期时间在同一脚本中完成。
 - 仅 `STREAM` 任务在确认终态提交后尽力写通知。用 Redis 自动 ID，避免取消时快照落后于已发增量导致 ID 倒退。通知写入失败不改数据库。
 - 订阅先查归属和主库状态。已终结直接发 `terminal`，仍活跃且已降级返回 204。读取期间定期只查状态以补偿通知丢失。连接不超过令牌剩余时间或订阅时限。
 
@@ -154,7 +158,7 @@ data: {"runId":"r7","status":"COMPLETED","errorCode":null}
 
 ## 按任务和版本合并数据，终态优先
 
-H5 通过带 Bearer 请求头的 Fetch 读取 SSE。[解帧](../web/h5/src/api/chatStream.ts)按 UTF-8 流式解码，保留半帧，处理 CR、LF、CRLF 和多行 `data`。[恢复逻辑](../web/h5/src/hooks/followChatRun.ts)与[状态合并](../web/h5/src/state/chatRunReducer.ts)分离。
+H5 通过带 Bearer 请求头的 Fetch 读取 SSE。[解帧](../frontend/h5/src/api/chatStream.ts)按 UTF-8 流式解码，保留半帧，处理 CR、LF、CRLF 和多行 `data`。[恢复逻辑](../frontend/h5/src/hooks/followChatRun.ts)与[状态合并](../frontend/h5/src/state/chatRunReducer.ts)分离。
 
 | 情况 | 客户端处理 |
 | --- | --- |
@@ -172,7 +176,7 @@ H5 通过带 Bearer 请求头的 Fetch 读取 SSE。[解帧](../web/h5/src/api/c
 
 实例的 SSE 订阅、恢复读取或手动压缩名额已满时返回 `429 SYSTEM_BUSY`。账号额度耗尽时返回 `429 TOO_MANY_REQUESTS`。两者均带 `Retry-After: 2`。已提交响应的 SSE 仍按断流恢复规则处理。
 
-[应用默认值](../src/main/resources/application-chat.yml)、[服务端常量](../src/main/java/com/example/platform/chat/config/ChatSettings.java)和[客户端退避参数](../web/h5/src/constants/chat.ts)用于初始部署，实际容量需压测。
+[应用默认值](../backend/src/main/resources/application-chat.yml)、[服务端常量](../backend/src/main/java/com/example/platform/chat/config/ChatSettings.java)和[客户端退避参数](../frontend/h5/src/constants/chat.ts)用于初始部署，实际容量需压测。
 
 | 资源 | 约束 |
 | --- | --- |

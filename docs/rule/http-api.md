@@ -6,6 +6,8 @@
 
 公共请求级逻辑归 `web/filter/`，依赖 MVC 处理器的拦截归 `web/interceptor/`，异常映射归 `web/advice/`。业务表达失败原因，访问端映射 HTTP；认证失败由安全过滤链处理。
 
+业务 JSON 用 [HttpReplies](../../backend/src/main/java/com/example/platform/framework/web/HttpReplies.java) 读取响应追踪号并组装 `ApiResponse`。状态码、缓存及 Cookie 由接口控制。SSE、文件、空正文及 OpenAPI 文档保留各自协议。
+
 ## 请求方法
 
 新增业务接口只声明 `GET` 或 `POST`。同一资源的多个 POST 操作用路径区分。已有[模型登记接口](../chat-enhancements-implementation.md#2-http-契约)为旧部署脚本保留 PUT。HEAD 和 CORS 预检 OPTIONS 由框架处理。
@@ -48,7 +50,7 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 ## 错误码与验证
 
-同一失败且调用方处理相同，复用[通用码](../../src/main/java/com/example/platform/common/web/ApiError.java)。新增业务特有码由访问端实现 [ErrorCode](../../src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布的码（含 `KEY_CONFLICT` 等无模块前缀的值）保留原值和含义。
+同一失败且调用方处理相同，复用[通用码](../../backend/src/main/java/com/example/platform/common/web/ApiError.java)。新增业务特有码由访问端实现 [ErrorCode](../../backend/src/main/java/com/example/platform/common/web/ErrorCode.java)，使用模块前缀及大写下划线命名。已发布的码（含 `KEY_CONFLICT` 等无模块前缀的值）保留原值和含义。
 
 公布各接口的成功结果、特殊错误码及重试条件。客户端先看 HTTP 状态，再按已知 code 分支，未知码按状态类别处理。超时及 5xx 依幂等约定重试。用公开 URL 验证参数、状态、JSON 类型、码值、traceId 和协议头。变更前缀时同时验证鉴权与写入重放。
 
@@ -56,4 +58,6 @@ Controller 用 `ApiResponse` 工厂包装一次。Actuator、HEAD、204/304、�
 
 - 应用生成已启用的业务接口文档，当前扫描管理端与用户端 Controller。路径、方法和 DTO 优先从代码推导。注解归 Controller 或 HTTP DTO，用于补充权限、校验语义、幂等条件及特定错误；服务端注入参数从文档隐藏。
 - 按实际 HTTP 状态、媒体类型和 Schema 描述响应。成功 JSON 保留 `ApiResponse<T>` 的实际数据类型，失败 JSON 的 Schema 将 `data` 声明为必填且类型为 `null`。无正文响应省略 content。OpenAPI JSON/YAML 直接返回原生格式。
+- 保留 Spring MVC 映射、DTO、`@ResponseStatus` 和安全声明作为事实来源。[公共文档配置](../../backend/src/main/java/com/example/platform/framework/web/ApiDocumentation.java)根据请求体、参数及 Bearer 声明补全适用的错误响应。额外通用码用 `@ApiErrors`，业务特有码复用访问端的 HTTP 错误映射。同状态下合并错误说明，429 声明 `Retry-After`。不要在 Controller 逐个复制失败 Schema。
+- 首次受理与幂等重放、SSE 与快照降级等特殊协议集中在[对话文档](../../backend/src/main/java/com/example/platform/h5/controller/chat/ChatApiDocs.java)。登录头及空对象请求见[用户文档](../../backend/src/main/java/com/example/platform/user/web/UserApiDocs.java)。变更后对照生成的 JSON 验证实际成功类型、鉴权、参数及空正文。
 - `/v3/api-docs`、`/v3/api-docs.yaml`、`/v3/api-docs/swagger-config`、`/swagger-ui.html` 和 `/swagger-ui/**` 专用于接口文档。修改开关或路径时同步验证安全链、文档读取和业务鉴权。接口契约变更时核对生成结果及实际 HTTP 响应。[启用方式](../../README.md#接口文档)
