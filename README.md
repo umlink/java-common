@@ -1,5 +1,7 @@
 # Java Common
 
+本分支用于开发 [AccessCenter 权限管理中心 v0.9](docs/access-center/README.md)。[开发路线](docs/access-center/delivery/roadmap.md) · [验收用例](docs/access-center/delivery/acceptance.md)。下文介绍 Java Common 模板。
+
 Java Common 是一个基于 Java 21 和 Spring Boot 4 的模块化后端模板，适合同时提供管理端和用户端 API 的项目。两个应用可以独立部署，共享接口契约和基础设施。首次启动只需 JDK，数据库、缓存、搜索和对象存储可随后按需启用。
 
 [快速开始](#构建与启动) · [商品 CRUD](#商品-crud-示例) · [Docker 部署](#docker-部署) · [架构](#项目架构) · [配置](#按需启用基础设施) · [接口文档](#接口文档) · [验证与基线](docs/verification.md) · [开发指南](AGENTS.md)
