@@ -84,6 +84,20 @@ class OrderContractIT extends AdminIntegrationSupport {
     }
 
     @Test
+    void refusedJsonCannotReserveReleaseOrComplete() throws Exception {
+        String excluded = "application/json;q=0, */*";
+        mvc.perform(request("2").accept(excluded)).andExpect(status().isNotAcceptable());
+        assertThat(orderCount()).isZero();
+        assertThat(available()).isEqualTo(2);
+        String id = place();
+        mvc.perform(action(id, "complete").accept(excluded)).andExpect(status().isNotAcceptable());
+        mvc.perform(action(id, "cancel").accept(excluded)).andExpect(status().isNotAcceptable());
+        assertThat(available()).isZero();
+        mvc.perform(action(id, "cancel")).andExpect(status().isOk());
+        assertThat(available()).isEqualTo(2);
+    }
+
+    @Test
     void failureAfterStockUpdateRollsBackBothWritesAndAllowsRetry() {
         var buyer = new Buyer(ISSUER, "buyer");
         var intent = new OrderIntent(key, sku, 2);

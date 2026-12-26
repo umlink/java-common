@@ -149,6 +149,22 @@ class AgentDocsTest {
         verifyNoInteractions(service);
     }
 
+    @Test
+    void authenticatesBeforeNegotiationAndRejectsExcludedJsonBeforeWriting(@Autowired MockMvc mvc) throws Exception {
+        String excluded = "application/json;q=0, */*";
+        mvc.perform(post(CREATE_PATH).accept(excluded)).andExpect(status().isUnauthorized());
+        when(decoder.decode("writer")).thenReturn(Jwt.withTokenValue("writer")
+                .header("alg", "RS256").issuer("https://issuer.example.test").subject("owner")
+                .claim("scope", "agent.write").build());
+        var response = mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer writer")
+                        .header("Idempotency-Key", "excluded").accept(excluded)
+                        .contentType("application/json").content("{\"name\":\"test\"}"))
+                .andExpect(status().isNotAcceptable()).andReturn().getResponse();
+        assertThat(response.getHeader(ApiResponse.TRACE_HEADER)).matches("[0-9a-f]{32}");
+        assertThat(response.getContentAsByteArray()).isEmpty();
+        verifyNoInteractions(service);
+    }
+
     @ParameterizedTest
     @CsvSource({"201,OK", "500,INTERNAL_ERROR"})
     void requestLogsCorrelateWithResponsesWithoutExposingSecrets(int statusCode, String code, CapturedOutput output,

@@ -1,6 +1,7 @@
 package com.example.platform.framework.web.documentation;
 
 import com.example.platform.common.web.ApiError;
+import com.example.platform.framework.web.JsonResponseNegotiation;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.oas.models.Operation;
@@ -17,8 +18,6 @@ import org.springdoc.core.customizers.OperationCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
-import org.springframework.core.ResolvableType;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.method.HandlerMethod;
 
@@ -37,7 +36,7 @@ class ApiDocumentation {
     @Bean
     OperationCustomizer jsonResponses() {
         return (operation, handler) -> {
-            if (!hasJsonEnvelope(handler)) {
+            if (!JsonResponseNegotiation.hasJsonEnvelope(handler)) {
                 return operation;
             }
 
@@ -73,14 +72,6 @@ class ApiDocumentation {
             Collections.addAll(errors, declared.value());
         }
         return errors;
-    }
-
-    private static boolean hasJsonEnvelope(HandlerMethod handler) {
-        var type = ResolvableType.forMethodReturnType(handler.getMethod(), handler.getBeanType());
-        if (HttpEntity.class.isAssignableFrom(type.toClass())) {
-            type = type.as(HttpEntity.class).getGeneric(0);
-        }
-        return type.resolve() == com.example.platform.common.web.ApiResponse.class;
     }
 
     private static Header requiredHeader() {

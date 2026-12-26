@@ -11,7 +11,6 @@ import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.framework.web.HttpReplies;
-import com.example.platform.framework.web.JsonResponseNegotiation;
 import com.example.platform.framework.web.documentation.ApiErrors;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -24,7 +23,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,7 +30,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.context.request.NativeWebRequest;
 
 @RestController
 @Profile(AgentModule.PROFILE)
@@ -58,9 +55,7 @@ public class AgentController {
             @RequestHeader("Idempotency-Key") String key,
             @RequestBody CreateAgentRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest webRequest, HttpServletResponse response)
-            throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(webRequest);
+            HttpServletResponse response) {
         AgentName name = new AgentName(request.name());
         String id = service.create(actor.getClaimAsString("iss"), actor.getSubject(), new CreationKey(key), name);
         return HttpReplies.success(new CreatedAgent(id), response);
