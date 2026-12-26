@@ -11,9 +11,11 @@
 | 数据迁移、事务、幂等、JWT、组合装配 | 使用[隔离测试库](../README.md#mysql-集成测试)运行 `sh ./mvnw "-Pexamples,mysql-it" clean verify` |
 | 容器与发布 | 复核[工作流](../.github/workflows/verify-monolith.yml)，实际构建镜像，验证只读 YAML、非 root 进程、健康探针、路由和鉴权。确认回滚产物可用 |
 
+在 `backend/` 下执行 `sh ./mvnw -Pexamples -Dtest=ExampleCompositionTest,ExampleDatabaseConfigTest clean test`，可在不连接数据库的情况下验证现有示例组合及地址冲突。CI 另用临时副本逐个移除示例，重新编译剩余测试并验证组合。裁剪和沿用旧库的要求见[独立移除示例](rule/modules.md#独立移除示例)。
+
 ## 发布检查
 
-- 在正式 JAR 的 `BOOT-INF/classes/` 下，按[示例专用包](rule/modules.md#模块化与可插拔设计)、`examples/` 和 `db/examples/` 检查示例类、Mapper XML、配置及迁移。CI 检查正式 JAR，构建默认生产镜像并通过 HTTP 检查就绪状态，然后通过组合构建验证示例。未带示例的 JAR 指定示例 profile 必须拒绝启动。
+- 在正式 JAR 的 `BOOT-INF/classes/` 下，按[示例专用包](rule/modules.md#模块化与可插拔设计)、`infrastructure/examples/`、`examples/` 和 `db/examples/` 检查示例类、Mapper XML、配置及迁移。CI 检查正式 JAR，构建默认生产镜像并通过 HTTP 检查就绪状态，然后通过组合构建验证示例。未带示例的 JAR 指定示例 profile 必须拒绝启动。
 - 变更启动、依赖或部署时，在干净目录使用目标 JAR 检查实际表现。先核对迁移清单和数据库版本，再切换应用。记录前后版本、配置差异及回退步骤。不要通过删除历史或强制修复校验和完成升级。
 - MySQL 发布验证使用 8.4，CI 显式启用 `mysql-it`。本地其他版本的通过结果需注明版本。外部服务未实际连接时，描述为装配测试或模拟测试。
 

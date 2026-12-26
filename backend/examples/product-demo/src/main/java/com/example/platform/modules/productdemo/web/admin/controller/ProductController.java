@@ -4,7 +4,6 @@ import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.framework.web.HttpReplies;
-import com.example.platform.framework.web.JsonResponseNegotiation;
 import com.example.platform.framework.web.documentation.ApiErrors;
 import com.example.platform.modules.productdemo.ProductDemoModule;
 import com.example.platform.modules.productdemo.domain.Product;
@@ -24,7 +23,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,9 +32,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.context.request.NativeWebRequest;
 
-@RestController
+@RestController("productDemoController")
 @Profile(ProductDemoModule.PROFILE)
 @RequestMapping(value = ProductRoutes.PRODUCTS, produces = MediaType.APPLICATION_JSON_VALUE)
 @SecurityRequirement(name = ApiSecurityConfig.BEARER_AUTH)
@@ -54,8 +51,7 @@ public class ProductController {
     @ApiErrors({ApiError.FORBIDDEN, ApiError.ALREADY_EXISTS})
     public ApiResponse<ProductResponse> create(@PathVariable String sku, @RequestBody ProductRequest input,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         Product product = input.toProduct(sku);
         products.create(owner(actor), product);
         return HttpReplies.success(ProductResponse.from(product), response);
@@ -86,8 +82,7 @@ public class ProductController {
     @ApiErrors({ApiError.FORBIDDEN, ApiError.NOT_FOUND})
     public ApiResponse<ProductResponse> update(@PathVariable String sku, @RequestBody ProductRequest input,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         Product product = input.toProduct(sku);
         products.update(owner(actor), product);
         return HttpReplies.success(ProductResponse.from(product), response);
@@ -98,8 +93,7 @@ public class ProductController {
     @ApiErrors({ApiError.FORBIDDEN, ApiError.NOT_FOUND})
     public ApiResponse<Void> delete(@PathVariable String sku,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         products.delete(owner(actor), sku);
         return HttpReplies.success(null, response);
     }

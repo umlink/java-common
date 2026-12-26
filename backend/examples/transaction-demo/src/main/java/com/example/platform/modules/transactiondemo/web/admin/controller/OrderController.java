@@ -4,7 +4,6 @@ import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.security.ApiSecurityConfig;
 import com.example.platform.framework.web.HttpReplies;
-import com.example.platform.framework.web.JsonResponseNegotiation;
 import com.example.platform.framework.web.documentation.ApiErrors;
 import com.example.platform.modules.transactiondemo.TransactionDemoModule;
 import com.example.platform.modules.transactiondemo.domain.Buyer;
@@ -25,7 +24,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,9 +32,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.context.request.NativeWebRequest;
 
-@RestController
+@RestController("transactionDemoController")
 @Profile(TransactionDemoModule.PROFILE)
 @RequestMapping(value = OrderRoutes.ORDERS, produces = MediaType.APPLICATION_JSON_VALUE)
 @SecurityRequirement(name = ApiSecurityConfig.BEARER_AUTH)
@@ -54,8 +51,7 @@ public class OrderController {
     public ApiResponse<PlacedOrder> place(
             @Parameter(schema = @Schema(pattern = OrderIntent.KEY_PATTERN)) @RequestHeader("Idempotency-Key") String key,
             @RequestBody PlaceOrderRequest input, @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         String id = orders.place(buyer(actor), input.toIntent(key));
         return HttpReplies.success(new PlacedOrder(id), response);
     }
@@ -64,8 +60,7 @@ public class OrderController {
     @Operation(summary = "取消本人订单并归还库存", description = "需 order.write。可重复取消，已完成的订单不可取消。")
     @ApiErrors({ApiError.FORBIDDEN, ApiError.NOT_FOUND, ApiError.STATE_CONFLICT})
     public ApiResponse<Void> cancel(@PathVariable UUID id, @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         orders.cancel(buyer(actor), id.toString());
         return HttpReplies.success(null, response);
     }
@@ -74,8 +69,7 @@ public class OrderController {
     @Operation(summary = "完成本人订单", description = "需 order.write。可重复完成，已取消的订单不可完成。")
     @ApiErrors({ApiError.FORBIDDEN, ApiError.NOT_FOUND, ApiError.STATE_CONFLICT})
     public ApiResponse<Void> complete(@PathVariable UUID id, @Parameter(hidden = true) @AuthenticationPrincipal Jwt actor,
-            NativeWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        JsonResponseNegotiation.requireAccepted(request);
+            HttpServletResponse response) {
         orders.complete(buyer(actor), id.toString());
         return HttpReplies.success(null, response);
     }

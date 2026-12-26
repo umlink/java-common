@@ -1,9 +1,19 @@
 package com.example.platform.modules.agentdemo;
 
 import com.example.platform.PlatformWebTest;
+import com.example.platform.common.web.ApiResponse;
+import com.example.platform.modules.agentdemo.domain.AgentCreationKey;
+import com.example.platform.modules.agentdemo.domain.AgentName;
+import com.example.platform.modules.agentdemo.service.AgentCreationService;
+import java.sql.SQLException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
@@ -14,6 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -29,9 +40,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles({"docs", "agent"})
 class AgentDocsTest {
     private static final String CREATE_PATH = "/backend/assistants/admin/agents";
+    private static final String ISSUER = "https://issuer.example.test";
 
     @MockitoBean(name = "adminJwtDecoder")
     private JwtDecoder decoder;
+
+    @MockitoBean
+    private AgentCreationService service;
 
     @Test
     void describesTheRegisteredAgentContract(@Autowired MockMvc mvc, @Autowired ObjectMapper json) throws Exception {
@@ -47,6 +62,9 @@ class AgentDocsTest {
         assertThat(parameters.at("/0/in").asString()).isEqualTo("header");
         assertThat(parameters.at("/0/required").asBoolean()).isTrue();
         assertThat(parameters.at("/0/description").asString()).contains("1 至 100", "ASCII");
+        assertThat(parameters.at("/0/schema/minLength").asInt()).isOne();
+        assertThat(parameters.at("/0/schema/maxLength").asInt()).isEqualTo(100);
+        assertThat(parameters.at("/0/schema/pattern").asString()).isEqualTo("^[a-zA-Z0-9._:-]{1,100}$");
         assertThat(create.at("/security/0/bearerAuth").isArray()).isTrue();
         assertThat(create.path("description").asString()).contains("agent.write");
         assertThat(spec.at("/components/securitySchemes/bearerAuth/scheme").asString()).isEqualTo("bearer");
@@ -87,6 +105,47 @@ class AgentDocsTest {
         mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer read-only"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.data").value(nullValue()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json;charset=GBK", "application/json;q=0, */*",
+            "application/json;profile=alpha, application/json;q=0"})
+    void checksAuthorizationThenRepresentationBeforeReadingTheBody(String accept, @Autowired MockMvc mvc)
+            throws Exception {
+        mvc.perform(post(CREATE_PATH).accept(accept)).andExpect(status().isUnauthorized());
+        authorizeWriter();
+        var response = mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer private-token")
+                        .header("Idempotency-Key", "unused").contentType("application/json").content("{").accept(accept))
+                .andExpect(status().isNotAcceptable()).andReturn().getResponse();
+        assertThat(response.getContentAsByteArray()).isEmpty();
+        assertThat(response.getHeader(ApiResponse.TRACE_HEADER)).matches("[0-9a-f]{32}");
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void failureLogKeepsTraceAndStackWithoutExceptionMessages(CapturedOutput output, @Autowired MockMvc mvc)
+            throws Exception {
+        authorizeWriter();
+        when(service.create(ISSUER, "owner", new AgentCreationKey("private-key"), new AgentName("private-name")))
+                .thenThrow(new IllegalStateException("private-payload", new SQLException("private-credential")));
+        var result = mvc.perform(post(CREATE_PATH).header("Authorization", "Bearer private-token")
+                        .header("Idempotency-Key", "private-key").contentType("application/json")
+                        .content("{\"name\":\"private-name\"}"))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andReturn();
+        String trace = result.getResponse().getHeader(ApiResponse.TRACE_HEADER);
+        assertThat(trace).matches("[0-9a-f]{32}");
+        jsonPath("$.traceId").value(trace).match(result);
+        assertThat(output.getAll().lines().filter(line -> line.contains(trace) && line.contains("Business request failed")))
+                .singleElement().asString().contains("java.sql.SQLException", "stack_trace", "AgentDocsTest");
+        assertThat(output.getAll()).doesNotContain("private-payload", "private-credential", "private-name",
+                "private-key", "private-token");
+    }
+
+    private void authorizeWriter() {
+        when(decoder.decode("private-token")).thenReturn(Jwt.withTokenValue("private-token")
+                .header("alg", "RS256").issuer(ISSUER).subject("owner").claim("scope", "agent.write").build());
     }
 
     private static JsonNode resolveSchema(JsonNode spec, JsonNode schema) {

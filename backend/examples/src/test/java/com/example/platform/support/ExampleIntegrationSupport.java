@@ -1,6 +1,7 @@
 package com.example.platform.support;
 
 import com.example.platform.PlatformWebTest;
+import com.example.platform.infrastructure.examples.ExampleDatabaseConfig;
 import java.sql.DriverManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
@@ -23,6 +24,8 @@ public abstract class ExampleIntegrationSupport {
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry config) throws Exception {
         String url = databaseUrl();
+        config.add("AGENT_DB_URL", () -> url);
+        config.add("DEMO_DB_URL", () -> url);
         config.add("spring.datasource.url", () -> url);
         config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
         config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
@@ -30,9 +33,7 @@ public abstract class ExampleIntegrationSupport {
 
     public static String databaseUrl() throws Exception {
         String url = System.getenv("AGENT_TEST_DB_URL");
-        if (url == null || !url.matches("jdbc:mysql://[^/?]+/[a-zA-Z0-9_]+_test(\\?.*)?")) {
-            throw new IllegalArgumentException("AGENT_TEST_DB_URL must point to a dedicated MySQL database ending in _test");
-        }
+        validateTestUrl(url);
         if ("true".equalsIgnoreCase(System.getenv("CI"))) {
             try (var connection = DriverManager.getConnection(url, required("AGENT_TEST_DB_USERNAME"),
                     required("AGENT_TEST_DB_PASSWORD"))) {
@@ -43,6 +44,13 @@ public abstract class ExampleIntegrationSupport {
             }
         }
         return url;
+    }
+
+    static void validateTestUrl(String url) {
+        if (url == null || !url.matches("jdbc:mysql://[^/?]+/[a-zA-Z0-9_]+_test(\\?.*)?")) {
+            throw new IllegalArgumentException("AGENT_TEST_DB_URL must point to a dedicated MySQL database ending in _test");
+        }
+        ExampleDatabaseConfig.requireDatabasePath(url);
     }
 
     public static String required(String variable) {

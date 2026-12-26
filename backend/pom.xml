@@ -20,6 +20,7 @@
         <java.version>21</java.version>
         <aws-sdk.version>2.60.4</aws-sdk.version>
         <examples.suffix/>
+        <mysql.connector.scope>runtime</mysql.connector.scope>
         <mybatis-plus.version>3.5.19</mybatis-plus.version>
         <springdoc.version>3.2.1</springdoc.version>
     </properties>
@@ -104,7 +105,7 @@
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
-            <scope>runtime</scope>
+            <scope>${mysql.connector.scope}</scope>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>
@@ -179,6 +180,8 @@
             <id>examples</id>
             <properties>
                 <examples.suffix>-examples</examples.suffix>
+                <!-- Example startup validates Connector/J's effective database before Flyway connects. -->
+                <mysql.connector.scope>compile</mysql.connector.scope>
             </properties>
             <build>
                 <plugins>
@@ -193,6 +196,7 @@
                                 <goals><goal>add-source</goal></goals>
                                 <configuration>
                                     <sources>
+                                        <source>examples/src/main/java</source>
                                         <source>examples/agent-demo/src/main/java</source>
                                         <source>examples/product-demo/src/main/java</source>
                                         <source>examples/transaction-demo/src/main/java</source>

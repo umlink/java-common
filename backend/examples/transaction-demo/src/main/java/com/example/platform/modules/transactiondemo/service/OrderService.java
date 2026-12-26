@@ -21,7 +21,7 @@ public class OrderService {
     public String place(Buyer buyer, OrderIntent intent) {
         // The order itself claims the key. A replay must never reserve stock again, even after cancellation.
         String id = UUID.randomUUID().toString();
-        orders.insertOrKeep(id, buyer, intent);
+        orders.insertOrKeep(id, buyer, intent, Order.Status.PLACED);
         Order order = orders.findCreation(buyer, intent.key());
         if (order == null) {
             throw new IllegalStateException("Missing order after insert");
@@ -55,7 +55,7 @@ public class OrderService {
         if (!order.needsTransitionTo(target)) {
             return;
         }
-        int changed = orders.finish(id, target);
+        int changed = orders.finish(id, order.status(), target);
         if (changed != 1) {
             throw new IllegalStateException("Locked order changed unexpectedly");
         }

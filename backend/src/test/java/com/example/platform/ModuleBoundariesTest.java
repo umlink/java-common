@@ -1,10 +1,15 @@
 package com.example.platform;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.example.platform.modules.catalog.web.admin.InvalidWebService;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.lang.ArchRule;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.stereotype.Controller;
+import org.springframework.stereotype.Service;
 
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
@@ -13,6 +18,7 @@ import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predica
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
+import static org.assertj.core.api.Assertions.assertThat;
 
 class ModuleBoundariesTest {
     private static final String ROOT = PlatformApplication.class.getPackageName();
@@ -22,6 +28,8 @@ class ModuleBoundariesTest {
     private static final String INFRASTRUCTURE = ROOT + ".infrastructure..";
     private static final JavaClasses PRODUCTION = new ClassFileImporter()
             .importUrl(PlatformApplication.class.getProtectionDomain().getCodeSource().getLocation());
+    private static final ArchRule NO_WEB_SERVICES = noClasses().that().resideInAPackage(MODULES + ".*.web..")
+            .should().beMetaAnnotatedWith(Service.class).allowEmptyShould(true);
 
     @Test
     void productionPackagesHaveAnExplicitOwner() {
@@ -96,9 +104,16 @@ class ModuleBoundariesTest {
 
     @Test
     void servicesCannotBeHiddenInsideWebAdapters() {
+        NO_WEB_SERVICES.check(PRODUCTION);
         noClasses().that().resideInAPackage(MODULES + ".*.web..")
                 .should().resideInAnyPackage("..service..", "..domain..", "..mapper..")
                 .allowEmptyShould(true).check(PRODUCTION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {InvalidWebService.class, InvalidWebService.Composed.class})
+    void detectsServiceStereotypesEvenWithoutAServiceSubpackage(Class<?> misplaced) {
+        assertThat(NO_WEB_SERVICES.evaluate(new ClassFileImporter().importClasses(misplaced)).hasViolation()).isTrue();
     }
 
     @Test

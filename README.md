@@ -20,7 +20,7 @@ Java 21 和 Spring Boot 4 模块化单体模板。一个后端 POM、一个启�
 
 ## 从模板开始
 
-进入 `backend/`，先按下方命令验证默认启动。首个业务放在 `src/main/java/com/example/platform/modules/<业务>/`，测试放在 `src/test/java/` 的对应包。按[模块接入清单](docs/rule/modules.md#模块接入清单)接入权限、数据和接口。可直接使用 `product` 等业务名，保留 `examples/` 不影响正式打包。
+进入 `backend/`，先按下方命令验证默认启动。首个业务放在 `src/main/java/com/example/platform/modules/<业务>/`，测试放在 `src/test/java/` 的对应包。按[模块接入清单](docs/rule/modules.md#模块接入清单)接入权限、数据和接口。可直接使用 `product` 等业务名，保留 `examples/` 不影响正式打包。需要精简模板时参见[独立移除示例](docs/rule/modules.md#独立移除示例)。
 
 ## 构建与启动
 
@@ -31,7 +31,7 @@ sh ./mvnw clean verify
 java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 ```
 
-默认监听 8080。访问 `/actuator/health` 应返回 HTTP 200 和 `UP`。`liveness` 检查进程，`persistence` 开启后 `readiness` 还检查数据库。健康探针允许匿名 GET，部署时限制外部访问。
+默认监听 8080。访问 `/actuator/health` 应返回 HTTP 200 和 `UP`。`liveness` 检查进程，`persistence` 开启后 `readiness` 还检查数据库。启用 `persistence` 时，Hikari 默认等待连接 2 秒、校验连接 1 秒。调整时为容器 4 秒的探针时限留出余量。健康探针允许匿名 GET，部署时限制外部访问。
 
 | 构建参数 | 输出目录 | 用途 |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 
 - 旧版 `target/java-common-*.jar` 路径已变更。更新部署脚本并保留旧包和配置供回滚。新正式包不含示例类、Mapper XML 或示例迁移。误启用 `agent`、`product-demo` 或 `transaction-demo` 会因缺少对应资源而启动失败。
 - 继续运行 Agent 时先用 `-Pexamples` 构建，保留 `agent` 运行配置、原数据库和鉴权参数。兼容入口及 SQL 说明见 [Agent 升级](backend/examples/agent-demo/README.md)。生产镜像构建不复制示例，旧 Agent 容器部署须先准备独立的兼容 JAR 交付流程，再切换。
+- 示例 DTO 的 OpenAPI 组件名统一增加 `Demo` 前缀，避免覆盖同名正式业务模型。路由和 JSON 字段保持不变。使用示例文档生成 SDK 的项目应重新生成并核对模型引用。
 - Redis、Elasticsearch 和 S3 已随正式 JAR 交付。升级时移除旧的中间件构建参数，保留运行配置。
 - JSON 请求拒绝重复字段、数字或布尔值冒充字符串。客户端按 OpenAPI 类型提交数据。
 
@@ -55,7 +56,7 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 
 ## 按需启用基础设施
 
-在 `backend/` 下运行时，配置文件为 `backend/config/application.yml`。首次使用可从[配置样例](backend/config/application.example.yml)复制，已有文件请保留并核对差异。配置 `spring.profiles.active` 和对应连接参数。不要提交私有配置。各环境共用同一份正式 JAR 或镜像。修改运行配置后重启即可，未启用的客户端不会创建。
+在 `backend/` 下运行时，配置文件为 `backend/config/application.yml`。首次使用可从[配置样例](backend/config/application.example.yml)复制，已有文件请保留并核对差异。配置 `spring.profiles.active` 和对应连接参数。不要提交私有配置。各环境共用同一份正式 JAR 或镜像。修改运行配置后重启即可。未启用的客户端不会创建。启动时会检查所选能力是否已注册对应的客户端或替代实现，外部服务的连通性需单独验证。
 
 | 运行选项 | 行为 |
 | --- | --- |
@@ -67,17 +68,19 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 | `agent` / `product-demo` / `transaction-demo` | 需要示例构建，自动启用 `admin` 及 `persistence`，使用示例迁移 |
 | `docs` | 启用接口文档，默认关闭 |
 
+运行示例前阅读[示例数据库隔离](docs/rule/infrastructure.md#示例数据库隔离)。商品或交易启用时使用 `DEMO_DB_URL`，单独启用 Agent 时优先使用 `AGENT_DB_URL`。目标地址冲突会阻止启动。
+
 容量规划、按需压测和停机验收见[容量与恢复](docs/verification.md#容量与恢复)。业务增长后的缓存、消息、任务、分库和服务拆分取舍见[迭代与架构演进](docs/rule/modules.md#迭代与架构演进)。
 
 ## 接口文档
 
 启用 `docs` 后，在受控环境访问 `/swagger-ui.html`、`/v3/api-docs` 或 `/v3/api-docs.yaml`。仅展示已装配的业务路由。文档不授予业务权限。公网入口应限制文档访问。
 
-业务 JSON 包含 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态和业务码处理，响应头 `X-Trace-Id` 关联请求日志。详见 [HTTP 契约](docs/rule/http-api.md)。
+业务接口统一返回 UTF-8 JSON。客户端的 `Accept` 需允许这一表示，协商失败时返回 406 并且不调用业务方法。业务 JSON 包含 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态和业务码处理，响应头 `X-Trace-Id` 关联请求日志。详见 [HTTP 契约](docs/rule/http-api.md)。
 
 ## MySQL 集成测试
 
-在 `backend/` 下使用专用 MySQL 8.4 测试库，库名以 `_test` 结尾。仅为测试账号授予该库迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后执行：
+在 `backend/` 下使用专用 MySQL 8.4 测试库，库名以 `_test` 结尾。首次建连前会校验 Connector/J 解析出的各目标库名与 JDBC 地址路径完全一致。仅为测试账号授予该库迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后执行：
 
 ```sh
 sh ./mvnw "-Pexamples,mysql-it" clean verify

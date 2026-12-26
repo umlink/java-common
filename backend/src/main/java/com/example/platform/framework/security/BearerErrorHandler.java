@@ -6,7 +6,6 @@ import com.example.platform.framework.web.HttpReplies;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.AuthenticationException;
@@ -48,7 +47,6 @@ public final class BearerErrorHandler implements AuthenticationEntryPoint, Acces
     }
 
     private void write(HttpServletRequest request, HttpServletResponse response, ApiError error) throws IOException {
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         var body = HttpReplies.error(error, response);
         ApiResultLoggingAdvice.record(request, body);
         json.writeValue(response.getOutputStream(), body);

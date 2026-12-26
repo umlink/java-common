@@ -23,9 +23,15 @@
 | 可选中间件 | 随应用构建，使用 Spring profile 或配置属性控制装配。关闭时不创建客户端或发起连接。 |
 | 演示代码 | 从正式构建隔离，示例构建中仍需显式启用。关闭时不注册入口、不执行示例迁移。 |
 
-示例专用包为 `modules.agentdemo`、`modules.productdemo` 和 `modules.transactiondemo`，配置和迁移分别位于示例资源的 `examples/` 和 `db/examples/`。正式业务可直接使用 `modules.agent`、`modules.product` 等名称。正式应用保留 `agent`、`product-demo` 和 `transaction-demo` 三个 profile 的配置导入，让误用旧配置的部署在启动时明确失败。若正式业务沿用示例的路由或 Bean 名，避免同时启用对应示例。
+示例专用包为 `modules.agentdemo`、`modules.productdemo` 和 `modules.transactiondemo`，配置和迁移分别位于示例资源的 `examples/` 和 `db/examples/`。正式业务可直接使用 `modules.agent`、`modules.product` 等名称。正式应用保留 `agent`、`product-demo` 和 `transaction-demo` 三个 profile 的配置导入，让误用旧配置的部署在启动时明确失败。示例的 Controller、Service 与安全配置使用示例专属 Bean 名，Mapper 使用全限定类名。示例 DTO 的 OpenAPI 组件名以 `Demo` 开头，正式业务可以使用相同的 Java 简名。不要同时注册相同的路由或显式 Bean 名。
 
-正式业务默认随应用装配。有独立关闭需求时才加业务 profile，避免把示例的双开关带入所有业务。无需为简单流程预建事件总线、Service 接口与 Impl、通用 CRUD 父类或仓储转发层。
+无外部依赖的正式业务默认随应用装配。依赖持久化的 Mapper 和用例可用 `@Profile("persistence")`，依赖这些用例的管理入口和安全链一起使用 `@Profile("admin & persistence")`，保证默认启动和仅启用文档时没有缺失的依赖。只有业务需独立关闭时才增加业务 profile。无需为简单流程预建事件总线、Service 接口与 Impl、通用 CRUD 父类或仓储转发层。
+
+### 独立移除示例
+
+从 `backend/examples/` 删除不需要的 `*-demo/` 目录，并在 [POM](../../backend/pom.xml) 的 `examples` profile 移除对应的源码、测试和资源路径。保留公共 `examples/src/` 和其他示例，保留正式配置中拒绝误启用示例的导入。单示例测试只引用自身与公共测试支持，跨示例检查由[组合测试](../../backend/examples/src/test/java/com/example/platform/support/ExampleCompositionTest.java)按已安装的示例执行。
+
+先在新空库运行[组合构建](../verification.md#验证矩阵)。同库复用已有数据时，先保留已执行的原始迁移文件并将其纳入该库的 Flyway 扫描路径。移除功能不删除表或业务数据。
 
 ## 代码归属与依赖
 

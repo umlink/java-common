@@ -30,7 +30,7 @@ spring:
     # username: example
     # password: ${DB_PASSWORD}
     # hikari:
-      # 按最大副本数（含滚动发布）分摊数据库连接预算，单位为毫秒。
+      # 按最大副本数（含滚动发布）分摊连接预算。下方两个超时为 persistence 默认值，单位为毫秒。
       # maximum-pool-size: 10
       # connection-timeout: 2000
       # validation-timeout: 1000

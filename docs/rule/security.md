@@ -1,6 +1,6 @@
 # 认证与授权
 
-`framework.security` 包提供无状态安全链及统一的认证和授权错误响应。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配访问规则的请求由兜底链拒绝。文档读取权限随 OpenAPI 和 Swagger UI 的开关生效。各业务在 `web/admin/security/` 声明受限路由和权限，共用 `ApiSecurityConfig.bearer` 及 `adminJwtDecoder`。新增 H5 接口时单独定义 H5 路由权限，不能沿用管理权限。[文档端点范围](http-api.md#openapi)
+`framework.security` 包提供无状态安全链及统一的认证和授权错误响应。默认仅公开健康总览、存活和就绪探针的精确 GET 路径，未匹配访问规则的请求由兜底链拒绝。文档读取权限随 OpenAPI 和 Swagger UI 的开关生效。各业务在 `web/admin/security/` 声明受限路由和权限，共用 `ApiSecurityConfig.bearer`。管理端安全链用 `@Qualifier("adminJwtDecoder")` 指定校验器，避免其他端新增的默认校验器改变管理端对签发方和受众的校验。新增 H5 接口时单独定义 H5 路由权限，不能沿用管理权限。[文档端点范围](http-api.md#openapi)
 
 - JWT 经 HTTPS Bearer 传递。资源服务校验允许的签名算法、签名、精确 issuer、目标 audience、必需的 exp 和主体，按有界时钟偏差检查有效期及可选 nbf。按发行方契约核对令牌用途；仅从受信配置获取公钥或 JWKS，按 kid 支持缓存与轮换。[JWT 安全实践](https://www.rfc-editor.org/rfc/rfc8725)
 - 安全链按已验证的 scope/role 判断能否调用接口，以 issuer 与 subject 识别主体。用例按业务数据检查能否访问目标记录；有租户隔离时从可信上下文取租户。路径和正文中的资源 ID 只标识目标。契约要求隐藏资源存在性时，缺失和不可见均返回 404。

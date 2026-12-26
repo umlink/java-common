@@ -104,13 +104,21 @@ class PackagedAgentIT extends AgentIntegrationSupport {
             String access = issuer.writer("packaged-admin-owner");
             var post = createRequest(base, key, access);
             assertRoutingFailures(client, post.uri(), access, key);
-            var response = client.send(post, HttpResponse.BodyHandlers.ofString());
+            var withFallback = HttpRequest.newBuilder(post, (name, value) -> true)
+                    .setHeader("Accept", "application/json;charset=GBK, application/json;charset=UTF-8;q=0.5").build();
+            var response = client.send(withFallback, HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(201);
             var body = json.readTree(response.body());
             assertThat(body.path("code").asString()).isEqualTo("OK");
+            assertThat(body.path("message").asString()).isEqualTo("成功");
             assertThat(body.path("traceId").asString()).isEqualTo(response.headers().firstValue("X-Trace-Id").orElseThrow());
             String replayId = assertResult(create(key, "Packaged Admin", access), 201, "OK");
             assertThat(body.path("data").path("id").asString()).isEqualTo(replayId);
+            var conflict = HttpRequest.newBuilder(withFallback, (name, value) -> true)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Different\"}")).build();
+            var rejected = client.send(conflict, HttpResponse.BodyHandlers.ofString());
+            assertThat(rejected.statusCode()).isEqualTo(409);
+            assertThat(json.readTree(rejected.body()).path("code").asString()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
             assertThat(rowCount(key)).isOne();
         }
     }
@@ -123,9 +131,9 @@ class PackagedAgentIT extends AgentIntegrationSupport {
                 .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Packaged Admin\"}")).build();
     }
 
-    private static Map<String, String> environmentFor(TestIssuer keys) {
+    private static Map<String, String> environmentFor(TestIssuer keys) throws Exception {
         return Map.of(
-                "AGENT_DB_URL", required("AGENT_TEST_DB_URL"),
+                "AGENT_DB_URL", databaseUrl(),
                 "AGENT_DB_USERNAME", required("AGENT_TEST_DB_USERNAME"),
                 "AGENT_DB_PASSWORD", required("AGENT_TEST_DB_PASSWORD"),
                 "AGENT_JWT_ISSUER", TestIssuer.ISSUER,
@@ -133,7 +141,7 @@ class PackagedAgentIT extends AgentIntegrationSupport {
                 "AGENT_JWT_JWK_SET_URI", keys.keysUrl());
     }
 
-    private static Map<String, String> outageEnvironment(TestIssuer keys, TestIssuer.Outage outage) {
+    private static Map<String, String> outageEnvironment(TestIssuer keys, TestIssuer.Outage outage) throws Exception {
         var environment = new HashMap<>(environmentFor(keys));
         if (outage == TestIssuer.Outage.SLOW_RESPONSE) {
             environment.put("ADMIN_SECURITY_READ_TIMEOUT", "500ms");
@@ -157,7 +165,10 @@ class PackagedAgentIT extends AgentIntegrationSupport {
         assertThat(error.path("traceId").asString())
                 .isEqualTo(wrongMethod.headers().firstValue("X-Trace-Id").orElseThrow());
 
-        for (String accept : List.of("text/plain", "*/*, application/json;q=0", "application/*;q=0, */*")) {
+        for (String accept : List.of("text/plain", "*/*, application/json;q=0", "application/*;q=0, */*",
+                "application/json;Q=0, */*", "application/json;Q=2", "application/json;Q=invalid",
+                "application/json;charset=GBK",
+                "application/json;profile=alpha, application/json;q=0")) {
             var incompatible = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(10))
                     .header("Authorization", "Bearer " + access).header("Content-Type", "application/json")
                     .header("Accept", accept).header("Idempotency-Key", key)
@@ -165,6 +176,7 @@ class PackagedAgentIT extends AgentIntegrationSupport {
             var notAcceptable = client.send(incompatible, HttpResponse.BodyHandlers.ofString());
             assertThat(notAcceptable.statusCode()).as("Accept %s", accept).isEqualTo(406);
             assertThat(notAcceptable.body()).isEmpty();
+            assertThat(notAcceptable.headers().firstValue("Accept")).contains("application/json");
             assertThat(notAcceptable.headers().firstValue("X-Trace-Id").orElseThrow()).matches("[0-9a-f]{32}");
             assertThat(rowCount(key)).isZero();
         }

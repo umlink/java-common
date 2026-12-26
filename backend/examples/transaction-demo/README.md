@@ -4,13 +4,13 @@
 
 ## 启动与迁移
 
-在 `backend/` 执行 `sh ./mvnw -Pexamples clean package`。将 `DEMO_DB_URL`、`DEMO_DB_USERNAME`、`DEMO_DB_PASSWORD` 指向专用 MySQL 演示库。配置 `ADMIN_JWT_ISSUER`、`ADMIN_JWT_AUDIENCE` 和 `ADMIN_JWT_JWK_SET_URI`，签发含 `order.write` 的测试令牌。仅在受控环境开启 `docs`。
+先核对[示例数据库隔离](../../../docs/rule/infrastructure.md#示例数据库隔离)，在 `backend/` 执行 `sh ./mvnw -Pexamples clean package`。将 `DEMO_DB_URL`、`DEMO_DB_USERNAME`、`DEMO_DB_PASSWORD` 指向专用 MySQL 演示库。配置 `ADMIN_JWT_ISSUER`、`ADMIN_JWT_AUDIENCE` 和 `ADMIN_JWT_JWK_SET_URI`，签发含 `order.write` 的测试令牌。仅在受控环境开启 `docs`。
 
 ```sh
-java -jar target/build-examples/java-common-examples-0.1.0-SNAPSHOT.jar "--spring.profiles.active=transaction-demo,docs"
+java -jar target/build-examples/java-common-examples-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ "--spring.profiles.active=transaction-demo,docs"
 ```
 
-共用演示库的迁移序列为 Agent V1、商品 V2、[订单与库存 V3](src/main/resources/db/examples/transaction/V3__create_demo_orders.sql)。单独启用交易时不注册其他示例的接口。正式构建不包含这些迁移。回退时切回旧产物和原 profile，保留演示数据及 Flyway 历史，不删除已执行的迁移。
+共用演示库的迁移序列为 Agent V1、商品 V2、[订单与库存 V3](src/main/resources/db/examples/transaction/V3__create_demo_orders.sql)。单独启用交易时不注册其他示例的接口。正式构建不包含这些迁移。订单状态通过[类型处理器](src/main/java/com/example/platform/modules/transactiondemo/mapper/OrderStatusTypeHandler.java)读写稳定码 `PLACED`、`CANCELLED`、`COMPLETED`，未知码拒绝读取。回退时切回旧产物和原 profile，保留演示数据及 Flyway 历史，不删除已执行的迁移。
 
 在空演示库完成迁移后，手动准备两件库存，避免应用启动时重复补货。
 

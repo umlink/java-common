@@ -1,9 +1,9 @@
 # Agent 幂等创建示例
 
-在 `backend/` 执行 `sh ./mvnw -Pexamples clean package`。使用 JDK 21 和专用 MySQL 数据库，设置以下环境变量后执行：
+先核对[示例数据库隔离](../../../docs/rule/infrastructure.md#示例数据库隔离)，在 `backend/` 执行 `sh ./mvnw -Pexamples clean package`。使用 JDK 21 和专用 MySQL 数据库，设置以下环境变量后执行：
 
 ```sh
-java -jar target/build-examples/java-common-examples-0.1.0-SNAPSHOT.jar --spring.profiles.active=agent,docs
+java -jar target/build-examples/java-common-examples-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ --spring.profiles.active=agent,docs
 ```
 
 | 环境变量 | 用途 |

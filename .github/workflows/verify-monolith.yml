@@ -41,7 +41,7 @@ jobs:
         run: |
           sh ./mvnw -B -ntp clean verify
           jar tf target/build/*.jar > "$RUNNER_TEMP/classes.txt"
-          if grep -E '^BOOT-INF/classes/(examples/|db/examples/|com/example/platform/modules/(agentdemo|productdemo|transactiondemo)/)' "$RUNNER_TEMP/classes.txt"; then
+          if grep -E '^BOOT-INF/classes/(examples/|db/examples/|com/example/platform/(infrastructure/examples|modules/(agentdemo|productdemo|transactiondemo))/)' "$RUNNER_TEMP/classes.txt"; then
             echo "Unexpected example in production JAR"
             exit 1
           fi
@@ -68,4 +68,16 @@ jobs:
           # Unreachable deployment settings must not redirect test migrations or writes.
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:1/conflict_test
           SPRING_FLYWAY_URL: jdbc:mysql://127.0.0.1:1/conflict_test
+          JAVA_TOOL_OPTIONS: >-
+            -Dspring.datasource.hikari.jdbc-url=jdbc:mysql://127.0.0.1:1/conflict_test
+            -Dspring.flyway.url=jdbc:mysql://127.0.0.1:1/conflict_test
         run: sh ./mvnw -B -ntp -Pexamples,mysql-it clean verify
+      - name: Check independent example removal
+        run: |
+          for demo in examples/*-demo; do
+            [ -d "$demo" ] || continue
+            work=$(mktemp -d "$RUNNER_TEMP/trim.XXXXXXXX")
+            cp -R .mvn mvnw pom.xml src examples "$work/"
+            mv "$work/$demo" "$work/removed"
+            (cd "$work" && sh ./mvnw -B -ntp -Pexamples -Dtest=ExampleCompositionTest clean test)
+          done

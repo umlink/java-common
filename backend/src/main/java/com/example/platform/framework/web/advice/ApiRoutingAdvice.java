@@ -28,13 +28,14 @@ public class ApiRoutingAdvice {
     }
 
     @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
-    public ResponseEntity<Void> notAcceptable(HttpMediaTypeNotAcceptableException error,
-                                              HttpServletRequest request) throws HttpMediaTypeNotAcceptableException {
+    public void notAcceptable(HttpMediaTypeNotAcceptableException error, HttpServletRequest request,
+                              HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
         if (!isApiRequest(request)) {
             throw error;
         }
-        // A JSON error body would fail the same negotiation. Keep the original status and headers.
-        return ResponseEntity.status(error.getStatusCode()).headers(error.getHeaders()).build();
+        // Even ResponseEntity<Void> makes MVC negotiate the rejected Accept header again.
+        response.setStatus(error.getStatusCode().value());
+        error.getHeaders().forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

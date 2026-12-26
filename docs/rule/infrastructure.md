@@ -2,11 +2,19 @@
 
 ## 配置与迁移
 
-- 驱动、starter 和客户端在[根 POM](../../backend/pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配放在对应业务包。
+- 驱动、starter 和客户端在[根 POM](../../backend/pom.xml) 声明，版本由父 BOM 与项目统一管理。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时[检查端点及客户端 Bean](../../backend/src/main/java/com/example/platform/infrastructure/InfrastructureSettings.java)，不触发客户端初始化。Redis 默认使用 Lettuce。设置 `platform.storage.enabled=true` 时须有内置 S3 或自定义 `ObjectStorage`。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配放在对应业务包。
 - 正式迁移放入 `backend/src/main/resources/db/migration/<业务>/`，由 `persistence` 统一加载。同一数据库全局分配版本号，业务开关不能改变已执行的迁移历史。示例使用专用数据库及 `db/examples/`，禁止把示例迁移复制到正式库。已执行脚本不可重写，修正通过新版本进行。
 - 同进程共享连接由部署配置统一绑定。多个业务包共用数据源时，不要让后加载的业务 YAML 覆盖其他模块的连接、迁移位置或 XML 配置。
 - 优先复用 Spring 管理的连接池和客户端。确需多个连接池或客户端时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
 - [基础设施过滤器](../../backend/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)按 profile 控制 Boot 自动配置。通过 Boot 自动配置类获取相关包名。[装配测试](../../backend/src/test/java/com/example/platform/infrastructure/InfrastructureProfilesTest.java)读取相关模块实际声明的自动配置，验证停用时全部排除，并检查单独启用和缺少端点的行为。升级 Boot 时仍需核对是否拆出了新的依赖模块。
+
+## 示例数据库隔离
+
+示例使用专用空库和仅限该库的账号。按各示例的启动命令用 `--spring.config.location=classpath:/` 隔离工作目录里的部署配置。正式包不含[示例校验](../../backend/examples/src/main/java/com/example/platform/infrastructure/examples/ExampleDatabaseConfig.java)。
+
+- 商品或交易启用时必须设置 `DEMO_DB_URL`，包含 Agent 的组合也使用同一地址。单独运行 Agent 时设置 `AGENT_DB_URL`。仅为兼容旧部署，单独启用 Agent 且未设置该变量时沿用 `spring.datasource.url`，升级前核对指向的库。
+- 数据源、显式的 Hikari JDBC 地址和 Flyway 地址须与示例地址一致。使用 JDBC 路径指定库名，驱动解析出的实际库名必须与路径相同。应用和迁移账号、池大小及超时可独立调整。
+- 示例模式不接受 JNDI、替换数据源实现、Hikari 或 Flyway 的额外驱动属性、catalog、schema 与初始化 SQL。遇到冲突先检查环境变量、JVM 参数和外部配置。不要关闭迁移校验或删除历史表。
 
 ## 测试配置隔离
 

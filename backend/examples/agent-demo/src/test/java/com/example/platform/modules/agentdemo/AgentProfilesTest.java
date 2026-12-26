@@ -14,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AgentProfilesTest {
     private static final String AGENT_MAPPER = AgentMapper.class.getName();
+    private static final String PRODUCT_MAPPER = "com.example.platform.modules.productdemo.mapper.ProductMapper";
     private final WebApplicationContextRunner admin = new WebApplicationContextRunner()
             .withInitializer(IsolatedTestContextLoader::loadConfig)
             .withUserConfiguration(PlatformApplication.class);
@@ -46,8 +47,12 @@ class AgentProfilesTest {
                 "agent.security.audience=agent-api", "agent.security.jwk-set-uri=https://issuer.example.test/keys")
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(AgentMapper.class)
-                            .hasSingleBean(SqlSessionFactory.class).hasSingleBean(MybatisPlusInterceptor.class);
+                            .hasSingleBean(SqlSessionFactory.class).hasSingleBean(MybatisPlusInterceptor.class)
+                            .doesNotHaveBean("productDemoController").doesNotHaveBean(PRODUCT_MAPPER);
+                    assertThat(context.getEnvironment().getProperty("spring.flyway.locations"))
+                            .isEqualTo("classpath:db/examples/agent");
                     var configuration = context.getBean(SqlSessionFactory.class).getConfiguration();
+                    assertThat(configuration.hasStatement(PRODUCT_MAPPER + ".list")).isFalse();
                     assertThat(configuration.hasStatement(AGENT_MAPPER + ".createOrKeep")).isTrue();
                     assertThat(configuration.hasStatement(AGENT_MAPPER + ".findCreation")).isTrue();
                     assertThat(configuration.getInterceptors()).containsExactly(context.getBean(MybatisPlusInterceptor.class));

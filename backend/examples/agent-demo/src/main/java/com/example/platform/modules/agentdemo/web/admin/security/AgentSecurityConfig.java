@@ -15,15 +15,14 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
 
-@Configuration(proxyBeanMethods = false)
+@Configuration(value = "agentDemoSecurityConfig", proxyBeanMethods = false)
 @Profile(AgentDemoModule.PROFILE)
 class AgentSecurityConfig {
     @Bean
     @Order(1)
-    SecurityFilterChain agentSecurity(HttpSecurity http, @Qualifier("adminJwtDecoder") JwtDecoder decoder,
-                                      BearerErrorHandler errors, @Value(ApiPaths.ROOT) String root,
-                                      @Value(AgentRoutes.SEGMENT) String segment,
-                                      @Value(AgentRoutes.ADMIN_AGENTS) String path) {
+    SecurityFilterChain agentDemoSecurity(HttpSecurity http, @Qualifier("adminJwtDecoder") JwtDecoder decoder,
+            BearerErrorHandler errors, @Value(ApiPaths.ROOT) String root, @Value(AgentRoutes.SEGMENT) String segment,
+            @Value(AgentRoutes.ADMIN_AGENTS) String path) {
         ApiPaths.requireLiteral(root, segment);
         ApiSecurityConfig.bearer(http, errors, decoder)
                 .securityMatcher(path)

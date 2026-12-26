@@ -1,14 +1,18 @@
 package com.example.platform.modules.transactiondemo;
 
 import com.example.platform.modules.transactiondemo.domain.Buyer;
+import com.example.platform.modules.transactiondemo.domain.Order;
 import com.example.platform.modules.transactiondemo.domain.OrderIntent;
 import com.example.platform.modules.transactiondemo.mapper.InventoryMapper;
+import com.example.platform.modules.transactiondemo.mapper.OrderStatusTypeHandler;
 import com.example.platform.modules.transactiondemo.service.OrderService;
 import com.example.platform.support.ExampleIntegrationSupport;
 import com.example.platform.support.TestIssuer;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.ActiveProfiles;
@@ -45,6 +49,9 @@ class OrderContractIT extends ExampleIntegrationSupport {
     @Test
     void cancellationRestoresOnceAndReplayingCreationKeepsOriginalIdentity() throws Exception {
         String id = place();
+        assertThat(sessions.getConfiguration().getTypeHandlerRegistry().getTypeHandler(Order.Status.class))
+                .isInstanceOf(OrderStatusTypeHandler.class);
+        assertThat(storedStatus(id)).isEqualTo("PLACED");
         assertThat(available()).isZero();
         mvc.perform(request("1")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
@@ -56,6 +63,7 @@ class OrderContractIT extends ExampleIntegrationSupport {
         }
         mvc.perform(action(id, "complete")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("STATE_CONFLICT"));
+        assertThat(storedStatus(id)).isEqualTo("CANCELLED");
         assertThat(place()).isEqualTo(id);
         assertThat(available()).isEqualTo(2);
     }
@@ -68,6 +76,7 @@ class OrderContractIT extends ExampleIntegrationSupport {
         mvc.perform(action(id, "complete")).andExpect(status().isOk());
         mvc.perform(action(id, "complete")).andExpect(status().isOk());
         mvc.perform(action(id, "cancel")).andExpect(status().isConflict());
+        assertThat(storedStatus(id)).isEqualTo("COMPLETED");
         assertThat(available()).isZero();
     }
 
@@ -102,16 +111,37 @@ class OrderContractIT extends ExampleIntegrationSupport {
         assertThat(available()).isZero();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json;q=0, */*", "application/json;charset=GBK"})
+    void rejectedRepresentationCannotReserveReleaseOrComplete(String accept) throws Exception {
+        mvc.perform(request("2").accept(accept)).andExpect(status().isNotAcceptable());
+        assertThat(orderCount()).isZero();
+        assertThat(available()).isEqualTo(2);
+        String id = place();
+        mvc.perform(action(id, "complete").accept(accept)).andExpect(status().isNotAcceptable());
+        mvc.perform(action(id, "cancel").accept(accept)).andExpect(status().isNotAcceptable());
+        assertThat(available()).isZero();
+        mvc.perform(action(id, "cancel")).andExpect(status().isOk());
+        assertThat(available()).isEqualTo(2);
+    }
+
     @Test
     void publishesCreationAndBothConflictCodes() throws Exception {
         String operation = "$.paths['" + PATH + "'].post";
+        String quantity = "$.components.schemas.DemoPlaceOrderRequest.properties.quantity";
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(operation + ".requestBody.content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/DemoPlaceOrderRequest"))
+                .andExpect(jsonPath(quantity + ".type").value("integer"))
+                .andExpect(jsonPath(quantity + ".minimum").value(1))
+                .andExpect(jsonPath(quantity + ".maximum").value(2147483647))
                 .andExpect(jsonPath(operation + ".responses['201']").exists())
                 .andExpect(jsonPath(operation + ".responses['200']").doesNotHaveJsonPath())
                 .andExpect(jsonPath(operation + ".responses['409'].description", containsString("STATE_CONFLICT")))
                 .andExpect(jsonPath(operation + ".responses['409'].description", containsString("IDEMPOTENCY_KEY_REUSED")))
                 .andExpect(jsonPath(operation + ".parameters.length()").value(1))
-                .andExpect(jsonPath(operation + ".parameters[0].name").value("Idempotency-Key"));
+                .andExpect(jsonPath(operation + ".parameters[0].name").value("Idempotency-Key"))
+                .andExpect(jsonPath(operation + ".parameters[0].schema.pattern").value("^[a-zA-Z0-9._:-]{1,100}$"));
     }
 
     private String place() throws Exception {
@@ -129,6 +159,10 @@ class OrderContractIT extends ExampleIntegrationSupport {
 
     private MockHttpServletRequestBuilder action(String id, String action) {
         return post(PATH + "/" + id + "/" + action).header("Authorization", owner);
+    }
+
+    private String storedStatus(String id) {
+        return sql.queryForObject("SELECT status FROM demo_order WHERE id = ?", String.class, id);
     }
 
     private int available() {

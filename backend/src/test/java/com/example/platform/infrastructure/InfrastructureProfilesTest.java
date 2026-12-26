@@ -2,6 +2,8 @@ package com.example.platform.infrastructure;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import com.example.platform.IsolatedTestContextLoader;
+import com.example.platform.infrastructure.storage.ObjectStorage;
+import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -24,6 +26,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mock.env.MockEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class InfrastructureProfilesTest {
     // Exercise each client with only the supplied properties, without application or deployment YAML.
@@ -67,6 +70,36 @@ class InfrastructureProfilesTest {
         runner.withPropertyValues("spring.profiles.active=" + profile).run(context ->
                 assertThat(context.getStartupFailure()).hasStackTraceContaining("Configure an explicit endpoint:")
                         .hasStackTraceContaining(key));
+    }
+
+    @Test
+    void persistencePoolDefaultsFitTheContainerReadinessTimeout() {
+        new ApplicationContextRunner().withInitializer(IsolatedTestContextLoader::loadConfig)
+                .withUserConfiguration(TestApplication.class)
+                .withPropertyValues("spring.profiles.active=persistence", "spring.flyway.enabled=false",
+                        "spring.datasource.url=jdbc:mysql://localhost:1/test")
+                .run(context -> {
+                    var pool = context.getBean(HikariDataSource.class);
+                    assertThat(pool.getConnectionTimeout()).isEqualTo(2000);
+                    assertThat(pool.getValidationTimeout()).isEqualTo(1000);
+                });
+    }
+
+    @Test
+    void missingRedisDriverFailsBeforeServingTraffic() {
+        runner.withPropertyValues("spring.profiles.active=redis", "spring.data.redis.host=localhost",
+                "spring.data.redis.client-type=jedis").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining("RedisConnectionFactory"));
+    }
+
+    @Test
+    void enabledStorageRequiresAnImplementationAndAcceptsAReplacement() {
+        runner.withPropertyValues("platform.storage.enabled=1").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining("ObjectStorage"));
+        var replacement = mock(ObjectStorage.class);
+        runner.withPropertyValues("platform.storage.enabled=true")
+                .withBean(ObjectStorage.class, () -> replacement)
+                .run(context -> assertThat(context.getBean(ObjectStorage.class)).isSameAs(replacement));
     }
 
     @ParameterizedTest

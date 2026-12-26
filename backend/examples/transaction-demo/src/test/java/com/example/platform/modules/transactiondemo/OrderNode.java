@@ -42,12 +42,10 @@ final class OrderNode implements AutoCloseable {
         IsolatedTestContextLoader.isolate(environment);
         TestPropertyValues.of(
                 "spring.profiles.active=transaction-demo",
-                "spring.datasource.url=" + databaseUrl(),
-                "spring.datasource.username=" + required("AGENT_TEST_DB_USERNAME"),
-                "spring.datasource.password=" + required("AGENT_TEST_DB_PASSWORD"),
+                "DEMO_DB_URL=" + databaseUrl(),
+                "DEMO_DB_USERNAME=" + required("AGENT_TEST_DB_USERNAME"),
+                "DEMO_DB_PASSWORD=" + required("AGENT_TEST_DB_PASSWORD"),
                 "spring.datasource.hikari.maximum-pool-size=2",
-                "spring.datasource.hikari.connection-timeout=2000",
-                "spring.datasource.hikari.validation-timeout=1000",
                 "admin.security.issuer=" + TestIssuer.ISSUER,
                 "admin.security.audience=" + TestIssuer.AUDIENCE,
                 "admin.security.jwk-set-uri=" + issuer.keysUrl(),

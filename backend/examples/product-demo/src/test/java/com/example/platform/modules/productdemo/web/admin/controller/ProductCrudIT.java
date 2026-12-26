@@ -20,7 +20,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@ActiveProfiles({"agent", "product-demo", "docs"})
+@ActiveProfiles({"product-demo", "docs"})
 class ProductCrudIT extends ExampleIntegrationSupport {
     private static final String PRODUCTS = "/api/product/admin/products";
     private static final String ITEM = PRODUCTS + "/BOOK-1";
@@ -129,10 +129,10 @@ class ProductCrudIT extends ExampleIntegrationSupport {
     }
 
     @Test
-    void openApiIncludesBothModulesAndOnlyPublicInputs() throws Exception {
+    void openApiIncludesOnlyPublicInputs() throws Exception {
         var response = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
-        var paths = json.readTree(response.getContentAsByteArray()).path("paths");
-        assertThat(paths.has("/api/agent/admin/agents")).isTrue();
+        var spec = json.readTree(response.getContentAsByteArray());
+        var paths = spec.path("paths");
         var create = paths.path(PRODUCTS + "/{sku}").path("post");
         assertThat(create.path("parameters").size()).isOne();
         assertThat(create.at("/parameters/0/name").asString()).isEqualTo("sku");
@@ -143,6 +143,12 @@ class ProductCrudIT extends ExampleIntegrationSupport {
                 .contains("200", "400", "401", "403").doesNotContain("409", "415");
         assertThat(paths.path(PRODUCTS + "/{sku}/delete").at("/post/responses").has("404")).isTrue();
         assertThat(paths.path(PRODUCTS + "/{sku}/update").has("post")).isTrue();
+        assertThat(create.at("/requestBody/content/application~1json/schema/$ref").asString())
+                .isEqualTo("#/components/schemas/DemoProductRequest");
+        var price = spec.at("/components/schemas/DemoProductRequest/properties/priceCents");
+        assertThat(price.path("type").asString()).isEqualTo("integer");
+        assertThat(price.path("minimum").intValue()).isZero();
+        assertThat(price.path("maximum").intValue()).isEqualTo(2147483647);
     }
 
     private String access(String subject, String scope) throws Exception {
