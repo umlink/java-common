@@ -4,6 +4,7 @@ services:
       context: ../backend
       args:
         APP_MODULE: platform-admin
+        ADMIN_MYSQL_ONLY: "${ADMIN_MYSQL_ONLY:-false}"
     stop_grace_period: 45s
     ports:
       - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-8080}:8080"

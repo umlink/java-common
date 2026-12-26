@@ -20,7 +20,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@ActiveProfiles({"agent", "product-demo", "docs"})
+@ActiveProfiles({"product-demo", "docs"})
 class ProductCrudIT extends AdminIntegrationSupport {
     private static final String PRODUCTS = "/api/product/admin/products";
     private static final String ITEM = PRODUCTS + "/BOOK-1";
@@ -126,10 +126,10 @@ class ProductCrudIT extends AdminIntegrationSupport {
     }
 
     @Test
-    void openApiIncludesBothModulesAndOnlyPublicInputs() throws Exception {
+    void openApiIncludesOnlyPublicInputs() throws Exception {
         var response = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
         var paths = json.readTree(response.getContentAsByteArray()).path("paths");
-        assertThat(paths.has("/api/agent/admin/agents")).isTrue();
+        assertThat(paths.has("/api/agent/admin/agents")).isFalse();
         var create = paths.path(PRODUCTS + "/{sku}").path("post");
         assertThat(create.path("parameters").size()).isOne();
         assertThat(create.at("/parameters/0/name").asString()).isEqualTo("sku");

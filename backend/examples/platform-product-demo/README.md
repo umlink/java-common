@@ -4,7 +4,7 @@
 
 示例默认关闭，使用独立的 MySQL 8.4 演示库。商品归属来自已验证的 JWT 签发方和主体。每人可以使用相同的商品编码，编码区分大小写，允许 1 至 32 个英文字母、数字、下划线或连字符。
 
-**最快体验**。准备[专用测试库变量](../../../README.md#mysql-集成测试)，在 `backend/` 运行以下命令。测试自动生成临时签名密钥和令牌，通过 Spring MVC 和 MySQL 执行完整流程，无需外部登录服务。测试会迁移 Agent 和商品表，商品样本随事务回滚。
+**最快体验**。准备[专用测试库变量](../../../README.md#mysql-集成测试)，在 `backend/` 运行以下命令。测试自动生成临时签名密钥和令牌，通过 Spring MVC 和 MySQL 执行完整流程，无需外部登录服务。测试只启用商品接口及文档。默认仓库会执行 Agent V1 和商品 V2，移除 Agent 的新项目仅执行商品 V2，商品样本随事务回滚。
 
 ```powershell
 .\mvnw.cmd -pl applications/platform-admin -am "-Pproduct-demo,mysql-it" "-Dit.test=ProductCrudIT" clean verify
@@ -21,7 +21,7 @@ sh ./mvnw -Pproduct-demo -pl applications/platform-admin -am clean package
 java -jar applications/platform-admin/target-demo/platform-admin-demo-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ --spring.profiles.active=product-demo,docs --server.address=127.0.0.1
 ```
 
-Windows 将 `sh ./mvnw` 换成 `.\mvnw.cmd`。商品示例库会按顺序执行 V1 和 V2，方便在同一演示库启用 Agent。旧库先核对[迁移范围](../../../README.md#admin-数据库迁移)。
+Windows 将 `sh ./mvnw` 换成 `.\mvnw.cmd`。使用已有演示库前先核对[迁移范围和历史脚本](../../../README.md#admin-数据库迁移)。
 
 ## 调用接口
 

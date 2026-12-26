@@ -10,7 +10,7 @@
 java -jar applications/platform-admin/target-transaction-demo/platform-admin-transaction-demo-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ "--spring.profiles.active=transaction-demo,docs"
 ```
 
-使用全新的专用演示库。交易示例构建执行 Agent V1 和[订单与库存 V2.1](src/main/resources/db/examples/transactiondemo/V2_1__create_demo_orders.sql)。同时构建商品时还按版本顺序加载商品 V2，路由仍需分别启用。联合构建使用 `"-Pproduct-demo,transaction-demo"`，产物见[构建矩阵](../../../README.md#构建与启动)。如需在已执行 V2.1 的纯交易库新增 V2，改用新演示库按序迁移，保留旧库供回退。正式应用不使用演示库。
+使用全新的专用演示库。默认仓库的交易示例构建执行 Agent V1 和[订单与库存 V2.1](src/main/resources/db/examples/transactiondemo/V2_1__create_demo_orders.sql)。从模板移除 Agent 后，新库无需 V1。同时构建商品时还按版本顺序加载商品 V2，路由仍需分别启用。联合构建使用 `"-Pproduct-demo,transaction-demo"`，产物见[构建矩阵](../../../README.md#构建与启动)。如需在已执行 V2.1 的纯交易库新增 V2，改用新演示库按序迁移，保留旧库供回退。正式应用不使用演示库。
 
 在空演示库完成迁移后，手动准备两件库存，避免应用启动时重复补货。
 

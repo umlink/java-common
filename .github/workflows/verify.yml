@@ -45,8 +45,13 @@ jobs:
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:1/conflict_test
           SPRING_FLYWAY_URL: jdbc:mysql://127.0.0.1:1/conflict_test
         run: |
+          demos=$(python3 ../scripts/verify-modularity.py --demo-profiles)
           sh ./mvnw -B -ntp clean verify
-          sh ./mvnw -B -ntp -Pproduct-demo,transaction-demo,h5-middleware verify
+          if [ -n "$demos" ]; then
+            sh ./mvnw -B -ntp "-P$demos,h5-middleware" verify
+          else
+            sh ./mvnw -B -ntp -Ph5-middleware -pl applications/platform-h5 -am verify
+          fi
           jar tf applications/platform-admin/target/*.jar > "$RUNNER_TEMP/admin.txt"
           jar tf applications/platform-h5/target/*.jar > "$RUNNER_TEMP/h5.txt"
           if grep -E 'BOOT-INF/lib/platform-(product|transaction)-demo-' "$RUNNER_TEMP/admin.txt" "$RUNNER_TEMP/h5.txt"; then
@@ -59,13 +64,14 @@ jobs:
           fi
           jar tf applications/platform-h5/target-middleware/*.jar > "$RUNNER_TEMP/h5-middleware.txt"
           grep -q 'BOOT-INF/lib/platform-storage-' "$RUNNER_TEMP/h5-middleware.txt"
+      - name: Verify independent client selections and removal of Agent
+        run: python3 scripts/verify-modularity.py
       - uses: actions/upload-artifact@v4
         with:
           name: jacoco-reports
           path: |
-            backend/applications/platform-admin/target/site/jacoco-aggregate/
+            backend/applications/platform-admin/target*/site/jacoco-aggregate/
             backend/applications/platform-h5/target/site/jacoco-aggregate/
-            backend/applications/platform-admin/target-demo-transaction-demo/site/jacoco-aggregate/
             backend/applications/platform-h5/target-middleware/site/jacoco-aggregate/
           if-no-files-found: error
 

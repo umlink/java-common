@@ -4,15 +4,31 @@ WORKDIR /workspace
 COPY . .
 ARG APP_MODULE=platform-admin
 ARG H5_MIDDLEWARE=false
-RUN --mount=type=cache,target=/root/.m2,sharing=locked \
-    case "$APP_MODULE" in platform-admin|platform-h5) ;; *) echo "Unknown application: $APP_MODULE" >&2; exit 1 ;; esac && \
-    case "$APP_MODULE:$H5_MIDDLEWARE" in \
-        platform-h5:true) output=target-middleware; set -- -Ph5-middleware ;; \
-        *:false) output=target; set -- ;; \
-        *) echo "Invalid H5_MIDDLEWARE for $APP_MODULE" >&2; exit 1 ;; \
-    esac && \
-    sh ./mvnw -B -ntp -pl "applications/$APP_MODULE" -am "$@" -DskipTests package && \
-    cp "applications/$APP_MODULE/$output"/*.jar /application.jar
+ARG ADMIN_MYSQL_ONLY=false
+RUN --mount=type=cache,target=/root/.m2,sharing=locked <<'BUILD'
+set -eu
+output=target
+set --
+case "$APP_MODULE:$ADMIN_MYSQL_ONLY:$H5_MIDDLEWARE" in
+    platform-admin:false:false|platform-h5:false:false) ;;
+    platform-admin:true:false) output=target-mysql; set -- -Dadmin.mysql-only ;;
+    platform-h5:false:true) output=target-middleware; set -- -Ph5-middleware ;;
+    platform-h5:false:*)
+        # Canonical order matches the Maven output suffix, independent of input order.
+        profiles=
+        for client in mysql redis elasticsearch storage; do
+            case ",$H5_MIDDLEWARE," in
+                *",$client,"*) profiles="$profiles,h5-$client"; output="$output-$client" ;;
+            esac
+        done
+        echo "$H5_MIDDLEWARE" | grep -Eq '^(mysql|redis|elasticsearch|storage)(,(mysql|redis|elasticsearch|storage))*$' || exit 1
+        set -- "-P${profiles#,}"
+        ;;
+    *) echo "Invalid application or middleware selection" >&2; exit 1 ;;
+esac
+sh ./mvnw -B -ntp -pl "applications/$APP_MODULE" -am "$@" -DskipTests package
+cp "applications/$APP_MODULE/$output"/*.jar /application.jar
+BUILD
 
 FROM eclipse-temurin:21-jre-noble
 WORKDIR /app

@@ -13,4 +13,4 @@ spring:
     username: ${DEMO_DB_USERNAME:}
     password: ${DEMO_DB_PASSWORD:}
   flyway:
-    locations: classpath:db/migration/agent,classpath:db/examples/productdemo
+    locations: classpath:db/migration,classpath:db/examples/productdemo

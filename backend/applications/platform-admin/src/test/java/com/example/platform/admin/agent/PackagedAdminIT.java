@@ -1,6 +1,7 @@
-package com.example.platform.admin;
+package com.example.platform.admin.agent;
 
-import com.example.platform.admin.agent.AgentIntegrationSupport;
+import com.example.platform.admin.PackagedAdminServer;
+import com.example.platform.admin.TestJwksServer;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -22,7 +23,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PackagedAdminIT extends AgentIntegrationSupport {
     @Autowired TestJwksServer jwks;
 
-    private Map<String, String> serverEnvironment() {
+    private Map<String, String> serverEnvironment(Path workingDirectory) throws Exception {
+        Path config = Files.createDirectory(workingDirectory.resolve("config"));
+        Files.writeString(config.resolve("application.yml"), """
+                spring:
+                  profiles:
+                    active: [agent]
+                admin:
+                  security:
+                    read-timeout: 750ms
+                agent:
+                  security:
+                    allow-http-loopback: true
+                platform:
+                  api:
+                    prefix: /edge
+                    modules:
+                      agent: assistants
+                """);
+
         return Map.of(
                 "AGENT_DB_URL", required("AGENT_TEST_DB_URL"),
                 "AGENT_DB_USERNAME", required("AGENT_TEST_DB_USERNAME"),
@@ -34,7 +53,7 @@ class PackagedAdminIT extends AgentIntegrationSupport {
 
     @Test
     void unavailableDatabasePreventsStartup(@TempDir Path directory) throws Exception {
-        var environment = new HashMap<>(serverEnvironment());
+        var environment = new HashMap<>(serverEnvironment(directory));
         environment.put("AGENT_DB_URL", "jdbc:mysql://127.0.0.1:1/unavailable_test?connectTimeout=1000");
         PackagedAdminServer.assertStartupFailure(directory, environment, "CommunicationsException");
     }
@@ -44,14 +63,14 @@ class PackagedAdminIT extends AgentIntegrationSupport {
         // Compare against the applied migration without altering the test database's schema or history.
         Path migrations = Files.createDirectory(directory.resolve("migrations"));
         Files.writeString(migrations.resolve("V1__create_agent.sql"), "SELECT 1;");
-        var environment = new HashMap<>(serverEnvironment());
+        var environment = new HashMap<>(serverEnvironment(directory));
         environment.put("SPRING_FLYWAY_LOCATIONS", "filesystem:" + migrations);
         PackagedAdminServer.assertStartupFailure(directory, environment, "Migration checksum mismatch");
     }
 
     @Test
     void packagedAdminUsesExternalPrefixAndTheSameDatabaseContract(@TempDir Path workingDirectory) throws Exception {
-        try (var server = new PackagedAdminServer(workingDirectory, serverEnvironment());
+        try (var server = new PackagedAdminServer(workingDirectory, serverEnvironment(workingDirectory));
              var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             URI base = server.awaitAddress();
             var health = HttpRequest.newBuilder(base.resolve("/actuator/health/readiness"))

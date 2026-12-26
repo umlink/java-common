@@ -71,10 +71,16 @@ for app in admin h5; do
     stop "$app"
 done
 
-cat >"$tmp/config/admin/application.yml" <<'YAML'
+business=admin-business
+security=admin
+if [ -f backend/modules/platform-agent/pom.xml ]; then
+    business=agent
+    security=agent
+fi
+cat >"$tmp/config/admin/application.yml" <<YAML
 spring:
   profiles:
-    active: [agent, docs]
+    active: [$business, docs]
   datasource:
     url: jdbc:mysql://mysql:3306/containers_test
     username: fixture
@@ -82,7 +88,7 @@ spring:
     hikari:
       connection-timeout: 2000
       validation-timeout: 1000
-agent:
+$security:
   security:
     issuer: https://issuer.example.test
     audience: agent-api
@@ -103,9 +109,18 @@ fi
 stop h5
 compose up -d --wait --wait-timeout 150 mysql
 boot admin
-docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs | grep -q '"/check/agent/admin/agents"'
-compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
-    -e 'SELECT id FROM agent LIMIT 1; SELECT version FROM flyway_schema_history WHERE success' | grep -qx 1
+admin_docs=$(docker exec "$container" curl -fsS http://127.0.0.1:8080/v3/api-docs)
+printf '%s\n' "$admin_docs" | grep -q '"openapi"'
+if [ "$business" = agent ]; then
+    printf '%s\n' "$admin_docs" | grep -q '"/check/agent/admin/agents"'
+    compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
+        -e 'SELECT id FROM agent LIMIT 1; SELECT version FROM flyway_schema_history WHERE success' | grep -qx 1
+else
+    if printf '%s\n' "$admin_docs" | grep -q '"/check/agent/'; then exit 1; fi
+    tables=$(compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
+        -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='agent'")
+    [ "$tables" = 0 ]
+fi
 demo_tables=$(compose exec -T -e MYSQL_PWD=fixture mysql mysql -ufixture -BN containers_test \
     -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('demo_product','demo_order','demo_inventory')")
 [ "$demo_tables" = 0 ]

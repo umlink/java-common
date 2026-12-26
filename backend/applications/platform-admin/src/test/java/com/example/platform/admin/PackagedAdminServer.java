@@ -13,33 +13,16 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Owns the child JVM and its output pipe for the packaged-JAR integration test. */
-final class PackagedAdminServer implements AutoCloseable {
+public final class PackagedAdminServer implements AutoCloseable {
     private final Process app;
 
-    PackagedAdminServer(Path workingDirectory, Map<String, String> environment) throws IOException {
+    public PackagedAdminServer(Path workingDirectory, Map<String, String> environment) throws IOException {
         app = command(workingDirectory, environment).start();
     }
 
     private static ProcessBuilder command(Path workingDirectory, Map<String, String> environment) throws IOException {
         Path jar = Path.of(System.getProperty("admin.jar")).toAbsolutePath();
         assertThat(jar).isRegularFile();
-        Path config = Files.createDirectory(workingDirectory.resolve("config"));
-        Files.writeString(config.resolve("application.yml"), """
-                spring:
-                  profiles:
-                    active: [agent]
-                admin:
-                  security:
-                    read-timeout: 750ms
-                agent:
-                  security:
-                    allow-http-loopback: true
-                platform:
-                  api:
-                    prefix: /edge
-                    modules:
-                      agent: assistants
-                """);
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         // The isolated environment has no TEMP. Use the test directory and honor the build's JDK socket path.
         String temp = workingDirectory.toAbsolutePath().toString();
@@ -53,7 +36,7 @@ final class PackagedAdminServer implements AutoCloseable {
         return builder.redirectErrorStream(true);
     }
 
-    static void assertStartupFailure(Path directory, Map<String, String> environment, String reason) throws Exception {
+    public static void assertStartupFailure(Path directory, Map<String, String> environment, String reason) throws Exception {
         Path output = directory.resolve("startup.log");
         var process = command(directory, environment).redirectOutput(output.toFile()).start();
         try {
@@ -67,7 +50,7 @@ final class PackagedAdminServer implements AutoCloseable {
         }
     }
 
-    URI awaitAddress() throws Exception {
+    public URI awaitAddress() throws Exception {
         // Read the port assigned by the OS and drain the pipe until exit so the child never blocks on logging.
         Pattern port = Pattern.compile("Tomcat started on port (\\d+)");
         var address = new CompletableFuture<URI>();

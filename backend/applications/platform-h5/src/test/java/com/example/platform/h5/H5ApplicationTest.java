@@ -2,9 +2,12 @@ package com.example.platform.h5;
 
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContext;
@@ -20,17 +23,44 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 class H5ApplicationTest {
+    @ParameterizedTest
+    @CsvSource({
+            "mysql,com.mysql.cj.jdbc.Driver,spring.datasource.url,jdbc:mysql://127.0.0.1:1/test,dataSource",
+            "redis,io.lettuce.core.RedisClient,spring.data.redis.host,127.0.0.1,stringRedisTemplate",
+            "elasticsearch,co.elastic.clients.elasticsearch.ElasticsearchClient,spring.elasticsearch.uris,http://127.0.0.1:1,elasticsearchClient"
+    })
+    void clientsRequireTheSelectedDependencyAndAnExplicitEndpoint(String profile, String client, String key,
+                                                                   String value, String bean) {
+        var runner = new WebApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer())
+                .withUserConfiguration(H5Application.class)
+                .withPropertyValues("spring.profiles.active=" + profile);
+        if (installed(client)) {
+            runner.withPropertyValues(key + "=").run(context -> assertThat(context.getStartupFailure())
+                    .hasStackTraceContaining("Configure an explicit endpoint:").hasStackTraceContaining(key));
+            runner.withPropertyValues(key + "=" + value).run(context ->
+                    assertThat(context).hasNotFailed().hasBean(bean));
+        } else {
+            runner.withPropertyValues(key + "=" + value).run(context ->
+                    assertThat(context.getStartupFailure()).hasStackTraceContaining(missing(profile)));
+        }
+    }
+
     @Test
-    void middlewareRequestsRequireBothTheDependencyAndAnEndpoint() {
-        boolean installed = ClassUtils.isPresent("com.example.platform.infrastructure.InfrastructureSettings",
-                H5Application.class.getClassLoader());
+    void storageRequiresItsOwnDependencyAndConfiguration() {
         var runner = new WebApplicationContextRunner().withUserConfiguration(H5Application.class);
-        runner.withPropertyValues("spring.profiles.active=mysql", "spring.datasource.url=").run(context ->
-                assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                        installed ? "Configure an explicit endpoint: spring.datasource.url" : "-Ph5-middleware"));
         runner.withPropertyValues("platform.storage.enabled=true", "platform.storage.endpoint=").run(context ->
                 assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                        installed ? "Storage requires HTTPS origins" : "-Ph5-middleware"));
+                        installed("com.example.platform.infrastructure.storage.ObjectStorage")
+                                ? "Storage requires HTTPS origins" : missing("storage")));
+    }
+
+    private static String missing(String feature) {
+        return installed("com.example.platform.infrastructure.InfrastructureSettings")
+                ? "Missing dependency for " + feature : "-Ph5-middleware";
+    }
+
+    private static boolean installed(String type) {
+        return ClassUtils.isPresent(type, H5ApplicationTest.class.getClassLoader());
     }
 
     @Test

@@ -19,7 +19,7 @@ public class H5Application {
         return factory -> {
             if (environment.matchesProfiles("mysql", "redis", "elasticsearch")
                     || environment.getProperty("platform.storage.enabled", Boolean.class, false)) {
-                throw new IllegalStateException("Build platform-h5 with -Ph5-middleware to use configured middleware");
+                throw new IllegalStateException("Missing middleware dependency. Build with the matching -Ph5-<client> or -Ph5-middleware");
             }
         };
     }

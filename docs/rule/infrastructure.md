@@ -2,11 +2,11 @@
 
 ## 配置与迁移
 
-- 两端共用的驱动、starter 和客户端归[基础设施 POM](../../backend/shared/platform-infrastructure/pom.xml)，优先由父 BOM 管理版本。MySQL、Redis、Elasticsearch 均按 profile 装配，启用时校验必需端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配依赖由使用方声明。
+- [基础设施模块](../../backend/shared/platform-infrastructure/pom.xml)负责装配过滤和启用检查，客户端依赖由[应用选择](../../README.md#构建与启动)，优先由父 BOM 管理版本。MySQL、Redis、Elasticsearch 按 profile 装配，启用时校验依赖与端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配依赖由使用方声明。
 - 启动应用选择业务 profile，统一管理共享连接和认证参数。业务模块维护 SQL、Mapper XML 和自身业务参数。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
-- 按物理数据库指定唯一迁移责任方、稳定的 `spring.flyway.locations` 和全局版本序列。新增模块在所属库的清单登记一次，避免按业务开关组合拼接路径。已发布迁移保留版本和校验和，升级前核对已有历史与新增表范围。按[升级与回退规则](consistency.md#数据库升级与回退)核对新旧版本。参见 [Admin 数据库迁移](../../README.md#admin-数据库迁移)。
+- 按物理数据库指定唯一迁移责任方、稳定的 `spring.flyway.locations` 和全局版本序列。当前 Admin 库统一扫描 `db/migration/`，只放该库的正式迁移，新增模块使用独立子目录。引入外部 JAR 时检查同路径资源，示例留在 `db/examples/`。已发布迁移保留版本和校验和，升级前核对已有历史与新增表范围。按[升级与回退规则](consistency.md#数据库升级与回退)核对新旧版本。参见 [Admin 数据库迁移](../../README.md#admin-数据库迁移)。
 - 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
-- 升级 Boot 或修改装配开关时，核对[客户端和仓库扫描的自动配置入口](../../backend/shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
+- 升级 Boot 或修改装配开关时，核对[客户端和仓库扫描的自动配置入口](../../backend/shared/platform-infrastructure/src/main/java/com/example/platform/infrastructure/InfrastructureImportFilter.java)，用[装配测试](../../backend/shared/platform-infrastructure/src/test/java/com/example/platform/infrastructure/InfrastructureProfilesTest.java)验证默认关闭、单独启用及启用时缺少端点的行为。
 
 ## 对象存储
 

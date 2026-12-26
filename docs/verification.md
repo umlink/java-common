@@ -7,12 +7,18 @@ Maven 命令在 `backend/` 下执行，Windows 下将 `sh ./mvnw` 换成 `.\mvnw
 | 验证 | 条件与命令 |
 | --- | --- |
 | 默认构建 | JDK 21，`sh ./mvnw clean verify`。无需中间件。 |
+| 交易领域规则 | `sh ./mvnw -Ptransaction-demo -pl examples/platform-transaction-demo -am test`。不连接数据库，覆盖状态转换、重放参数、数量及编码边界。 |
+| 依赖裁剪 | 从仓库根目录执行 `python3 scripts/verify-modularity.py`。在临时副本移除 Agent，先在没有 `examples/` 目录时构建 Admin，再复制保留的示例并运行其常规测试。检查仅 MySQL 的 Admin、四种单组件 H5 和 MySQL + Redis H5 的实际 JAR。 |
 | 集成验证 | 准备[专用 MySQL 测试库](../README.md#mysql-集成测试)，运行 `sh ./mvnw -Pmysql-it clean verify`。合并与发布使用 `CI=true` 校验 MySQL 8.4。 |
 | 容器验证 | Docker、BuildKit 和支持 `!reset` 和 `!override` 的 Compose，运行 `sh scripts/verify-containers.sh`。使用独立 Compose 项目、配置目录和临时 MySQL，不映射主机端口。结束后清理本次容器、卷和应用镜像。 |
 
-按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl applications/platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。[商品示例](../backend/examples/platform-product-demo/README.md)追加 Maven `-Pproduct-demo`，选择 `ProductCrudIT` 时同时开启 Agent 与商品，验证真实 JWT、分页、归属隔离和接口文档。完整验证时去掉筛选条件并从 `backend/` 构建全部模块。
+按[测试职责](rule/modules.md#按功能组织测试)定位问题时，可在设置好上述专用库变量后选择一个集成测试类。运行 `sh ./mvnw -pl applications/platform-admin -am -Pmysql-it -Dit.test=AgentRequestIT verify` 会执行 Admin 及其依赖的常规测试，并只选择请求校验这一组集成测试。将类名替换为 `AgentCreationIT`、`AgentAuthorizationIT`、`AgentPersistenceIT` 或 `PackagedAdminIT`，可分别检查创建与幂等、鉴权、持久化或打包启动。[商品示例](../backend/examples/platform-product-demo/README.md)追加 Maven `-Pproduct-demo`，选择 `ProductCrudIT` 时只开启商品接口和文档，验证真实 JWT、分页、归属隔离和接口文档。完整验证时去掉筛选条件并从 `backend/` 构建全部模块。
 
-[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先验证默认构建，再用 `"-Pproduct-demo,transaction-demo,h5-middleware"` 在未清理的工作目录验证两种示例、MySQL 和 H5 中间件。检查正式包不含示例、精简 H5 不含业务和中间件，随后验证两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
+[Verify 工作流](../.github/workflows/verify.yml)在面向 master 的 PR、master 推送或手动触发时运行。先验证默认构建，再在同一工作目录验证保留的示例和 `h5-middleware`。示例全部移除后，第二次构建只验证带中间件的 H5 及其依赖。检查正式包不含示例、精简 H5 不含业务和中间件，再验证[依赖裁剪](../scripts/verify-modularity.py)与两端镜像。Maven 步骤故意提供冲突的 Spring 数据源和 Flyway 地址，防止集成测试重新继承部署环境中的数据库设置。若要强制阻止检查失败的合并，在仓库规则中将 `application` 和 `containers` 设为必需检查。
+
+在仓库根目录执行 `python3 scripts/verify-modularity.py --demo-profiles` 可查看 CI 选择的示例。保留两个、仅商品、仅交易、全部移除时，应分别输出 `product-demo,transaction-demo`、`product-demo`、`transaction-demo`、空行。示例 POM 与后端、Admin 同名 profile 的存在情况不一致时，检查失败。按[独立移除业务](rule/modules.md#独立移除业务)同步清理注册。
+
+联合构建的集成测试共用专用测试库。执行交易迁移 V2.1 后，只加载 V1 或 V1、V2 的测试上下文可能提示库版本较新。核对 `flyway_schema_history` 和当前构建的脚本范围，确认各迁移成功、版本和校验和一致。正式库出现此提示时应先排查错误连接或部署版本，勿删除历史记录或关闭校验。
 
 JaCoCo 的 HTML 入口分别在 `applications/platform-admin/target/site/jacoco-aggregate/index.html` 和 `applications/platform-h5/target/site/jacoco-aggregate/index.html`。CI 还收集对应可选构建目录下的报告，统一归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
 
@@ -34,7 +40,7 @@ RUSTFS_ACCESS_KEY=fixture RUSTFS_SECRET_KEY=fixture-secret rustfs ./data
 
 使用上述专用测试库，运行 `sh ./mvnw -Pmysql-it -Dagent.baseline=true clean verify`。首次测量使用空库，复测保持相同的数据规模、JDK、机器负载与 MySQL 资源配置。
 
-[测量代码](../backend/applications/platform-admin/src/test/java/com/example/platform/admin/AgentCreationBaseline.java)复用打包后的 Admin、本地签名密钥与 HTTP 客户端。8 个工作线程预热 40 次，再各发 200 次不同键创建和同键重放。每次都校验 HTTP 201 和返回 ID，按组核对 ID 数及实际行数。测量会额外留下 241 条测试记录。
+[测量代码](../backend/applications/platform-admin/src/test/java/com/example/platform/admin/agent/AgentCreationBaseline.java)复用打包后的 Admin、本地签名密钥与 HTTP 客户端。8 个工作线程预热 40 次，再各发 200 次不同键创建和同键重放。每次都校验 HTTP 201 和返回 ID，按组核对 ID 数及实际行数。测量会额外留下 241 条测试记录。
 
 控制台输出每组吞吐量和 P95、P99。吞吐量按整批耗时计算，延迟从发起请求计至收完响应，取升序样本的最近秩。单轮数据用于定位回归，不能据此承诺线上容量。
 

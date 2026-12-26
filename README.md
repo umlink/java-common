@@ -27,7 +27,7 @@ deploy/                        Admin 与 H5 容器编排
 
 前端应用单独构建、部署及回滚，静态产物不进 JAR。H5 在本文中指用户端 API。[前端接入](frontend/AGENTS.md)
 
-Admin 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品和交易示例分别按需构建，在独立演示库运行。H5 独立发布，默认不引入 Admin 业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
+Admin 在 [AgentConfig](backend/applications/platform-admin/src/main/java/com/example/platform/admin/agent/AgentConfig.java) 显式导入 `AgentModule`，启用 `agent` 后由模块注册创建服务和 Mapper。Admin 负责路由与鉴权，Agent 内部独立校验名称和创建键，在同一事务内完成写入和幂等判断。商品和交易示例分别按需构建，在独立演示库运行。H5 独立发布，默认不引入 Admin 业务。[功能职责](docs/rule/domain.md#多入口复用) · [模块接入指南](docs/rule/modules.md#模块接入清单)
 
 ## 核心能力
 
@@ -69,11 +69,21 @@ java -jar applications/platform-h5/target/platform-h5-0.1.0-SNAPSHOT.jar "--spri
 | Admin | `-Pproduct-demo` | `target-demo/` | [商品 CRUD](backend/examples/platform-product-demo/README.md) |
 | Admin | `-Ptransaction-demo` | `target-transaction-demo/` | [订单、库存和多实例](backend/examples/platform-transaction-demo/README.md) |
 | Admin | `"-Pproduct-demo,transaction-demo"` | `target-demo-transaction-demo/` | 联合验证 |
-| H5 | `-Ph5-middleware` | `target-middleware/` | 带中间件的 H5 |
+| Admin | `-Dadmin.mysql-only` | `target-mysql/` | 保留 MySQL 和迁移，去掉 Redis、Elasticsearch、S3 |
+| H5 | `-Ph5-middleware` | `target-middleware/` | 全部中间件 |
+| H5 | `-Ph5-mysql`、`-Ph5-redis`、`-Ph5-elasticsearch`、`-Ph5-storage` | `target-<组件>/` | 按需打包，可组合 |
+
+例如只打包 Redis，在 `backend/` 执行以下命令。运行时还需启用 `redis` 并配置端点。
+
+```sh
+sh ./mvnw -pl applications/platform-h5 -am -Ph5-redis clean verify
+```
+
+组合使用 `-Ph5-mysql,h5-redis`，目录和 JAR 后缀按 mysql、redis、elasticsearch、storage 的固定顺序拼接，如 `target-mysql-redis/platform-h5-mysql-redis-0.1.0-SNAPSHOT.jar`。Admin 默认保留全部客户端，精简版与示例组合时 `-mysql` 位于示例后缀之前。以上选择只影响打包，显式启用缺少依赖的组件会拒绝启动。
 
 升级构建脚本时，商品示例从 `target/` 改为 `target-demo/`，带中间件的 H5 改用 `target-middleware/platform-h5-middleware-0.1.0-SNAPSHOT.jar`。默认制品路径不变。首次升级清理旧输出，回退时同时恢复原构建命令、路径和配置。按目录精确取包，避免跨目录匹配。容量、恢复与压测见[验证指南](docs/verification.md#容量与恢复)，扩容、消息和拆分决策见[架构演进](docs/rule/modules.md#迭代与架构演进)。
 
-H5 原来依赖 MySQL、Redis、Elasticsearch 或对象存储的部署，升级前需用 `sh ./mvnw -Ph5-middleware -pl applications/platform-h5 -am clean package` 构建，Compose 部署设置 `H5_MIDDLEWARE=true` 后重新构建镜像。仅设置运行期配置时，精简版会拒绝启动并提示缺少依赖。
+原来使用全量中间件的 H5 可继续用 `-Ph5-middleware` 构建。改用精简包前先核对部署配置，回退时换回相应制品及原配置。
 
 两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent、商品或交易时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
 
@@ -106,6 +116,8 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -jar applications/platform-admin/target/
 | 仅 H5 | `docker compose up -d --build h5` | 8081 |
 | 两端一起 | `docker compose up -d --build` | Admin 8080、H5 8081 |
 
+Compose 构建参数 `H5_MIDDLEWARE` 接受 `false`（默认）、`true`（全部）或逗号分隔的组件名。例如在 `deploy/` 执行 `H5_MIDDLEWARE=mysql,redis docker compose build h5`。Admin 仅打包 MySQL 时使用 `ADMIN_MYSQL_ONLY=true docker compose build admin`。切换依赖后重新构建镜像。
+
 两端各运行一个容器，共用[构建文件](backend/Dockerfile)。Agent 随 Admin 发布，启用 `agent` profile 后开放业务接口；`backend/shared/` 中的模块作为依赖打包。只需构建某端镜像时，例如 H5，可执行 `docker build --build-arg APP_MODULE=platform-h5 -t java-common-h5 ../backend`。
 
 默认空配置即可启动。需要中间件时，将[配置示例](backend/config/application.example.yml)复制到仓库下的 `backend/config/admin/application.yml` 或 `backend/config/h5/application.yml`，按需创建目录。[Compose](deploy/compose.yaml) 将对应目录只读挂载到各自的 `/app/config`。配置应允许容器用户（UID 10001）读取。连接地址填写容器可达的主机名；容器内的 `localhost` 指容器自身。
@@ -127,10 +139,12 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -jar applications/platform-admin/target/
 
 ### Admin 数据库迁移
 
-正式 Admin 通过 `agent` 启用 MySQL、分页、JWT 和 Flyway，只包含 [V1](backend/modules/platform-agent/src/main/resources/db/migration/agent/V1__create_agent.sql)。[商品示例](#商品-crud-示例)使用独立库。环境切换前先备份并核对 `flyway_schema_history`、目标库和账号权限。
+正式 Admin 通过 `agent` 启用 MySQL、分页、JWT 和 Flyway。正式迁移从 `classpath:db/migration` 递归加载，当前仅有 [V1](backend/modules/platform-agent/src/main/resources/db/migration/agent/V1__create_agent.sql)。环境切换前先备份并核对 `flyway_schema_history`、目标库和账号权限。
+
+单独启用 `mysql` 时默认不执行迁移。只启用[商品示例](#商品-crud-示例)时，Flyway 在独立演示库加载正式迁移和商品迁移。即使 Agent 接口已关闭，只要包内仍有 Agent，新演示库就会先执行 V1 再执行 V2。裁剪 Agent 后，新演示库只执行 V2。已有库按[独立移除业务](docs/rule/modules.md#独立移除业务)保留历史脚本。
 
 - 空库及只有 V1 的正式库直接启动。不会新增商品、订单或库存示例表。
-- 旧版已执行 V1、V2 的正式库保留原表、历史及校验和。将原 [V2](backend/examples/platform-product-demo/src/main/resources/db/examples/productdemo/V2__create_demo_product.sql) 按原名只读挂载到专用的历史迁移目录，在该库配置 `spring.flyway.locations=classpath:db/migration/agent,filesystem:/app/legacy-migrations`，使 V2 继续参与校验。仅用于已应用 V2 的库，后续正式版本从 V3 起。不要将示例的后续脚本放入此目录。
+- 旧版已执行 V1、V2 的正式库保留原表、历史及校验和。将原 [V2](backend/examples/platform-product-demo/src/main/resources/db/examples/productdemo/V2__create_demo_product.sql) 按原名只读挂载到专用的历史迁移目录，在该库配置 `spring.flyway.locations=classpath:db/migration,filesystem:/app/legacy-migrations`，使 V2 继续参与校验。仅用于已应用 V2 的库，后续正式版本从 V3 起。不要将示例的后续脚本放入此目录。
 - 仅 V2 的旧演示库可在示例构建中固定 `spring.flyway.locations=classpath:db/examples/productdemo` 并只启用商品。要联合演示时，用新库顺序执行 V1 和 V2，停写、转入并核对商品数据再切换连接，保留旧库供回退。
 
 [配置示例](backend/config/application.example.yml) 包含可选的 Flyway 独立账号。生产环境将 DDL 权限交给迁移账号，运行账号只授予业务所需读写。若由部署任务统一迁移，确认完成后再以 `spring.flyway.enabled=false` 启动应用。
@@ -170,7 +184,7 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 
 ### 接口前缀
 
-[公共根](backend/shared/platform-framework/src/main/resources/platform-web.yml) `platform.api.prefix` 默认 `/api`，[模块段](backend/applications/platform-admin/src/main/resources/application.yml) `platform.api.modules.agent` 默认 `agent`。若两项分别配置为 `/backend` 和 `assistants`，创建路径为 `/backend/assistants/admin/agents`。网关按访问端转发完整路径，运维端点独立。
+[公共根](backend/shared/platform-framework/src/main/resources/platform-web.yml) `platform.api.prefix` 默认 `/api`，[模块段](backend/applications/platform-admin/src/main/java/com/example/platform/admin/agent/AgentRoutes.java) `platform.api.modules.agent` 默认 `agent`。若两项分别配置为 `/backend` 和 `assistants`，创建路径为 `/backend/assistants/admin/agents`。网关按访问端转发完整路径，运维端点独立。
 
 ### 创建 Agent
 
@@ -204,4 +218,4 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 
 测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放与权限隔离。加上 `-Pproduct-demo` 时还会验证示例 CRUD 和分页。Admin 测试上下文忽略系统环境中的部署配置，直接读取上述三个测试变量。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
 
-合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw clean verify` 和 `sh ./mvnw "-Pproduct-demo,transaction-demo,h5-middleware" verify`，验证正式包和可选组合。CI 自动运行集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。
+合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw clean verify` 和 `sh ./mvnw "-Pproduct-demo,transaction-demo,h5-middleware" verify`，验证正式包和可选组合。已裁剪示例时从第二条命令移除对应的 profile，保留 `h5-middleware`。CI 自动选择保留的示例、运行集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。

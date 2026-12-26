@@ -16,4 +16,4 @@ Admin 通过 `admin.security.*` 绑定公共验证参数。同一应用内启用
 
 ## 公钥服务故障
 
-受保护的 JSON 接口使用 `ApiSecurityConfig.bearer`。无效令牌返回 401，权限不足返回 403。需要刷新公钥且 JWKS 暂时不可用时返回 `503 / SERVICE_UNAVAILABLE`，不返回登录挑战，不执行写入。已缓存的有效公钥仍可按验证器策略使用。配置 `admin.security.connect-timeout` 和 `read-timeout` 限制等待。使用[打包测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/PackagedAdminIT.java)验证公钥服务返回错误、读取超时、零写入和恢复后的同键重试。
+受保护的 JSON 接口使用 `ApiSecurityConfig.bearer`。无效令牌返回 401，权限不足返回 403。需要刷新公钥且 JWKS 暂时不可用时返回 `503 / SERVICE_UNAVAILABLE`，不返回登录挑战，不执行写入。已缓存的有效公钥仍可按验证器策略使用。配置 `admin.security.connect-timeout` 和 `read-timeout` 限制等待。使用[打包测试](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/agent/PackagedAdminIT.java)验证公钥服务返回错误、读取超时、零写入和恢复后的同键重试。

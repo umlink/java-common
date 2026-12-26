@@ -45,7 +45,7 @@ DTO 只做数据表达和必要转换，不反向依赖 Controller、鉴权配�
 2. **局部修改。** 规则只由一处维护。修改小功能牵涉无关代码时，先排查重复判断、共享可变状态和依赖方向。
 3. **独立验证。** 纯规则用单元测试覆盖边界。需要共同保证一致性的步骤保留在[同一事务](consistency.md#写用例的事务边界)中，用集成测试验证并发和回滚。示例见[创建 Agent 的职责划分](domain.md#多入口复用)。
 4. **局部替换。** 替换实现时只改对应功能和必要接入点，复验调用方依赖的共同契约。确有多种实现、外部依赖隔离或可选装配需求时再引入接口。
-5. **安全停用。** 集中决定可选功能是否启用，验证开启、关闭和故障路径。关闭后不注册专属入口，不执行专属迁移、后台任务或外部调用，其他功能保持可用。显式请求不可用能力时按契约报错。权限、幂等和数据一致性约束不可绕过。
+5. **安全停用。** 集中决定可选功能是否启用，验证开启、关闭和故障路径。关闭后不注册专属入口、服务和 Mapper，不执行专属后台任务或外部调用，其他功能保持可用。共享库按[数据库归属](infrastructure.md#配置与迁移)管理迁移。显式请求不可用能力时按契约报错。权限、幂等和数据一致性约束不可绕过。
 6. **避免过度拆分。** 局部逻辑用方法，有独立语义的规则用值对象或类，多个紧密相关的组件可归入同一功能包。不要为每个小功能预建开关、空实现、独立 JAR 或插件框架。
 
 ### 域内功能拆分
@@ -89,12 +89,20 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 
 ### 模块接入清单
 
-1. 新增业务 JAR 时放在 `modules/`，注册到后端 POM，由实际使用端显式接入。启动端声明直接依赖，Admin 在启动类或相应配置的 `@Import` 中登记业务入口，架构测试复用这份清单。以 Agent 为例，Admin 显式导入 [AgentModule](../../backend/modules/platform-agent/src/main/java/com/example/platform/agent/AgentModule.java)，由业务模块按 profile 注册 Service 和 Mapper。Admin 保留路由和鉴权职责。验证默认关闭和启用两种情况。
+1. 新增业务 JAR 时放在 `modules/`，注册到后端 POM，由实际使用端显式接入。启动端声明直接依赖，Admin 在[业务包配置](../../backend/applications/platform-admin/src/main/java/com/example/platform/admin/agent/AgentConfig.java)的 `@Import` 中登记业务入口，架构测试复用这份清单。以 Agent 为例，Admin 显式导入 [AgentModule](../../backend/modules/platform-agent/src/main/java/com/example/platform/agent/AgentModule.java)，由业务模块按 profile 注册 Service 和 Mapper。Admin 保留路由和鉴权职责。验证默认关闭和启用两种情况。
 2. 提供 HTTP 接口时，在启动端分配业务路径段，Controller 与鉴权复用路由。验证本端权限及另一端路由隔离。见 [HTTP 契约](http-api.md#路由与拦截)。
 3. 接入 MySQL 时，将同类业务加入使用端的公共 profile 组（Admin 为 `admin-business`），按物理库核对迁移范围，按业务核对 Mapper 注册，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
 4. 装配或打包变更在 `backend/` 运行 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
 [共享架构检查](../../backend/applications/src/test/java/com/example/platform/architecture/ApplicationBoundaries.java)由 [Admin](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java) 和 [H5](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/ModuleBoundariesTest.java) 分别在本端测试类路径扫描生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、S3 SDK 限于存储适配包、业务不反向依赖启动端。分层检查核对业务 Controller、安全配置、JSON 请求体和响应 DTO 的包归属，以及 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和未接入业务的迁移。应用在本端显式 `@Import` 业务根包下的模块配置，检查程序按此识别模块。首次接入时验证模块已被识别。模板测试应允许合法新增接口，针对禁用功能和跨端泄漏分别断言。架构测试检查顶级包无环、业务模块只访问其他业务的 `api` 包。按注解、返回类型和实际依赖识别职责，避免依赖类名后缀。集合、数组等响应检查其中的业务 DTO。迁移包时确认规则仍选中受约束的类型。
+
+### 独立移除业务
+
+- **停用业务时**，从 Spring 激活列表移除对应的 profile，重启后核对接口、服务和 Mapper 均未注册。若其他业务启用了共享库的 Flyway，它仍会按扫描路径校验已打包的脚本并执行待应用的迁移。
+- **裁剪构建产物时**，移除业务依赖并重新构建，核对产物不再携带该模块的代码和迁移。以 Agent 为例，删除后端与 Admin POM 中的 `platform-agent` 聚合项和依赖、`modules/platform-agent/`、Admin 主代码与测试中的 `admin/agent/`、`application-agent.yml` 及 profile 组中的 `agent`。保留共用装配，公共测试不得导入业务类型。
+- **沿用已有数据库时**，裁剪前先核对迁移历史，保留已执行脚本的原文件、版本和校验和。随模块移出的历史脚本可单独只读挂载并纳入该库的 Flyway 清单，验证升级和回退。移除代码不删除历史表或业务数据。参见[迁移示例](../../README.md#admin-数据库迁移)。
+
+从模板删除商品或交易示例时，同步删除对应的示例目录、后端与 Admin POM 中的同名 profile，以及 Admin YAML 中的 profile 组条目和配置导入。两个示例都移除后无需保留空的 `examples/`。核对其他消费者和部署参数，运行[裁剪验证](../verification.md#本地与持续集成)。
 
 ## 迭代与架构演进
 

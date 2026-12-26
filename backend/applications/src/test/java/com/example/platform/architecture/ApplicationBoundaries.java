@@ -113,6 +113,14 @@ public abstract class ApplicationBoundaries {
     }
 
     @Test
+    protected void architectureChecksIncludeEveryInstalledMapperModule() {
+        var installed = PRODUCTION.stream()
+                .filter(type -> type.isAnnotatedWith("org.mybatis.spring.annotation.MapperScan"))
+                .<Class<?>>map(type -> type.reflect()).toList();
+        assertThat(businessModules).containsAll(installed);
+    }
+
+    @Test
     protected void businessModulesRespectBoundaries() {
         for (var module : businessModules) {
             businessModulesMayOnlyUseAnotherModulesPublicApi(module);

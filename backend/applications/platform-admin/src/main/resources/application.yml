@@ -22,7 +22,7 @@ spring:
       on-profile: admin-business
   flyway:
     enabled: true
-    locations: classpath:db/migration/agent
+    locations: classpath:db/migration
 admin:
   security:
     issuer: ${ADMIN_JWT_ISSUER:}
@@ -34,11 +34,6 @@ management:
       group:
         readiness:
           include: readinessState,db
-
-platform:
-  api:
-    modules:
-      agent: agent
 
 ---
 spring:

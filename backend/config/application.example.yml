@@ -1,6 +1,7 @@
 # 在 backend/ 下复制到 config/admin/application.yml 或 config/h5/application.yml。
 # Admin 示例：active: [agent, redis]。本地查看 OpenAPI 可添加 docs。
 # 商品和交易示例单独构建与启动，配置见 examples/ 下对应 README。
+# 先确认构建已包含所选客户端，例如 H5 只用 Redis 时用 -Ph5-redis。
 # 空列表启动 Web 基座，无需任何中间件。
 spring:
   profiles:
