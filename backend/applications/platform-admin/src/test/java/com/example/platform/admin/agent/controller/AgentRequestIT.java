@@ -10,6 +10,23 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 class AgentRequestIT extends AgentIntegrationSupport {
     @Test
+    void rejectsUnpairedSurrogatesAndPreservesSupplementaryCharacters() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String access = writer("unicode-owner");
+        for (String escaped : List.of("\\ud800", "\\udc00")) {
+            var result = mvc.perform(post(CREATE_AGENT).contentType("application/json")
+                    .header("Authorization", "Bearer " + access).header("Idempotency-Key", key)
+                    .content("{\"name\":\"" + escaped + "\"}")).andReturn();
+            assertResult(result, 400, "VALIDATION_FAILED");
+        }
+        assertThat(rowCount(key)).isZero();
+        String name = "🤖".repeat(120);
+        String id = assertResult(create(key, name, access), 201, "OK");
+        assertThat(sql.queryForObject("SELECT creation_name FROM agent WHERE id = ?", String.class, id))
+                .isEqualTo(name);
+    }
+
+    @Test
     void validatesKeyAndNameBoundariesBeforeWriting() throws Exception {
         String subject = UUID.randomUUID().toString();
         String access = writer(subject);

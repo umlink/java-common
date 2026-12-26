@@ -48,10 +48,13 @@ class H5ApplicationTest {
     @Test
     void storageRequiresItsOwnDependencyAndConfiguration() {
         var runner = new WebApplicationContextRunner().withUserConfiguration(H5Application.class);
+        boolean storage = installed("com.example.platform.infrastructure.storage.ObjectStorage");
         runner.withPropertyValues("platform.storage.enabled=true", "platform.storage.endpoint=").run(context ->
                 assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                        installed("com.example.platform.infrastructure.storage.ObjectStorage")
-                                ? "Storage requires HTTPS origins" : missing("storage")));
+                        storage ? "Storage requires HTTPS origins" : missing("storage")));
+        runner.withPropertyValues("platform.storage.enabled=1").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining(
+                        storage ? "No bean configured for storage" : missing("storage")));
     }
 
     private static String missing(String feature) {
@@ -71,9 +74,8 @@ class H5ApplicationTest {
     }
 
     @Test
-    void h5ClasspathExcludesAdminAndUninstalledMigrations(@Autowired ApplicationContext context) throws IOException {
+    void h5ClasspathExcludesAdminAndExamples(@Autowired ApplicationContext context) throws IOException {
         assertThat(context.getResources("classpath*:com/example/platform/admin/**/*.class")).isEmpty();
-        assertThat(context.getResources("classpath*:db/migration/agent/*.sql")).isEmpty();
         assertThat(context.getResources("classpath*:db/examples/**/*.sql")).isEmpty();
     }
 

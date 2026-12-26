@@ -12,6 +12,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OrderTest {
+    @Test
+    void publishedStatusCodesRoundTripAndUnknownCodesAreRejected() {
+        assertEquals("PLACED", Status.PLACED.code());
+        assertEquals("CANCELLED", Status.CANCELLED.code());
+        assertEquals("COMPLETED", Status.COMPLETED.code());
+        for (Status status : Status.values()) {
+            assertEquals(status, Status.fromCode(status.code()));
+        }
+        for (String code : new String[]{null, "", "placed", "PENDING", "1"}) {
+            assertThrows(IllegalArgumentException.class, () -> Status.fromCode(code));
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(value = Status.class, names = {"CANCELLED", "COMPLETED"})
     void canFinishOnceAndOnlyReplayTheSameOutcome(Status target) {

@@ -22,14 +22,18 @@ class JsonResponseNegotiationTest {
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"*/*", "application/*", "text/plain, application/json;q=0.5",
-            "application/*;q=0, application/json;q=0.5", "application/json;q=0, application/json;q=1"})
+            "application/*;q=0, application/json;q=0.5", "application/json;q=0, application/json;q=1",
+            "application/json; charset=UTF-8", "application/json; charset=GBK, application/json;q=0.5",
+            "application/json;charset=GBK;q=0, */*"})
     void acceptsJsonWhenTheMostSpecificMatchAllowsIt(String accept) throws HttpMediaTypeNotAcceptableException {
         JsonResponseNegotiation.requireAccepted(new ServletWebRequest(request(accept)));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"text/plain", "*/*;q=0", "application/json;q=0, */*",
-            "application/*, application/json;q=0", "*/*, application/*;q=0"})
+            "application/*, application/json;q=0", "*/*, application/*;q=0",
+            "application/json;charset=GBK", "application/json;charset=ISO-8859-1", "application/json;charset=UTF-16",
+            "application/json;charset=UTF-8;q=0, */*"})
     void rejectsMissingOrExcludedJsonMatches(String accept) {
         var error = assertThrows(HttpMediaTypeNotAcceptableException.class,
                 () -> JsonResponseNegotiation.requireAccepted(new ServletWebRequest(request(accept))));
@@ -37,8 +41,8 @@ class JsonResponseNegotiationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"POST,json", "PUT,wrapped", "DELETE,json", "PATCH,wrapped"})
-    void checksJsonWritesBeforeInvocation(String verb, String method) throws Exception {
+    @CsvSource({"POST,json", "PUT,wrapped", "DELETE,json", "PATCH,wrapped", "GET,json", "HEAD,wrapped"})
+    void checksJsonBeforeInvocation(String verb, String method) throws Exception {
         var handler = new HandlerMethod(this, method);
         var request = request("application/json;q=0, */*");
         request.setMethod(verb);
@@ -48,8 +52,8 @@ class JsonResponseNegotiationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"GET,json", "HEAD,wrapped", "POST,download", "POST,events"})
-    void leavesReadsAndOtherResponseProtocolsToMvc(String verb, String method) throws Exception {
+    @CsvSource({"GET,download", "HEAD,download", "POST,download", "POST,events"})
+    void leavesOtherResponseProtocolsToMvc(String verb, String method) throws Exception {
         var request = request("text/plain");
         request.setMethod(verb);
         assertThat(new JsonResponseNegotiation().preHandle(request, new MockHttpServletResponse(),

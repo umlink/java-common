@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 public record ProductRequest(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "去除首尾空白后 1 至 100 个字符")
         String name,
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, type = "integer", minimum = "0",
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = {"integer"}, minimum = "0",
                 maximum = "2147483647", description = "价格，单位为分")
         BigDecimal priceCents) {
 

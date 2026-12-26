@@ -98,14 +98,28 @@ class ProductCrudIT extends AdminIntegrationSupport {
 
     @Test
     @Transactional
-    void rejectsCoercionAndDuplicateFieldsWithoutWriting() throws Exception {
+    void rejectsMalformedNamesAndInvalidJsonFieldsWithoutWriting() throws Exception {
         for (String body : List.of("{\"name\":123,\"priceCents\":12}",
+                "{\"name\":\"\\ud800\",\"priceCents\":12}",
+                "{\"name\":\"\\udc00\",\"priceCents\":12}",
+                "{\"name\":\"Book\",\"priceCents\":-1}",
+                "{\"name\":\"Book\",\"priceCents\":2147483648}",
                 "{\"name\":\"Book\",\"priceCents\":\"12\"}",
                 "{\"name\":\"Book\",\"priceCents\":10,\"priceCents\":20}")) {
             request(post(ITEM).content(body), owner).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
         }
         request(get(ITEM), owner).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @Transactional
+    void preservesSupplementaryCharactersAndExactIntegerPrices() throws Exception {
+        String body = "{\"name\":\"\\ud83d\\udcd5\",\"priceCents\":2147483647.0}";
+        request(post(ITEM).content(body), owner).andExpect(status().isCreated());
+        request(get(ITEM), owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("📕"))
+                .andExpect(jsonPath("$.data.priceCents").value(2147483647));
     }
 
     @Test
@@ -119,6 +133,7 @@ class ProductCrudIT extends AdminIntegrationSupport {
                 .andExpect(status().isNotAcceptable());
         request(get(ITEM), owner).andExpect(status().isNotFound());
         request(post(ITEM).content(BODY), owner).andExpect(status().isCreated());
+        request(get(ITEM).accept("application/json;q=0, */*"), owner).andExpect(status().isNotAcceptable());
         request(post(ITEM + "/update").content("{\"name\":\"changed\",\"priceCents\":0}")
                 .accept("application/json;q=0, */*"), owner).andExpect(status().isNotAcceptable());
         request(post(ITEM + "/delete").accept("text/plain"), owner).andExpect(status().isNotAcceptable());
@@ -128,11 +143,20 @@ class ProductCrudIT extends AdminIntegrationSupport {
     @Test
     void openApiIncludesOnlyPublicInputs() throws Exception {
         var response = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
-        var paths = json.readTree(response.getContentAsByteArray()).path("paths");
+        var spec = json.readTree(response.getContentAsByteArray());
+        var paths = spec.path("paths");
         assertThat(paths.has("/api/agent/admin/agents")).isFalse();
         var create = paths.path(PRODUCTS + "/{sku}").path("post");
         assertThat(create.path("parameters").size()).isOne();
         assertThat(create.at("/parameters/0/name").asString()).isEqualTo("sku");
+        for (String path : List.of(PRODUCTS + "/{sku}", PRODUCTS + "/{sku}/update")) {
+            var schema = paths.path(path).at("/post/requestBody/content/application~1json/schema");
+            assertThat(schema.path("$ref").asString()).isEqualTo("#/components/schemas/ProductRequest");
+        }
+        var price = spec.at("/components/schemas/ProductRequest/properties/priceCents");
+        assertThat(price.path("type").asString()).isEqualTo("integer");
+        assertThat(price.path("minimum").intValue()).isZero();
+        assertThat(price.path("maximum").intValue()).isEqualTo(2147483647);
         assertThat(create.at("/responses/409/description").asString()).contains("ALREADY_EXISTS");
         assertThat(create.path("responses").has("201")).isTrue();
         assertThat(create.path("responses").has("200")).isFalse();

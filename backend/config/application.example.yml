@@ -42,7 +42,7 @@ spring:
     url: ""
     username: ""
     password: ""
-    # 连接上限按滚动发布时的最大副本数分摊，等待和校验超时单位为毫秒。
+    # 连接上限按滚动发布时的最大副本数分摊。下列超时为 Admin 业务默认值，单位为毫秒。
     # hikari:
     #   maximum-pool-size: 10
     #   connection-timeout: 2000

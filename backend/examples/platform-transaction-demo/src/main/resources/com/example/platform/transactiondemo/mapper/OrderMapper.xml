@@ -3,7 +3,7 @@
 <mapper namespace="com.example.platform.transactiondemo.mapper.OrderMapper">
     <insert id="insertOrKeep">
         INSERT INTO demo_order (id, owner_issuer, owner_subject, creation_key, sku, quantity, status)
-        VALUES (#{id}, #{buyer.issuer}, #{buyer.subject}, #{intent.key}, #{intent.sku}, #{intent.quantity}, 'PLACED')
+        VALUES (#{id}, #{buyer.issuer}, #{buyer.subject}, #{intent.key}, #{intent.sku}, #{intent.quantity}, #{initial})
         ON DUPLICATE KEY UPDATE id = id
     </insert>
 
@@ -20,7 +20,7 @@
     </select>
 
     <update id="finish">
-        UPDATE demo_order SET status = #{status}
-        WHERE id = #{id} AND status = 'PLACED'
+        UPDATE demo_order SET status = #{target}
+        WHERE id = #{id} AND status = #{expected}
     </update>
 </mapper>

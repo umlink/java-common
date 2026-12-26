@@ -6,6 +6,8 @@
 
 在 `backend/` 执行 `sh ./mvnw -Ptransaction-demo -pl applications/platform-admin -am clean package`。将 `DEMO_DB_URL`、`DEMO_DB_USERNAME`、`DEMO_DB_PASSWORD` 指向专用 MySQL 演示库。配置 `ADMIN_JWT_ISSUER`、`ADMIN_JWT_AUDIENCE` 和 `ADMIN_JWT_JWK_SET_URI`，签发含 `order.write` 的测试令牌。仅在受控环境开启 `docs`。
 
+在独立终端启动，清除其他部署遗留的 `SPRING_DATASOURCE_*`、`SPRING_FLYWAY_*` 和 JVM 数据库参数。示例用 `DEMO_DB_URL` 固定专用库。若地址为空、实际数据源、Hikari 或 Flyway 地址与它不一致，或另行指定了库名或 schema，启动会在连接数据库前失败。请核对地址和账号并移除冲突配置。[隔离验证](../../../docs/verification.md#数据库隔离)
+
 ```sh
 java -jar applications/platform-admin/target-transaction-demo/platform-admin-transaction-demo-0.1.0-SNAPSHOT.jar --spring.config.location=classpath:/ "--spring.profiles.active=transaction-demo,docs"
 ```

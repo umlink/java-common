@@ -2,6 +2,7 @@ package com.example.platform.admin.agent;
 
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.example.platform.admin.AdminApplication;
+import com.example.platform.admin.IsolatedTestEnvironment;
 import com.example.platform.admin.agent.controller.AgentController;
 import com.example.platform.agent.AgentModule;
 import com.example.platform.agent.mapper.AgentMapper;
@@ -21,10 +22,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AgentProfilesTest {
     private static final String AGENT_MAPPER = AgentMapper.class.getName();
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withInitializer(new IsolatedTestEnvironment())
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withPropertyValues("spring.config.name=profile-test")
             .withUserConfiguration(TestApplication.class);
     private final WebApplicationContextRunner admin = new WebApplicationContextRunner()
+            .withInitializer(new IsolatedTestEnvironment())
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withUserConfiguration(AdminApplication.class);
 

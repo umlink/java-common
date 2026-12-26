@@ -50,8 +50,14 @@ def check_jar(directory, selected):
             if any(lib.startswith(prefix) for lib in libs) != (name in selected):
                 raise RuntimeError(f'{jar.name}: unexpected dependency selection for {prefix}')
     for lib in libs:
-        if lib.startswith(('platform-agent-', 'platform-product-demo-', 'platform-transaction-demo-')):
+        if lib.startswith(('platform-product-demo-', 'platform-transaction-demo-')):
             raise RuntimeError(f'{jar.name}: unexpected business dependency {lib}')
+        if lib.startswith('platform-agent-'):
+            # Only a direct H5 dependency may retain Agent. Its @Import is checked by the architecture tests.
+            app = directory.parent
+            dependency = ".//dependencies/dependency[artifactId='platform-agent']"
+            if app.name != 'platform-h5' or ET.parse(app / 'pom.xml').find(dependency, NS) is None:
+                raise RuntimeError(f'{jar.name}: unexpected business dependency {lib}')
 
 
 def remove_registration(pom, parent, entry):
@@ -64,6 +70,11 @@ def remove_registration(pom, parent, entry):
 
 
 def verify(base, demos):
+    # Verify H5 against its own dependencies before removing Agent from the isolated Admin build.
+    for selected in [[name] for name in CLIENTS] + [['mysql', 'redis']]:
+        build(base, 'h5', '-P' + ','.join('h5-' + name for name in selected), 'verify')
+        check_jar(base / 'applications/platform-h5' / ('target-' + '-'.join(selected)), selected)
+
     admin = base / 'applications/platform-admin'
     if (base / 'modules/platform-agent').is_dir():
         shutil.rmtree(base / 'modules/platform-agent')
@@ -80,10 +91,6 @@ def verify(base, demos):
     if demos:
         copy_sources(base, 'examples')
         build(base, 'admin', '-Dadmin.mysql-only', '-P' + demos, 'test')
-
-    for selected in [[name] for name in CLIENTS] + [['mysql', 'redis']]:
-        build(base, 'h5', '-P' + ','.join('h5-' + name for name in selected), 'verify')
-        check_jar(base / 'applications/platform-h5' / ('target-' + '-'.join(selected)), selected)
 
 
 if __name__ == '__main__':

@@ -17,7 +17,6 @@ import java.util.UUID;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.env.StandardEnvironment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.context.support.StandardServletEnvironment;
 import tools.jackson.databind.ObjectMapper;
@@ -44,19 +43,14 @@ final class OrderNode implements AutoCloseable {
     OrderNode(TestJwksServer issuer, String token) throws Exception {
         this.token = token;
         var environment = new StandardServletEnvironment();
-        var sources = environment.getPropertySources();
-        sources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
-        sources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
         TestPropertyValues.of(
                 "spring.config.location=classpath:/",
                 "admin.security.allow-http-loopback=true",
                 "spring.profiles.active=transaction-demo",
-                "spring.datasource.url=" + databaseUrl(),
-                "spring.datasource.username=" + required("AGENT_TEST_DB_USERNAME"),
-                "spring.datasource.password=" + required("AGENT_TEST_DB_PASSWORD"),
+                "DEMO_DB_URL=" + databaseUrl(),
+                "DEMO_DB_USERNAME=" + required("AGENT_TEST_DB_USERNAME"),
+                "DEMO_DB_PASSWORD=" + required("AGENT_TEST_DB_PASSWORD"),
                 "spring.datasource.hikari.maximum-pool-size=2",
-                "spring.datasource.hikari.connection-timeout=2000",
-                "spring.datasource.hikari.validation-timeout=1000",
                 "admin.security.issuer=" + AdminIntegrationSupport.ISSUER,
                 "admin.security.audience=" + AdminIntegrationSupport.AUDIENCE,
                 "admin.security.jwk-set-uri=" + issuer.uri(),

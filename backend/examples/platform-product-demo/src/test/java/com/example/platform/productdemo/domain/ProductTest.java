@@ -25,4 +25,10 @@ class ProductTest {
         assertThrows(Product.Invalid.class, () -> new Product("A", "A\nB", 0));
         assertThrows(Product.Invalid.class, () -> new Product("A", "书", -1));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"A\ud800", "\udc00B"})
+    void rejectsUnpairedSurrogates(String name) {
+        assertThrows(Product.Invalid.class, () -> new Product("A", name, 1));
+    }
 }

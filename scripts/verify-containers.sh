@@ -42,7 +42,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 probe() {
-    result=$(docker exec "$container" curl -sS --max-time 8 --retry "${3:-0}" --retry-delay 1 \
+    result=$(docker exec "$container" curl -sS --max-time 4 --retry "${3:-0}" --retry-delay 1 \
         -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/actuator/health/$1")
     echo "$1 returned $result (expected $2)"
     [ "$result" = "$2" ]
@@ -85,9 +85,6 @@ spring:
     url: jdbc:mysql://mysql:3306/containers_test
     username: fixture
     password: fixture
-    hikari:
-      connection-timeout: 2000
-      validation-timeout: 1000
 $security:
   security:
     issuer: https://issuer.example.test

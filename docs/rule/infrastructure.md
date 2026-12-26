@@ -2,7 +2,7 @@
 
 ## 配置与迁移
 
-- [基础设施模块](../../backend/shared/platform-infrastructure/pom.xml)负责装配过滤和启用检查，客户端依赖由[应用选择](../../README.md#构建与启动)，优先由父 BOM 管理版本。MySQL、Redis、Elasticsearch 按 profile 装配，启用时校验依赖与端点。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配依赖由使用方声明。
+- [基础设施模块](../../backend/shared/platform-infrastructure/pom.xml)负责装配过滤和启用检查，客户端依赖由[应用选择](../../README.md#构建与启动)，优先由父 BOM 管理版本。MySQL、Redis、Elasticsearch 按 profile 装配，启用时检查客户端 Bean 注册和必需端点。客户端注册成功不代表远端可达。地址、凭据和启用示例见[本地 YAML](../../backend/config/application.example.yml)。业务专用适配依赖由使用方声明。
 - 启动应用选择业务 profile，统一管理共享连接和认证参数。业务模块维护 SQL、Mapper XML 和自身业务参数。成组业务参数用模块前缀和 `@ConfigurationProperties` 校验。
 - 按物理数据库指定唯一迁移责任方、稳定的 `spring.flyway.locations` 和全局版本序列。当前 Admin 库统一扫描 `db/migration/`，只放该库的正式迁移，新增模块使用独立子目录。引入外部 JAR 时检查同路径资源，示例留在 `db/examples/`。已发布迁移保留版本和校验和，升级前核对已有历史与新增表范围。按[升级与回退规则](consistency.md#数据库升级与回退)核对新旧版本。参见 [Admin 数据库迁移](../../README.md#admin-数据库迁移)。
 - 优先复用 Spring 管理的连接池和客户端。确需多实例时，用独立属性前缀、命名 Bean、显式注入；多数据源明确各自的事务管理器、Mapper 和迁移范围。
@@ -10,7 +10,7 @@
 
 ## 对象存储
 
-- 业务使用 [ObjectStorage](../../backend/shared/platform-storage/src/main/java/com/example/platform/infrastructure/storage/ObjectStorage.java)，SDK 和连接参数留在 `storage/s3`。默认不开启。提供自定义 `ObjectStorage` Bean 时，内置适配器退让，替代实现自行管理配置和生命周期。[配置方式](../../README.md#对象存储)
+- 业务使用 [ObjectStorage](../../backend/shared/platform-storage/src/main/java/com/example/platform/infrastructure/storage/ObjectStorage.java)，SDK 和连接参数留在 `storage/s3`。默认不开启。使用 `platform.storage.enabled=true` 启用，不使用 `1`、`yes` 等别名。提供自定义 `ObjectStorage` Bean 时，内置适配器退让，替代实现自行管理配置和生命周期。[配置方式](../../README.md#对象存储)
 - 先校验资源归属，再以服务端生成的相对键操作私有对象。上传须提供准确字节数和已验证的媒体类型，调用方关闭输入输出流。读取缺失对象抛出 `NoSuchFileException`，重复删除成功。签名 GET 仅授予 1 至 300 整秒有效期，签名链接按临时凭据保护，不入日志。
 - 不在数据库事务内等待远端传输。上传结果不明时保留键以便核对或清理，数据库回滚不会删除对象。按用例验证授权、配额、失败清理和[真实存储读写](../verification.md#对象存储联调)。
 

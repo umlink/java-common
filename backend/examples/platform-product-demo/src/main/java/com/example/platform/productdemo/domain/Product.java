@@ -10,7 +10,8 @@ public record Product(String sku, String name, int priceCents) {
         requireSku(sku);
         name = name == null ? "" : name.strip();
         if (name.isEmpty() || name.codePointCount(0, name.length()) > 100
-                || name.codePoints().anyMatch(Character::isISOControl)) {
+                || name.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                        || Character.getType(cp) == Character.SURROGATE)) {
             throw new Invalid("商品名称须为 1 至 100 个字符，不能包含控制字符");
         }
         if (priceCents < 0) {

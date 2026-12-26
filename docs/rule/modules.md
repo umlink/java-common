@@ -94,7 +94,12 @@ Service 默认使用具体类。授权、事务或依赖开始独立演进时再
 3. 接入 MySQL 时，将同类业务加入使用端的公共 profile 组（Admin 为 `admin-business`），按物理库核对迁移范围，按业务核对 Mapper 注册，运行 [MySQL 集成测试](../../README.md#mysql-集成测试)。
 4. 装配或打包变更在 `backend/` 运行 `clean verify`。部署参数变化时验证外部 YAML 覆盖；网关分流变化时核对完整转发路径。
 
-[共享架构检查](../../backend/applications/src/test/java/com/example/platform/architecture/ApplicationBoundaries.java)由 [Admin](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java) 和 [H5](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/ModuleBoundariesTest.java) 分别在本端测试类路径扫描生产包，检查公共模块的项目内依赖均指向公共模块、Common 不引用 Spring、S3 SDK 限于存储适配包、业务不反向依赖启动端。分层检查核对业务 Controller、安全配置、JSON 请求体和响应 DTO 的包归属，以及 Controller/HTTP DTO 与持久化隔离、Service 与 HTTP 隔离、领域仅依赖 Java 和领域类型。[H5 测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)验证当前类路径没有 Admin 类和未接入业务的迁移。应用在本端显式 `@Import` 业务根包下的模块配置，检查程序按此识别模块。首次接入时验证模块已被识别。模板测试应允许合法新增接口，针对禁用功能和跨端泄漏分别断言。架构测试检查顶级包无环、业务模块只访问其他业务的 `api` 包。按注解、返回类型和实际依赖识别职责，避免依赖类名后缀。集合、数组等响应检查其中的业务 DTO。迁移包时确认规则仍选中受约束的类型。
+[共享架构检查](../../backend/applications/src/test/java/com/example/platform/architecture/ApplicationBoundaries.java)由 [Admin](../../backend/applications/platform-admin/src/test/java/com/example/platform/admin/ModuleBoundariesTest.java) 和 [H5](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/ModuleBoundariesTest.java) 分别在本端测试类路径扫描生产包。应用显式 `@Import` 业务根包下的模块配置，检查程序按此识别模块。首次接入和迁移包时确认规则仍选中受约束的类型。
+
+- 顶级包无环，公共代码在项目内仅依赖公共模块，Common 不引用 Spring，S3 SDK 限于存储适配包。业务模块只访问其他业务的 `api` 包，不反向依赖启动端。
+- 按已有职责检查分层。纯计算模块可以没有 Mapper，声明 `@MapperScan` 的模块必须有 Mapper。检查 Mapper 的调用方及依赖方向，Controller 和 HTTP DTO 与持久化隔离，Service 与 HTTP 隔离，领域仅依赖 Java 和领域类型。
+- 按注解和返回类型检查 Controller、安全配置和 DTO 的归属。[业务 JSON](http-api.md#业务-json) 必须使用 `ApiResponse<T>`，可外包 `HttpEntity` 或 `ResponseEntity`。集合、数组检查元素类型。无正文、文件和事件流按各自协议返回，有请求体时仍检查请求 DTO。
+- [H5 应用测试](../../backend/applications/platform-h5/src/test/java/com/example/platform/h5/H5ApplicationTest.java)排除 Admin 类、管理端创建路由和示例迁移。H5 架构测试按 JAR 或编译目录核对正式迁移与本端已接入模块的归属。模块随包分发的迁移可以存在，运行时的迁移执行责任按物理库单独约定。针对禁用功能和跨端泄漏分别断言。
 
 ### 独立移除业务
 

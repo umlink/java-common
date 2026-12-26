@@ -1,3 +1,7 @@
+admin:
+  database:
+    required-url: ${DEMO_DB_URL:}
+
 platform:
   api:
     modules:

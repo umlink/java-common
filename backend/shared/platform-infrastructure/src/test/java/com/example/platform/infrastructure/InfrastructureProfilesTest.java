@@ -41,6 +41,13 @@ class InfrastructureProfilesTest {
                         .hasStackTraceContaining(key));
     }
 
+    @Test
+    void explicitlySelectedUnavailableRedisClientFailsAtStartup() {
+        runner.withPropertyValues("spring.profiles.active=redis", "spring.data.redis.host=localhost",
+                "spring.data.redis.client-type=jedis").run(context ->
+                assertThat(context.getStartupFailure()).hasStackTraceContaining("RedisConnectionFactory"));
+    }
+
     @ParameterizedTest
     @CsvSource({"redis,spring.data.redis.host=localhost", "elasticsearch,spring.elasticsearch.uris=http://localhost:9200"})
     void eachClientCanBeEnabledIndependently(String profile, String setting) {

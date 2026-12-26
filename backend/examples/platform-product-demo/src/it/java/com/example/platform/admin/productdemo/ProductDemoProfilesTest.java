@@ -2,6 +2,7 @@ package com.example.platform.admin.productdemo;
 
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.example.platform.admin.AdminApplication;
+import com.example.platform.admin.IsolatedTestEnvironment;
 import com.example.platform.admin.productdemo.controller.ProductController;
 import com.example.platform.productdemo.ProductDemoModule;
 import com.example.platform.productdemo.mapper.ProductMapper;
@@ -23,8 +24,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class ProductDemoProfilesTest {
     private final WebApplicationContextRunner admin = new WebApplicationContextRunner()
+            .withInitializer(new IsolatedTestEnvironment())
             .withInitializer(new ConfigDataApplicationContextInitializer())
-            .withUserConfiguration(AdminApplication.class);
+            .withUserConfiguration(AdminApplication.class)
+            .withPropertyValues("DEMO_DB_URL=jdbc:mysql://localhost:1/test");
 
     @Test
     void installingTheExampleDoesNotEnableIt() {
@@ -54,7 +57,7 @@ class ProductDemoProfilesTest {
 
     @Test
     void productDemoCanRunWithoutAgent() {
-        admin.withPropertyValues("spring.profiles.active=product-demo", "spring.datasource.url=jdbc:mysql://localhost:1/test",
+        admin.withPropertyValues("spring.profiles.active=product-demo",
                 "spring.flyway.enabled=false", "admin.security.issuer=https://issuer.example.test",
                 "admin.security.audience=demo", "admin.security.jwk-set-uri=https://issuer.example.test/keys")
                 .run(context -> {
@@ -72,7 +75,7 @@ class ProductDemoProfilesTest {
     @MethodSource("businessProfiles")
     void enabledModulesShareDatabaseAndPublishOnlyInstalledRoutes(String profile) {
         admin.withPropertyValues("spring.profiles.active=product-demo,docs," + profile,
-                "spring.datasource.url=jdbc:mysql://localhost:1/test", "spring.flyway.enabled=false",
+                "spring.flyway.enabled=false",
                 "ADMIN_JWT_ISSUER=https://issuer.example.test", "ADMIN_JWT_AUDIENCE=admin",
                 "ADMIN_JWT_JWK_SET_URI=https://issuer.example.test/keys", "agent.security.audience=legacy")
                 .run(context -> {

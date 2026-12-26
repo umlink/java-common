@@ -18,8 +18,8 @@ class AgentNameTest {
 
     @ParameterizedTest
     @NullAndEmptySource
-    @ValueSource(strings = {" \t ", "A\nB", "A\u007fB"})
-    void rejectsMissingBlankOrControlCharacters(String value) {
+    @ValueSource(strings = {" \t ", "A\nB", "A\u007fB", "A\ud800", "\udc00B"})
+    void rejectsMissingBlankControlOrUnpairedSurrogate(String value) {
         assertThrows(AgentName.InvalidAgentName.class, () -> new AgentName(value));
     }
 }

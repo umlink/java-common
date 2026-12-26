@@ -8,7 +8,7 @@ Maven 命令在 `backend/` 下执行，Windows 下将 `sh ./mvnw` 换成 `.\mvnw
 | --- | --- |
 | 默认构建 | JDK 21，`sh ./mvnw clean verify`。无需中间件。 |
 | 交易领域规则 | `sh ./mvnw -Ptransaction-demo -pl examples/platform-transaction-demo -am test`。不连接数据库，覆盖状态转换、重放参数、数量及编码边界。 |
-| 依赖裁剪 | 从仓库根目录执行 `python3 scripts/verify-modularity.py`。在临时副本移除 Agent，先在没有 `examples/` 目录时构建 Admin，再复制保留的示例并运行其常规测试。检查仅 MySQL 的 Admin、四种单组件 H5 和 MySQL + Redis H5 的实际 JAR。 |
+| 依赖裁剪 | 从仓库根目录执行 `python3 scripts/verify-modularity.py`。在临时副本验证四种单组件 H5 和 MySQL + Redis H5 的实际 JAR。随后移除 Agent，在没有 `examples/` 目录时构建仅 MySQL 的 Admin 并检查制品，再复制保留的示例并运行其常规测试。 |
 | 集成验证 | 准备[专用 MySQL 测试库](../README.md#mysql-集成测试)，运行 `sh ./mvnw -Pmysql-it clean verify`。合并与发布使用 `CI=true` 校验 MySQL 8.4。 |
 | 容器验证 | Docker、BuildKit 和支持 `!reset` 和 `!override` 的 Compose，运行 `sh scripts/verify-containers.sh`。使用独立 Compose 项目、配置目录和临时 MySQL，不映射主机端口。结束后清理本次容器、卷和应用镜像。 |
 
@@ -21,6 +21,14 @@ Maven 命令在 `backend/` 下执行，Windows 下将 `sh ./mvnw` 换成 `.\mvnw
 联合构建的集成测试共用专用测试库。执行交易迁移 V2.1 后，只加载 V1 或 V1、V2 的测试上下文可能提示库版本较新。核对 `flyway_schema_history` 和当前构建的脚本范围，确认各迁移成功、版本和校验和一致。正式库出现此提示时应先排查错误连接或部署版本，勿删除历史记录或关闭校验。
 
 JaCoCo 的 HTML 入口分别在 `applications/platform-admin/target/site/jacoco-aggregate/index.html` 和 `applications/platform-h5/target/site/jacoco-aggregate/index.html`。CI 还收集对应可选构建目录下的报告，统一归档为 `jacoco-reports`。报告按应用汇总当前模块和直接依赖，统计 Maven 测试 JVM 内的执行数据。独立启动的 JAR 与容器没有挂载探针。两端共享部分模块，不叠加覆盖率。
+
+## 数据库隔离
+
+Admin 集成测试只从 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME` 和 `AGENT_TEST_DB_PASSWORD` 读取测试库连接，库名须以 `_test` 结尾。测试启动 Spring Boot 时先移除系统环境和 JVM 属性来源，防止 `JAVA_TOOL_OPTIONS` 中的 Hikari、Flyway 或外部配置参数重定向连接。打包测试启动的子进程使用单独的环境和工作目录。
+
+独立启动商品或交易示例时，示例 YAML 将 `admin.database.required-url` 设为 `DEMO_DB_URL`。数据源、Hikari 和 Flyway 的 JDBC 地址必须与它完全一致。指定专用地址时不允许通过 JNDI、其他数据源实现、驱动附加属性、catalog、schema 或连接初始化 SQL 切换目标。账号和连接池大小可独立配置。正式 Admin 默认不指定专用地址。
+
+在 `backend/` 运行 `sh ./mvnw -pl applications/platform-admin -am "-Pproduct-demo,transaction-demo" "-Dtest=DatabaseIsolationTest,DatabaseTargetConfigTest" -Dsurefire.failIfNoSpecifiedTests=false test` 可验证来源隔离、两个示例的地址冲突和正式配置兼容性，无需启动数据库。已裁剪示例时移除对应的 Maven profile。
 
 ## 对象存储联调
 

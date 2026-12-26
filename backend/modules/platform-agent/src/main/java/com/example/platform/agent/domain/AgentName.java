@@ -10,7 +10,8 @@ public record AgentName(String value) {
         }
         value = value.strip();
         if (value.isEmpty() || value.codePointCount(0, value.length()) > MAX_CODE_POINTS
-                || value.codePoints().anyMatch(Character::isISOControl)) {
+                || value.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                        || Character.getType(cp) == Character.SURROGATE)) {
             throw new InvalidAgentName();
         }
     }

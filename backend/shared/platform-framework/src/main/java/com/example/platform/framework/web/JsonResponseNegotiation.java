@@ -3,6 +3,7 @@ package com.example.platform.framework.web;
 import com.example.platform.common.web.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.ResolvableType;
@@ -17,7 +18,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
-/** Checks that a JSON response is acceptable before the use case performs a write. */
+/** Select the UTF-8 JSON representation before invoking the use case. */
 @Configuration(proxyBeanMethods = false)
 public class JsonResponseNegotiation implements WebMvcConfigurer, HandlerInterceptor {
     private static final HeaderContentNegotiationStrategy ACCEPT_HEADER = new HeaderContentNegotiationStrategy();
@@ -30,12 +31,10 @@ public class JsonResponseNegotiation implements WebMvcConfigurer, HandlerInterce
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws HttpMediaTypeNotAcceptableException {
-        switch (request.getMethod()) {
-            case "POST", "PUT", "PATCH", "DELETE" -> {
-                if (handler instanceof HandlerMethod method && hasJsonEnvelope(method)) {
-                    requireAccepted(new ServletWebRequest(request));
-                }
-            }
+        if (handler instanceof HandlerMethod method && hasJsonEnvelope(method)) {
+            requireAccepted(new ServletWebRequest(request));
+            // Prevent MVC from selecting a different, unwritable charset after the transaction commits.
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         }
         return true;
     }
@@ -53,7 +52,8 @@ public class JsonResponseNegotiation implements WebMvcConfigurer, HandlerInterce
         MediaType bestRange = null;
         double quality = 0;
         for (MediaType range : ACCEPT_HEADER.resolveMediaTypes(request)) {
-            if (!range.includes(MediaType.APPLICATION_JSON)) {
+            if (!range.includes(MediaType.APPLICATION_JSON)
+                    || range.getCharset() != null && !StandardCharsets.UTF_8.equals(range.getCharset())) {
                 continue;
             }
             MediaType candidate = range.removeQualityValue();

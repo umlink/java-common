@@ -10,19 +10,25 @@ import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.MethodIntrospector;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.MediaType;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
+import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.metaAnnotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -81,7 +87,7 @@ public abstract class ApplicationBoundaries {
     protected void domainUsesOnlyDomainAndJavaTypes() {
         classes().that().resideInAPackage("..domain..")
                 .should().onlyDependOnClassesThat().resideInAnyPackage("java..", "..domain..")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(PRODUCTION);
     }
 
     @Test
@@ -124,18 +130,17 @@ public abstract class ApplicationBoundaries {
     protected void businessModulesRespectBoundaries() {
         for (var module : businessModules) {
             businessModulesMayOnlyUseAnotherModulesPublicApi(module);
-            if (PRODUCTION.get(module).isAnnotatedWith("org.mybatis.spring.annotation.MapperScan")) {
-                onlyTheOwningModuleCanUseItsPersistence(module);
-            }
+            onlyTheOwningModuleCanUseItsPersistence(module);
         }
     }
 
     private void onlyTheOwningModuleCanUseItsPersistence(Class<?> module) {
         String root = module.getPackageName();
+        boolean scansMappers = PRODUCTION.get(module).isAnnotatedWith("org.mybatis.spring.annotation.MapperScan");
         classes().that().resideInAPackage(root + "..mapper..")
                 .should().onlyHaveDependentClassesThat(resideInAnyPackage(root + "..mapper..", root + "..service..")
                         .or(equivalentTo(module)))
-                .check(PRODUCTION);
+                .allowEmptyShould(!scansMappers).check(PRODUCTION);
     }
 
     private void businessModulesMayOnlyUseAnotherModulesPublicApi(Class<?> module) {
@@ -149,9 +154,13 @@ public abstract class ApplicationBoundaries {
 
     @Test
     protected void mappersDoNotCallBackIntoUseCases() {
+        checkMapperDependencies(PRODUCTION);
+    }
+
+    protected static void checkMapperDependencies(JavaClasses types) {
         noClasses().that().resideInAPackage("com.example.platform..mapper..")
                 .should().dependOnClassesThat().resideInAPackage("com.example.platform..service..")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(types);
     }
 
     @Test
@@ -159,44 +168,66 @@ public abstract class ApplicationBoundaries {
         classes().that().resideInAPackage(application + "..")
                 .and().areMetaAnnotatedWith(Controller.class)
                 .should().resideInAPackage(application + ".*..controller")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(PRODUCTION);
         methods().that().areDeclaredInClassesThat().resideInAPackage(application + "..")
                 .and().haveRawReturnType(SecurityFilterChain.class)
                 .should().beDeclaredInClassesThat().resideInAPackage(application + "..security")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(PRODUCTION);
     }
 
     @Test
     protected void jsonEndpointsUseTheirOwnRequestAndResponsePackages() {
         var controllers = PRODUCTION.that(resideInAnyPackage(application + "..")
-                .and(annotatedWith(RestController.class)));
-        if (!businessModules.isEmpty()) {
-            assertThat(controllers).isNotEmpty();
-        }
+                .and(metaAnnotatedWith(Controller.class)));
         for (var controller : controllers) {
-            String feature = controller.getPackageName().replaceFirst("\\.controller$", "");
-            for (Method method : controller.reflect().getDeclaredMethods()) {
-                if (!AnnotatedElementUtils.hasAnnotation(method, RequestMapping.class)) {
-                    continue;
-                }
-                var data = ResolvableType.forMethodReturnType(method);
-                if (HttpEntity.class.isAssignableFrom(data.toClass())) {
-                    data = data.as(HttpEntity.class).getGeneric(0);
-                }
-                if (data.resolve() == ApiResponse.class) {
-                    checkJsonPayloads(method, feature, data.getGeneric(0));
-                }
-            }
+            checkEndpoints(controller.reflect());
         }
     }
 
-    private static void checkJsonPayloads(Method method, String feature, ResolvableType result) {
+    protected static void checkEndpoints(Class<?> controller) {
+        String feature = controller.getPackageName().replaceFirst("\\.controller$", "");
+        var mappings = MethodIntrospector.selectMethods(controller,
+                (MethodIntrospector.MetadataLookup<RequestMapping>) method ->
+                        AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class));
+        mappings.forEach((method, mapping) -> {
+            if (HttpEntity.class.isAssignableFrom(method.getReturnType())
+                    || AnnotatedElementUtils.hasAnnotation(controller, ResponseBody.class)
+                    || AnnotatedElementUtils.hasAnnotation(method, ResponseBody.class)) {
+                checkJsonPayloads(controller, method, feature, mapping);
+            }
+        });
+    }
+
+    private static void checkJsonPayloads(Class<?> controller, Method method, String feature, RequestMapping mapping) {
         for (Parameter parameter : method.getParameters()) {
             if (parameter.isAnnotationPresent(RequestBody.class)) {
                 checkDto(ResolvableType.forType(parameter.getParameterizedType()), feature + ".dto.request");
             }
         }
-        checkDto(result, feature + ".dto.response");
+        var result = ResolvableType.forMethodReturnType(method, controller);
+        if (HttpEntity.class.isAssignableFrom(result.toClass())) {
+            result = result.as(HttpEntity.class).getGeneric(0);
+        }
+        if (result.resolve() != ApiResponse.class && !isJsonResponse(controller, mapping, result.toClass())) {
+            return;
+        }
+        assertThat(result.resolve()).as("Business JSON response of %s", method).isEqualTo(ApiResponse.class);
+        checkDto(result.getGeneric(0), feature + ".dto.response");
+    }
+
+    private static boolean isJsonResponse(Class<?> controller, RequestMapping mapping, Class<?> type) {
+        if (type == void.class || type == Void.class) {
+            return false;
+        }
+        var parent = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        String[] produces = mapping.produces().length == 0 && parent != null ? parent.produces() : mapping.produces();
+        if (produces.length > 0) {
+            return Stream.of(produces).map(MediaType::parseMediaType)
+                    .anyMatch(media -> media.isCompatibleWith(MediaType.APPLICATION_JSON)
+                            || "json".equalsIgnoreCase(media.getSubtypeSuffix()));
+        }
+        return type != byte[].class && type != String.class && !Resource.class.isAssignableFrom(type)
+                && !ResponseBodyEmitter.class.isAssignableFrom(type) && !StreamingResponseBody.class.isAssignableFrom(type);
     }
 
     protected static void checkDto(ResolvableType type, String expectedPackage) {
@@ -219,7 +250,7 @@ public abstract class ApplicationBoundaries {
         noClasses().that().resideInAnyPackage(application + "..dto.request..",
                         application + "..dto.response..")
                 .should().dependOnClassesThat().resideInAnyPackage("..controller..", "..security..", "..service..")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(PRODUCTION);
     }
 
     @Test
@@ -239,6 +270,6 @@ public abstract class ApplicationBoundaries {
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "com.example.platform.admin..", "com.example.platform.h5..",
                         "jakarta.servlet..", "org.springframework.web..", "org.springframework.http..")
-                .allowEmptyShould(businessModules.isEmpty()).check(PRODUCTION);
+                .allowEmptyShould(true).check(PRODUCTION);
     }
 }

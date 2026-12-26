@@ -2,12 +2,16 @@ package com.example.platform.admin.transactiondemo;
 
 import com.example.platform.admin.AdminIntegrationSupport;
 import com.example.platform.transactiondemo.domain.Buyer;
+import com.example.platform.transactiondemo.domain.Order;
 import com.example.platform.transactiondemo.domain.OrderIntent;
 import com.example.platform.transactiondemo.mapper.InventoryMapper;
+import com.example.platform.transactiondemo.mapper.OrderStatusTypeHandler;
 import com.example.platform.transactiondemo.service.OrderService;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.ActiveProfiles;
@@ -44,6 +48,7 @@ class OrderContractIT extends AdminIntegrationSupport {
     @Test
     void cancellationRestoresOnceAndReplayingCreationKeepsOriginalIdentity() throws Exception {
         String id = place();
+        assertThat(storedStatus(id)).isEqualTo("PLACED");
         assertThat(available()).isZero();
         mvc.perform(request("1")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
@@ -56,6 +61,7 @@ class OrderContractIT extends AdminIntegrationSupport {
         mvc.perform(action(id, "complete")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("STATE_CONFLICT"));
         assertThat(place()).isEqualTo(id);
+        assertThat(storedStatus(id)).isEqualTo("CANCELLED");
         assertThat(available()).isEqualTo(2);
     }
 
@@ -67,7 +73,27 @@ class OrderContractIT extends AdminIntegrationSupport {
         mvc.perform(action(id, "complete")).andExpect(status().isOk());
         mvc.perform(action(id, "complete")).andExpect(status().isOk());
         mvc.perform(action(id, "cancel")).andExpect(status().isConflict());
+        assertThat(storedStatus(id)).isEqualTo("COMPLETED");
         assertThat(available()).isZero();
+    }
+
+    @Test
+    void rejectsUnknownStoredStatusWithoutChangingDatabaseConstraints() {
+        var handler = sessions.getConfiguration().getTypeHandlerRegistry().getTypeHandler(Order.Status.class);
+        assertThat(handler).isInstanceOf(OrderStatusTypeHandler.class);
+        // The table CHECK prevents unknown codes. Use a projection to simulate a newer writer.
+        assertThatThrownBy(() -> sql.queryForObject("SELECT 'PENDING' AS status",
+                (row, index) -> handler.getResult(row, "status")))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void exactIntegerQuantityReservesStockAndReplaysWithTheSameValue() throws Exception {
+        var result = mvc.perform(request("2.0")).andExpect(status().isCreated()).andReturn();
+        var id = json.readTree(result.getResponse().getContentAsByteArray()).at("/data/id").asString();
+        assertThat(place()).isEqualTo(id);
+        assertThat(available()).isZero();
+        assertThat(orderCount()).isOne();
     }
 
     @Test
@@ -83,15 +109,16 @@ class OrderContractIT extends AdminIntegrationSupport {
         assertThat(orderCount()).isZero();
     }
 
-    @Test
-    void refusedJsonCannotReserveReleaseOrComplete() throws Exception {
-        String excluded = "application/json;q=0, */*";
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json;q=0, */*", "application/json;charset=GBK"})
+    void refusedJsonCannotReserveReleaseOrComplete(String excluded) throws Exception {
         mvc.perform(request("2").accept(excluded)).andExpect(status().isNotAcceptable());
         assertThat(orderCount()).isZero();
         assertThat(available()).isEqualTo(2);
         String id = place();
         mvc.perform(action(id, "complete").accept(excluded)).andExpect(status().isNotAcceptable());
         mvc.perform(action(id, "cancel").accept(excluded)).andExpect(status().isNotAcceptable());
+        assertThat(storedStatus(id)).isEqualTo("PLACED");
         assertThat(available()).isZero();
         mvc.perform(action(id, "cancel")).andExpect(status().isOk());
         assertThat(available()).isEqualTo(2);
@@ -118,7 +145,13 @@ class OrderContractIT extends AdminIntegrationSupport {
     @Test
     void publishesCreationAndBothConflictCodes() throws Exception {
         String operation = "$.paths['" + PATH + "'].post";
+        String quantity = "$.components.schemas.PlaceOrderRequest.properties.quantity";
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(operation + ".requestBody.content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/PlaceOrderRequest"))
+                .andExpect(jsonPath(quantity + ".type").value("integer"))
+                .andExpect(jsonPath(quantity + ".minimum").value(1))
+                .andExpect(jsonPath(quantity + ".maximum").value(2147483647))
                 .andExpect(jsonPath(operation + ".responses['201']").exists())
                 .andExpect(jsonPath(operation + ".responses['200']").doesNotHaveJsonPath())
                 .andExpect(jsonPath(operation + ".responses['409'].description", containsString("STATE_CONFLICT")))
@@ -142,6 +175,10 @@ class OrderContractIT extends AdminIntegrationSupport {
 
     private MockHttpServletRequestBuilder action(String id, String action) {
         return post(PATH + "/" + id + "/" + action).header("Authorization", owner);
+    }
+
+    private String storedStatus(String id) {
+        return sql.queryForObject("SELECT status FROM demo_order WHERE id = ?", String.class, id);
     }
 
     private int available() {

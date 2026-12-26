@@ -14,7 +14,9 @@
 
 Maven 的 `product-demo` 决定是否打包示例。Spring 的同名 profile 决定是否开放接口。复用 Admin 的 JWT 校验、分页和 HTTP 配置，默认发布包不含商品代码或 V2。集成测试放在 `src/it/java`，由示例构建的 Admin 测试阶段编译运行。
 
-在 `backend/` 下准备独立空库，设置 `DEMO_DB_URL`、`DEMO_DB_USERNAME`、`DEMO_DB_PASSWORD` 和 [Admin JWT 变量](../../../README.md#启用-agent-业务)。使用独立终端，不要继承其他部署的 `SPRING_DATASOURCE_*`、`SPRING_FLYWAY_*` 等覆盖项。下列命令只加载类路径配置，避免读取本地正式环境的 YAML。
+在 `backend/` 下准备独立空库，设置 `DEMO_DB_URL`、`DEMO_DB_USERNAME`、`DEMO_DB_PASSWORD` 和 [Admin JWT 变量](../../../README.md#启用-agent-业务)。下列命令只加载类路径配置，避免读取本地正式环境的 YAML。
+
+在独立终端启动，清除其他部署遗留的 `SPRING_DATASOURCE_*`、`SPRING_FLYWAY_*` 和 JVM 数据库参数。示例用 `DEMO_DB_URL` 固定专用库。若地址为空、实际数据源、Hikari 或 Flyway 地址与它不一致，或另行指定了库名或 schema，启动会在连接数据库前失败。请核对地址和账号并移除冲突配置。[隔离验证](../../../docs/verification.md#数据库隔离)
 
 ```sh
 sh ./mvnw -Pproduct-demo -pl applications/platform-admin -am clean package

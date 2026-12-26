@@ -2,6 +2,7 @@ package com.example.platform.infrastructure;
 
 import java.util.List;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -18,30 +19,36 @@ public class InfrastructureSettings {
         return factory -> {
             Binder binder = Binder.get(environment);
             if (environment.matchesProfiles("mysql")) {
-                requireClient("mysql", "com.mysql.cj.jdbc.Driver");
-                requireClient("mysql", "org.springframework.jdbc.datasource.DataSourceUtils");
+                if (!ClassUtils.isPresent("com.mysql.cj.jdbc.Driver", factory.getBeanClassLoader())) {
+                    throw new IllegalStateException("Missing dependency for mysql: MySQL Connector/J");
+                }
+                requireBean(factory, "mysql", "javax.sql.DataSource");
                 require(binder, "spring.datasource.url");
             }
             if (environment.matchesProfiles("redis")) {
-                requireClient("redis", "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration");
-                requireClient("redis", "io.lettuce.core.RedisClient");
+                requireBean(factory, "redis", "org.springframework.data.redis.connection.RedisConnectionFactory");
                 require(binder, "spring.data.redis.url", "spring.data.redis.host",
                         "spring.data.redis.cluster.nodes", "spring.data.redis.sentinel.nodes");
             }
             if (environment.matchesProfiles("elasticsearch")) {
-                requireClient("elasticsearch", "org.springframework.boot.elasticsearch.autoconfigure.ElasticsearchClientAutoConfiguration");
-                requireClient("elasticsearch", "co.elastic.clients.elasticsearch.ElasticsearchClient");
+                requireBean(factory, "elasticsearch", "co.elastic.clients.elasticsearch.ElasticsearchClient");
                 require(binder, "spring.elasticsearch.uris");
             }
             if (environment.getProperty("platform.storage.enabled", Boolean.class, false)) {
-                requireClient("storage", "com.example.platform.infrastructure.storage.ObjectStorage");
+                requireBean(factory, "storage", "com.example.platform.infrastructure.storage.ObjectStorage");
             }
         };
     }
 
-    private static void requireClient(String feature, String type) {
-        if (!ClassUtils.isPresent(type, ClassUtils.getDefaultClassLoader())) {
-            throw new IllegalStateException("Missing dependency for " + feature + ": " + type);
+    private static void requireBean(ConfigurableListableBeanFactory factory, String feature, String type) {
+        try {
+            Class<?> client = ClassUtils.forName(type, factory.getBeanClassLoader());
+            // Check registered types without instantiating clients or connecting to their endpoints.
+            if (factory.getBeanNamesForType(client, true, false).length == 0) {
+                throw new IllegalStateException("No bean configured for " + feature + ": " + type);
+            }
+        } catch (ClassNotFoundException ex) {
+            throw new IllegalStateException("Missing dependency for " + feature + ": " + type, ex);
         }
     }
 

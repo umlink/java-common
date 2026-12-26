@@ -98,7 +98,9 @@ class PackagedAdminIT extends AgentIntegrationSupport {
                 jwks.resume();
             }
             assertRoutingFailures(client, endpoint, access, key);
-            var response = client.send(post, HttpResponse.BodyHandlers.ofString());
+            var withFallback = HttpRequest.newBuilder(post, (name, value) -> true)
+                    .header("Accept", "application/json;charset=GBK, application/json;charset=UTF-8;q=0.5").build();
+            var response = client.send(withFallback, HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(201);
             var body = json.readTree(response.body());
             assertThat(body.path("code").asString()).isEqualTo("OK");
@@ -138,7 +140,7 @@ class PackagedAdminIT extends AgentIntegrationSupport {
         assertThat(error.path("traceId").asString())
                 .isEqualTo(wrongMethod.headers().firstValue("X-Trace-Id").orElseThrow());
 
-        for (String accept : List.of("text/plain", "*/*, application/json;q=0")) {
+        for (String accept : List.of("text/plain", "*/*, application/json;q=0", "application/json;charset=GBK")) {
             var incompatible = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(10))
                     .header("Authorization", "Bearer " + access).header("Content-Type", "application/json")
                     .header("Accept", accept).header("Idempotency-Key", key)

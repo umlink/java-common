@@ -85,7 +85,7 @@ sh ./mvnw -pl applications/platform-h5 -am -Ph5-redis clean verify
 
 原来使用全量中间件的 H5 可继续用 `-Ph5-middleware` 构建。改用精简包前先核对部署配置，回退时换回相应制品及原配置。
 
-两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent、商品或交易时还检查数据库。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
+两端默认监听 8080。`/actuator/health/liveness` 检查进程，`/actuator/health/readiness` 在 Admin 启用 Agent、商品或交易时还检查数据库。Admin 业务默认等待连接池 2 秒，连接校验超时 1 秒。调整时为容器的 4 秒就绪探针留出余量。三个健康端点允许匿名 GET，部署时应限制管理网络的访问范围。
 
 <details>
 <summary>Windows 启动提示：Unable to establish loopback connection</summary>
@@ -126,7 +126,7 @@ Compose 构建参数 `H5_MIDDLEWARE` 接受 `false`（默认）、`true`（全�
 
 ## 按需启用基础设施
 
-将[本地 YAML 示例](backend/config/application.example.yml)复制为 `backend/config/admin/application.yml` 或 `backend/config/h5/application.yml`，填写对应段，在 `spring.profiles.active` 加入所需项并重启。上面的启动命令显式选择各端配置目录。旧布局的 `config/application.yml`、`config/admin/` 和 `config/h5/` 需按端迁移，检查目标文件后再复制，避免覆盖已有配置。默认列表为空，启用的组件缺少必需端点时启动失败。
+将[本地 YAML 示例](backend/config/application.example.yml)复制为 `backend/config/admin/application.yml` 或 `backend/config/h5/application.yml`，填写对应段，在 `spring.profiles.active` 加入所需项并重启。上面的启动命令显式选择各端配置目录。旧布局的 `config/application.yml`、`config/admin/` 和 `config/h5/` 需按端迁移，检查目标文件后再复制，避免覆盖已有配置。默认列表为空。启用的组件缺少依赖、必需端点或客户端 Bean 时启动失败。配置文件中的环境变量须传给应用进程。Compose 仅挂载 YAML，使用占位符时通过本地覆盖文件的 `environment` 或 `env_file` 按端传入。
 
 | Profile | 启用行为及配置 |
 | --- | --- |
@@ -134,7 +134,7 @@ Compose 构建参数 `H5_MIDDLEWARE` 接受 `false`（默认）、`true`（全�
 | `agent` | 仅 Admin。开放 Agent 接口，配置数据源与 `admin.security.*`。 |
 | `transaction-demo` | 仅[交易示例构建](backend/examples/platform-transaction-demo/README.md)。使用专用演示库，启用下单、取消和完成接口。 |
 | `product-demo` | 仅[示例构建](#商品-crud-示例)。使用独立演示库，不加载旧 Agent 数据源别名。 |
-| `redis` | 用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
+| `redis` | 默认使用 Lettuce。用 `spring.data.redis.*` 配置 URL、单机、集群或哨兵，例如 `active: [redis]`。 |
 | `elasticsearch` | 用 `spring.elasticsearch.uris` 配置客户端，按集群配置认证及 TLS。 |
 
 ### Admin 数据库迁移
@@ -188,9 +188,9 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 
 ### 创建 Agent
 
-`POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 Accept，应允许 JSON。
+`POST /api/agent/admin/agents`，JSON 请求示例 `{"name":"知识助手"}`。提交 `Authorization: Bearer <access-token>`（scope 为 `agent.write`）和 `Idempotency-Key`。若指定 `Accept`，应允许 UTF-8 JSON，如 `application/json`。仅接受其他字符集时返回 406，拒绝写入。
 
-名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`，区分大小写。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
+名称去除首尾空白后为 1–120 个 Unicode 码点，排除控制字符和未配对的 UTF-16 代理码元。幂等键为 1–100 个 ASCII 字母、数字或 `._:-`，区分大小写。以 issuer、subject 和创建键去重，保留初始名称至记录生命周期结束。
 
 | HTTP | 结果 |
 | --- | --- |
@@ -216,6 +216,6 @@ Mapper XML 随同名接口加载，删除旧的 `mybatis.mapper-locations` 或 `
 .\mvnw.cmd -Pmysql-it clean verify
 ```
 
-测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放与权限隔离。加上 `-Pproduct-demo` 时还会验证示例 CRUD 和分页。Admin 测试上下文忽略系统环境中的部署配置，直接读取上述三个测试变量。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
+测试会迁移并写入样本记录，使用临时签名密钥和本机公钥服务，验证 JWT、事务、同键并发、幂等重放与权限隔离。加上 `-Pproduct-demo` 时还会验证示例 CRUD 和分页。Admin 测试启动时隔离系统环境与 JVM 部署参数，直接读取上述三个测试变量。详见[数据库隔离](docs/verification.md#数据库隔离)。打包后的 Admin 子进程只接收测试指定的环境变量和临时 YAML，验证前缀、跨实例重放、数据库不可用和迁移校验失败。
 
 合并和发布设置 `CI=true`，提供同一组测试变量，在 `backend/` 运行 `sh ./mvnw clean verify` 和 `sh ./mvnw "-Pproduct-demo,transaction-demo,h5-middleware" verify`，验证正式包和可选组合。已裁剪示例时从第二条命令移除对应的 profile，保留 `h5-middleware`。CI 自动选择保留的示例、运行集成测试并校验引擎版本。容器验证、覆盖率报告与性能测量见[验证与基线](docs/verification.md)。

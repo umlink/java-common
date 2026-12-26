@@ -6,11 +6,12 @@ import com.example.platform.transactiondemo.domain.OrderIntent;
 import org.apache.ibatis.annotations.Param;
 
 public interface OrderMapper {
-    void insertOrKeep(@Param("id") String id, @Param("buyer") Buyer buyer, @Param("intent") OrderIntent intent);
+    void insertOrKeep(@Param("id") String id, @Param("buyer") Buyer buyer, @Param("intent") OrderIntent intent,
+                      @Param("initial") Order.Status initial);
 
     Order findCreation(@Param("buyer") Buyer buyer, @Param("key") String key);
 
     Order lockOwned(@Param("buyer") Buyer buyer, @Param("id") String id);
 
-    int finish(@Param("id") String id, @Param("status") Order.Status status);
+    int finish(@Param("id") String id, @Param("expected") Order.Status expected, @Param("target") Order.Status target);
 }

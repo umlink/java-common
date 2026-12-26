@@ -41,6 +41,7 @@ public abstract class AdminIntegrationSupport {
     static void configureDatabase(DynamicPropertyRegistry config) throws Exception {
         String url = databaseUrl();
         config.add("spring.datasource.url", () -> url);
+        config.add("admin.database.required-url", () -> url);
         config.add("spring.datasource.username", () -> required("AGENT_TEST_DB_USERNAME"));
         config.add("spring.datasource.password", () -> required("AGENT_TEST_DB_PASSWORD"));
     }

@@ -44,6 +44,9 @@ jobs:
           # Deliberately unreachable. Integration tests must isolate migrations and writes to AGENT_TEST_DB_URL.
           SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:1/conflict_test
           SPRING_FLYWAY_URL: jdbc:mysql://127.0.0.1:1/conflict_test
+          JAVA_TOOL_OPTIONS: >-
+            -Dspring.datasource.hikari.jdbc-url=jdbc:mysql://127.0.0.1:1/conflict_test
+            -Dspring.flyway.url=jdbc:mysql://127.0.0.1:1/conflict_test
         run: |
           demos=$(python3 ../scripts/verify-modularity.py --demo-profiles)
           sh ./mvnw -B -ntp clean verify
