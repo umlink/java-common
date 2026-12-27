@@ -464,8 +464,10 @@ export async function checkChatInputs(page) {
     return ok(route, { ...continued, status: "COMPLETED" });
   });
   let continuedReads = 0;
-  await page.route("**/runs/continued", route => {
+  await page.route("**/runs/continued", async route => {
     continuedReads++;
+    // Let history win the race with the usage lookup on a terminal replay.
+    await page.getByText("回答前缀和后文", { exact: true }).waitFor();
     return ok(route, { ...continued, text: "回答前缀和后文", usage: { totalTokens: 2784 },
       status: "COMPLETED", deliveryMode: "STREAM", snapshotSeq: 1, errorCode: null });
   });

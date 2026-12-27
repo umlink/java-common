@@ -361,9 +361,22 @@ try {
   }), { times: 1 });
   await retrySend.click();
   await page.getByText("操作太频繁，请稍后再试", { exact: true }).waitFor();
+  // Once accepted, a throttled first history read must recover without another write.
+  const historyReads = [];
+  const recordHistory = req => {
+    if (new URL(req.url()).pathname.endsWith("/messages")) historyReads.push({ url: req.url(), time: performance.now() });
+  };
+  page.on("request", recordHistory);
+  await page.route("**/sessions/*/messages?*", route => route.fulfill({
+    status: 429, headers: { "Retry-After": "1" }, json: { code: "SYSTEM_BUSY" },
+  }), { times: 1 });
   await retrySend.click();
   await roundAction(page.getByRole("button", { name: "停止", exact: true }));
   await page.getByText("总价", { exact: true }).waitFor();
+  page.off("request", recordHistory);
+  assert.equal(historyReads.length, 2);
+  assert.equal(historyReads[1].url, historyReads[0].url);
+  assert.ok(historyReads[1].time - historyReads[0].time >= 990);
   assert.equal(operations.length, 3);
   assert.deepEqual(operations, Array(3).fill(operations[0]));
   assert.ok(operations[0].clientRequestId);

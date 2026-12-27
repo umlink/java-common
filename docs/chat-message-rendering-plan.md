@@ -17,6 +17,7 @@
 [chat.ts](../frontend/h5/src/api/chat.ts) 发起 JSON、附件上传和 SSE 请求。[chatStream.ts](../frontend/h5/src/api/chatStream.ts) 负责解帧，[followChatRun](../frontend/h5/src/hooks/followChatRun.ts) 管理订阅、退避与计时，[chatRunReducer](../frontend/h5/src/state/chatRunReducer.ts) 合并连续正文和快照。读流、缺段、心跳及终态处理见[恢复协议](chat-v1.3.md#按任务和版本合并数据终态优先)。
 
 - 首发受理将会话加入列表，从历史恢复活动任务。续聊受理、生成结束及页面恢复时刷新历史和会话首页。保留顶栏用量读取，历史回复不逐条查任务。切换会话或账号时按[页面生命周期](../frontend/h5/AGENTS.md#页面生命周期与弱网)清理。
+- 原键重放返回已结束的任务时，先查历史。同一任务和助手消息已是终态且任务不再活跃时，直接展示历史正文，顶栏按需查一次用量。历史读取失败或未确认终态时，再从任务快照恢复。
 - 点停止时保留下一条草稿，同一在途取消只发一次。自然完成可能先于取消生效，不能提前显示已停止。
 - 历史先返回终态时暂停动画，等待任务确认后才开放复制和结束时间。只有消息 ID、任务 ID、终态、正文和附件 ID 序列全部对齐，历史才接替本地终态。
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpError } from "../api/http";
 import { ROLE } from "../constants/chat";
+import { waitForRetry } from "./waitForRetry";
 import type { ChatApi } from "../api/chat";
 import type { ChatMessage, History, Session, SessionCursor } from "../types/chat";
 
@@ -114,13 +115,20 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
   const flight = useRef(false);
   const firstPageRequest = useRef(0);
 
-  const refresh = useCallback(async (ctl = scope.current) => {
+  const refresh = useCallback(async (initial = false) => {
+    const ctl = scope.current;
     if (!sessionId || !ctl || ctl.signal.aborted) return;
     const revision = ++firstPageRequest.current;
     const current = () => !ctl.signal.aborted && revision === firstPageRequest.current;
     try {
-      const value = await api.history(sessionId, null, ctl.signal);
-      if (!current()) return;
+      const read = () => api.history(sessionId, null, ctl.signal);
+      const value = await read().catch(async error => {
+        // The first page identifies an already accepted run. Only retry this read.
+        if (!initial || !(error instanceof HttpError) || error.status !== 429 || error.retryAfterMs === null) throw error;
+        await waitForRetry(error.retryAfterMs, ctl.signal);
+        if (current()) return read();
+      });
+      if (!value || !current()) return;
       setRemoved(false);
       setHistory(previous => {
         const tail = previous?.messages.at(-1);
@@ -134,6 +142,7 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
           messages: [...older, ...value.messages] };
       });
       setError(null);
+      return value;
     } catch (cause) {
       if (!current()) return;
       if (cause instanceof HttpError && cause.status === 404 && cause.code === "NOT_FOUND") {
@@ -146,7 +155,7 @@ export function useChatHistory(api: ChatApi, sessionId: string | null) {
   useEffect(() => {
     const ctl = new AbortController();
     scope.current = ctl;
-    void refresh(ctl);
+    void refresh(true);
     return () => ctl.abort();
   }, [refresh]);
 

@@ -113,6 +113,31 @@ test("401 reauthentication retries the exact same mutation and request key once"
   assert.equal(JSON.parse(observed[1].body).clientRequestId, "same-key");
 });
 
+test("SSE admission refreshes an expired token once and recovers a 503 by reading the same run", async t => {
+  let state = running();
+  const calls = [];
+  let refreshes = 0;
+  const api = createChatApi(async reload => {
+    if (reload) refreshes++;
+    return refreshes ? "new" : "old";
+  });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method ?? "GET", "GET");
+    calls.push([url, init.headers.get("Authorization")]);
+    if (url.endsWith("/events")) return new Response(null, { status: refreshes ? 503 : 401 });
+    const value = refreshes ? snapshot(2, "完整正文", RUN.completed).value : snapshot(1, "完整").value;
+    return Response.json({ code: "OK", data: value });
+  });
+  await followChatRun({ api, signal: AbortSignal.timeout(4000), state: () => state,
+    apply: action => { state = reduceRun(state, action); }, blocked: assert.fail });
+  const path = "/api/chat/h5/runs/" + runId;
+  assert.deepEqual(calls, [[path, "Bearer old"], [path + "/events", "Bearer old"],
+    [path + "/events", "Bearer new"], [path, "Bearer new"]]);
+  assert.equal(refreshes, 1);
+  assert.equal(state.text, "完整正文");
+  assert.equal(state.status, RUN.completed);
+});
+
 test("invalid successful reads stop recovery and preserve the continuous prefix", async t => {
   let response;
   t.mock.method(globalThis, "fetch", async () => response);

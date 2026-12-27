@@ -1,6 +1,7 @@
 import { CONNECTION, DELIVERY, EVENT, OUTPUT, POLL_MIN_MS, RECONNECT_MIN_MS, RECOVERY_MAX_MS, SILENCE_MS, isActive } from "../constants/chat.ts";
 import { readEvents } from "../api/chatStream.ts";
 import { combineSignals, HttpError } from "../api/http.ts";
+import { waitForRetry } from "./waitForRetry.ts";
 import type { ChatApi } from "../api/chat.ts";
 import type { RunAction, RunState } from "../state/chatRunReducer.ts";
 
@@ -10,19 +11,6 @@ interface RunReader {
   state: () => RunState;
   apply: (action: RunAction) => void;
   blocked: () => void;
-}
-
-function sleep(ms: number, signal: AbortSignal) {
-  return new Promise<void>(resolve => {
-    if (signal.aborted) { resolve(); return; }
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener("abort", finish, { once: true });
-  });
 }
 
 function canRetryRead(error: unknown) {
@@ -115,6 +103,6 @@ export async function followChatRun(reader: RunReader) {
       reconnectDelay = Math.min(reconnectDelay * 2, RECOVERY_MAX_MS);
     }
     reader.apply({ kind: "connection", value: polling ? CONNECTION.polling : CONNECTION.recovering });
-    if (!reader.signal.aborted) await sleep(Math.min(delay, 2_147_483_000) + Math.random() * 250, reader.signal);
+    if (!reader.signal.aborted) await waitForRetry(delay + Math.random() * 250, reader.signal);
   }
 }

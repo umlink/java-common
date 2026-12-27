@@ -7,7 +7,7 @@ import { confirmTransfer } from "./chatConfirm";
 import { addProvisional, isFinal } from "../state/chatDisplay";
 import { initialRun, matchesResult, reduceRun } from "../state/chatRunReducer";
 import type { RunAction, RunState } from "../state/chatRunReducer";
-import type { ActiveRun, AcceptedRun, ChatFile, History, ModelChoice, Provisional, RetryOptions, Session, SendOptions } from "../types/chat";
+import type { ActiveRun, AcceptedRun, ChatFile, ChatMessage, History, ModelChoice, Provisional, RetryOptions, Session, SendOptions } from "../types/chat";
 
 type Operation =
   | { kind: "send"; key: string; text: string; files: ChatFile[]; options?: SendOptions }
@@ -32,7 +32,12 @@ function actionMessage(error: unknown) {
   }
 }
 
-export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistory: () => Promise<void>,
+function savedTerminal(message: ChatMessage, run: ActiveRun) {
+  return message.role === "assistant" && message.id === run.assistantMessageId
+    && message.runId === run.runId && isFinal(message.status);
+}
+
+export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistory: () => Promise<History | undefined>,
                            refreshSessions: () => Promise<void>, onStarted: (session: Session) => void,
                            models: ModelChoice[], history: History | null) {
   const [run, setRun] = useState<RunState | null>(null);
@@ -68,8 +73,7 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     // A disconnected page owns a fresh cursor. Older replies must return through pagination.
     const current = live.current;
     const saved = current && loaded.get(current.assistantMessageId);
-    const finished = current && isActive(current.status) && saved?.role === "assistant"
-      && saved.runId === current.runId && isFinal(saved.status);
+    const finished = current && saved && isActive(current.status) && savedTerminal(saved, current);
     const displaced = current && !saved && (jumped || tail?.runId === current.runId);
     if (current && history.activeRun?.runId !== current.runId && (finished || displaced)) {
       connection.current?.abort();
@@ -221,7 +225,6 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     const replaces = op.kind === "regenerate" && op.continuation ? op.runId : undefined;
     setInserts(items => addProvisional(items, op.kind === "send"
       ? { value, text: op.text, files: op.files } : { value, text: null, replaces }));
-    // The accepted status can already be terminal on an idempotent replay; fetch its authoritative body.
     setReadBlocked(false);
     const next = initialRun({ ...value, status: RUN.pending });
     if (replaces) {
@@ -232,8 +235,18 @@ export function useChatRun(api: ChatApi, sessionId: string | null, refreshHistor
     consumed.current.add(value.runId);
     live.current = next;
     setRun(next);
-    startFollower();
-    void refreshHistory();
+    if (isActive(value.status)) {
+      startFollower();
+      void refreshHistory();
+    } else {
+      // On a terminal replay, history supplies the reply and the header reads usage once.
+      void refreshHistory().then(page => {
+        if (live.current !== next) return;
+        if (page?.activeRun?.runId === next.runId || !page?.messages.some(message => savedTerminal(message, next))) {
+          startFollower();
+        }
+      });
+    }
     void refreshSessions();
     return true;
   }

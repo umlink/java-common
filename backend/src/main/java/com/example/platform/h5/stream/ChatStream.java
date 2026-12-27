@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -63,7 +64,7 @@ public class ChatStream {
         long now = System.nanoTime();
         long ttl = Math.min(Duration.between(Instant.now(), expiry).toMillis(), settings.streamTimeout().toMillis());
         if (ttl <= 0) {
-            throw new ChatFailure(ChatError.INVALID_INPUT);
+            throw admissionTimeout(expiry);
         }
         if (status.status().terminal()) {
             var answer = new SseEmitter(Math.min(ttl, 3000L));
@@ -84,7 +85,7 @@ public class ChatStream {
         long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         if (remaining <= 0) {
             subscriptions.releaseSubscription(owner, slot);
-            throw new ChatFailure(ChatError.INVALID_INPUT);
+            throw admissionTimeout(expiry);
         }
         var connection = new Connection(owner, run, slot, deadline, remaining, responseCommitted);
         if (!subscribers.tryAcquire()) {
@@ -106,6 +107,12 @@ public class ChatStream {
             throw new ChatFailure(ChatError.SYSTEM_BUSY);
         }
         return connection.emitter;
+    }
+
+    private static RuntimeException admissionTimeout(Instant expiry) {
+        return Duration.between(Instant.now(), expiry).toMillis() <= 0
+                ? new CredentialsExpiredException("Chat access token expired")
+                : new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
     }
 
     static long cursor(String value) {
