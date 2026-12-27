@@ -90,27 +90,32 @@ public class RedisChatQuota {
     }
 
     private void reserve(String owner, String id, int max, long ttl, Quota quota) {
-        try {
-            // The deployment gate is not in the account hash slot; the worker rechecks before the call.
-            if ((quota == Quota.GENERATION || quota == Quota.COMPACTION) && !admissionOpen()) {
-                throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
-            }
-            var result = redis.execute(RESERVE, quotaKeys(owner, quota), id,
-                    Integer.toString(max), Long.toString(ttl), Integer.toString(settings.requestsPerMinute()));
-            if (result == null || result < 0) {
-                throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
-            }
-            if (result == 0) {
-                throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
-            }
-        } catch (DataAccessException ex) {
+        // The deployment gate is not in the account hash slot; the worker rechecks before the call.
+        if ((quota == Quota.GENERATION || quota == Quota.COMPACTION) && !admissionOpen()) {
             throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
         }
+        Long result;
+        try {
+            result = redis.execute(RESERVE, quotaKeys(owner, quota), id,
+                    Integer.toString(max), Long.toString(ttl), Integer.toString(settings.requestsPerMinute()));
+        } catch (DataAccessException ex) {
+            result = null;
+        }
+        if (result == null || result < 0) {
+            // A lost reply may leave this unused reservation in Redis. Uploads count attempts.
+            if (quota != Quota.UPLOAD) release(owner, id, quota, quota.rate != null);
+            throw new ChatFailure(ChatError.DEPENDENCY_UNAVAILABLE);
+        }
+        if (result == 0) throw new ChatFailure(ChatError.TOO_MANY_REQUESTS);
     }
 
     private boolean admissionOpen() {
-        String gateValue = redis.opsForValue().get(prefix + "admission");
-        return !"PAUSED".equals(gateValue) && (!settings.requireHardQuota() || "OPEN".equals(gateValue));
+        try {
+            String gateValue = redis.opsForValue().get(prefix + "admission");
+            return !"PAUSED".equals(gateValue) && (!settings.requireHardQuota() || "OPEN".equals(gateValue));
+        } catch (DataAccessException ex) {
+            return false;
+        }
     }
 
     public boolean mayStartRun(String owner, String id) {
