@@ -173,8 +173,7 @@ public class ChatGenerationService {
             if (run.outputType() == ChatOutputType.IMAGE) {
                 String prompt = tx.prompt(run.userMessageId());
                 beforeSend.run();
-                var result = images.generate(id, owner, selected, prompt, deadline, live::check);
-                finish(id, RunOutcome.image(result.status(), result.error(), result.requestId(), result.imageId()));
+                finish(id, images.generate(id, owner, selected, prompt, deadline, live::check));
                 return;
             }
             String prefix = run.continuedFrom() == null ? "" : tx.prompt(run.assistantMessageId());
@@ -182,20 +181,25 @@ public class ChatGenerationService {
             // Document uploads and encoded images can remain in memory throughout the call.
             boolean withFiles = !input.attachments().isEmpty();
             if (withFiles && !attachments.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
+            ChatTextOutput.Result output = null;
             try (ChatModel.Call call = model.open(id, input, selected, deadline, beforeSend, live::check)) {
-                var output = text.read(id, instance, prefix, call, began, live::check);
-                var end = output.end();
-                var result = finish(id, RunOutcome.text(end.status(), end.error(), output.snapshot(),
-                        end.usage(), end.providerId(), end.status() == ChatRunStatus.COMPLETED
-                                ? context.historyTokens(input, end, output.generatedBytes()) : null));
-                if (result != null && result.changed() && result.status() == ChatRunStatus.COMPLETED
-                        && output.generatedBytes() >= input.checkAfterBytes()) {
-                    var selection = selected.selection();
-                    afterAnswer = () -> compaction.afterAnswer(owner, expiry, run.sessionId(), id,
-                            selection.modelId(), selection.modelVersion());
-                }
+                output = text.read(id, instance, prefix, call, began, live::check);
+            } catch (RuntimeException ex) {
+                // Once read returned, only close can fail. Preserve the result across cleanup failures.
+                if (output == null) throw ex;
+                LOG.warn("chat_model_close_failed runId={} error={}", id, ex.getClass().getSimpleName());
             } finally {
                 if (withFiles) attachments.release();
+            }
+            var end = output.end();
+            var result = finish(id, RunOutcome.text(end.status(), end.error(), output.snapshot(),
+                    end.usage(), end.providerId(), end.status() == ChatRunStatus.COMPLETED
+                            ? ChatContextService.historyTokens(input, end, output.generatedBytes()) : null));
+            if (result != null && result.changed() && result.status() == ChatRunStatus.COMPLETED
+                    && output.generatedBytes() >= input.checkAfterBytes()) {
+                var selection = selected.selection();
+                afterAnswer = () -> compaction.afterAnswer(owner, expiry, run.sessionId(), id,
+                        selection.modelId(), selection.modelVersion());
             }
         } catch (CancellationException ignored) {
             // Ownership was lost or the task has already reached a committed terminal state.

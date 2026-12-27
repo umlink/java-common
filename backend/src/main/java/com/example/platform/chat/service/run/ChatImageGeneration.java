@@ -25,10 +25,8 @@ final class ChatImageGeneration {
         this.metrics = metrics;
     }
 
-    record Result(ChatRunStatus status, ChatError error, String requestId, String imageId) {}
-
-    Result generate(String id, String owner, ChatModels.Resolved selected, String prompt,
-                    long deadline, Runnable checkActive) throws InterruptedException {
+    RunOutcome generate(String id, String owner, ChatModels.Resolved selected, String prompt,
+                        long deadline, Runnable checkActive) throws InterruptedException {
         String modelId = selected.selection().modelId();
         metrics.counter("chat.image.requests", "model", modelId).increment();
         long started = System.nanoTime();
@@ -44,7 +42,7 @@ final class ChatImageGeneration {
         checkActive.run();
         if (result.error() != null) {
             boolean failed = result.error() == ChatError.MODEL_ERROR || result.error() == ChatError.MODEL_REFUSED;
-            return new Result(failed ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
+            return RunOutcome.image(failed ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
                     result.error(), result.requestId(), null);
         }
         String imageId;
@@ -52,10 +50,10 @@ final class ChatImageGeneration {
             imageId = files.stageGenerated(owner, result.bytes(), checkActive);
         } catch (ChatFailure failure) {
             boolean invalid = failure.error() == ChatError.UNSUPPORTED_FILE;
-            return new Result(invalid ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
+            return RunOutcome.image(invalid ? ChatRunStatus.FAILED : ChatRunStatus.INTERRUPTED,
                     invalid ? ChatError.MODEL_ERROR : failure.error(), result.requestId(), null);
         }
         checkActive.run();
-        return new Result(ChatRunStatus.COMPLETED, null, result.requestId(), imageId);
+        return RunOutcome.image(ChatRunStatus.COMPLETED, null, result.requestId(), imageId);
     }
 }

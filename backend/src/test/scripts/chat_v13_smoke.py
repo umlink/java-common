@@ -217,8 +217,16 @@ class Model(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        lost_tail = prompt in ("fault-stop", "fault-length")
+        if lost_tail:
+            self.send_header("Content-Length", "4096")  # Cut the connection in the usage frame.
         self.end_headers()
         try:
+            if lost_tail:
+                self.emit({"choices": [{"delta": {"content": "总价"}}]})
+                self.emit({"choices": [{"delta": {"content": "不是100元"}, "finish_reason": prompt[6:]}]})
+                self.wfile.write(b'data: {"usage":')
+                return
             if isinstance(prompt, str) and prompt.startswith("capacity-"):
                 self.emit({"choices": [{"delta": {"content": prompt}}]})
                 self.pause.wait(60)
@@ -244,6 +252,10 @@ class Model(BaseHTTPRequestHandler):
                 self.pause.wait(18)
                 self.emit({"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}]})
                 self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if prompt == "问" * 2000:
+                self.emit({"choices": [{"delta": {"content": "答" * 20}, "finish_reason": "stop"}],
+                           "usage": {"prompt_tokens": 3001, "completion_tokens": 20, "total_tokens": 3021}})
                 return
             if prompt == "token-check":
                 self.emit({"choices": [{"delta": {"content": "答" * 100}, "finish_reason": "stop"}]})
@@ -561,6 +573,22 @@ def exercise_automatic_context(a, b, owner, stranger):
     assert report["estimated"] == len("token-check") + 16 + 10, report
     print("Automatic context: full 12,000-byte input and 68 KiB answer, bounded history, 256 KiB safety cap.")
 
+    # The first pair has no usage and costs 3000 bytes with framing. Subtracting it from
+    # the second prompt's 3001 tokens would nearly erase the cost of the 6000-byte question.
+    first = "x" * (3000 - 16 - len("总价不是100元".encode()))
+    mixed = api(a, PREFIX + "/sessions/start", owner, 202, {"text": first, "clientRequestId": "mixed"})
+    path = PREFIX + "/sessions/" + mixed["id"]
+    until(lambda: api(b, path + "/messages", owner, 200), lambda r: r["activeRun"] is None)
+    api(b, path + "/runs", owner, 202, {"text": "问" * 2000, "clientRequestId": "mixed-second"})
+    until(lambda: api(a, path + "/messages", owner, 200), lambda r: r["activeRun"] is None)
+    report = api(a, path + "/context?modelId=default", owner, 200)
+    assert report["estimated"] == 3000 + 3001 + 16 + 20 and report["lastUsage"]["totalTokens"] == 3021, report
+    large = "y" * 14000
+    api(a, path + "/runs", owner, 202, {"text": large, "clientRequestId": "mixed-third"})
+    until(lambda: api(b, path + "/messages", owner, 200), lambda r: r["activeRun"] is None)
+    assert [m["content"] for m in Model.requests[-1]["messages"]] == [large]
+    print("Mixed history: the current question retains its budget when earlier byte estimates leave the window.")
+
 
 def exercise_continuation(a, b, owner, stranger):
     session = api(a, PREFIX + "/sessions", owner, 201, {})["id"]
@@ -705,6 +733,20 @@ def exercise_model_faults(a, b, owner):
         assert api(b, endpoint, owner, 200, data)["runId"] == run["runId"]
     assert len(Model.requests) == before + 5
     print("Model faults: 429, 408, 504, idle timeout and premature EOF classified without replay.")
+
+    for case, status, error in [("stop", "COMPLETED", None), ("length", "INTERRUPTED", "OUTPUT_LIMIT")]:
+        data = {"text": "fault-" + case, "clientRequestId": case}
+        run = api(a, endpoint, owner, 202, data)
+        path = PREFIX + "/runs/" + run["runId"]
+        state = until(lambda: api(b, path, owner, 200), lambda r: r["status"] not in ("PENDING", "RUNNING"))
+        assert (state["status"], state["errorCode"], state["text"]) == (status, error, "总价不是100元"), state
+        assert api(b, endpoint, owner, 200, data)["runId"] == run["runId"]
+    assert len(Model.requests) == before + 7
+    continued = api(b, path + "/continue", owner, 202, {"clientRequestId": "resume-after-length"})
+    final = until(lambda: api(a, PREFIX + "/runs/" + continued["runId"], owner, 200),
+                  lambda r: r["status"] == "COMPLETED")
+    assert final["text"] == "总价不是100元" * 2 and len(Model.requests) == before + 8, final
+    print("Lost usage tail: complete answers retained, only length continued, one call per accepted request.")
 
 
 def exercise_empty_answers(a, b, owner):

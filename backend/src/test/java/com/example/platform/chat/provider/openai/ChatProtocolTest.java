@@ -32,12 +32,12 @@ class ChatProtocolTest {
 
     @Test
     void eofAloneIsNotSuccessAndTruncationIsNotACompletedReply() {
-        assertThat(OpenAiChatModel.result("stop", null, null).status()).isEqualTo(ChatRunStatus.COMPLETED);
-        assertThat(OpenAiChatModel.result(null, null, null).error()).isEqualTo(ChatError.STREAM_BROKEN);
-        assertThat(OpenAiChatModel.result("length", new Usage(null, null, 12), "p1").status()).isEqualTo(ChatRunStatus.INTERRUPTED);
-        assertThat(OpenAiChatModel.result("max_tokens", null, null).error()).isEqualTo(ChatError.OUTPUT_LIMIT);
-        assertThat(OpenAiChatModel.result("content_filter", null, null).error()).isEqualTo(ChatError.MODEL_REFUSED);
-        assertThat(OpenAiChatModel.result("unrecognized", null, null).error()).isEqualTo(ChatError.UNKNOWN_FINISH);
+        assertThat(OpenAiChatModel.result("stop", null, null, null).status()).isEqualTo(ChatRunStatus.COMPLETED);
+        assertThat(OpenAiChatModel.result(null, null, null, null).error()).isEqualTo(ChatError.STREAM_BROKEN);
+        assertThat(OpenAiChatModel.result("length", new Usage(null, null, 12), "p1", null).status()).isEqualTo(ChatRunStatus.INTERRUPTED);
+        assertThat(OpenAiChatModel.result("max_tokens", null, null, null).error()).isEqualTo(ChatError.OUTPUT_LIMIT);
+        assertThat(OpenAiChatModel.result("content_filter", null, null, null).error()).isEqualTo(ChatError.MODEL_REFUSED);
+        assertThat(OpenAiChatModel.result("unrecognized", null, null, null).error()).isEqualTo(ChatError.UNKNOWN_FINISH);
     }
 
     @Test

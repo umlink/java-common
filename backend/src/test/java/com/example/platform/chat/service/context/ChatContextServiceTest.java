@@ -54,25 +54,38 @@ class ChatContextServiceTest {
     }
 
     @Test
-    void countsOnlyNewPromptAndVisibleAnswerAndReusesThemForTheSameModel() {
-        when(settings.systemPrompt()).thenReturn("system");
-        var service = new ChatContextService(mapper, settings, mock(ChatFiles.class), config, summaries);
-        var input = new ChatPrompt(List.of(), "问".repeat(30), List.of(), "", 100, 0, null);
+    void countsQuestionBytesAndVisibleAnswerAndReusesThemForTheSameModel() {
+        var input = new ChatPrompt(List.of(new Input("system", "system")), "问".repeat(30), List.of(), "", 0, null);
         var end = new ChatModel.End(ChatRunStatus.COMPLETED, null, new Usage(134, 80, 214), null, 50);
-        var cost = service.historyTokens(input, end, 120);
-        assertThat(cost).isEqualTo(58);
+        var cost = ChatContextService.historyTokens(input, end, 120);
+        assertThat(cost).isEqualTo(90 + 16 + 30);
+        assertThat(ChatContextService.historyTokens(input, end, 10)).isEqualTo(90 + 16 + 10);
         var partial = new ChatModel.End(ChatRunStatus.COMPLETED, null, new Usage(null, 80, null), null);
-        assertThat(service.historyTokens(input, partial, 120)).isNull();
-        var continuation = new ChatPrompt(List.of(), "q", List.of(), "prefix", 100, 0, null);
-        assertThat(service.historyTokens(continuation, end, 120)).isNull();
+        assertThat(ChatContextService.historyTokens(input, partial, 120)).isNull();
+        var continuation = new ChatPrompt(List.of(), "q", List.of(), "prefix", 0, null);
+        assertThat(ChatContextService.historyTokens(continuation, end, 120)).isNull();
         var turn = new Turn(49, input.question(), "答".repeat(40), false, cost, "v");
         when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(turn));
-        assertThat(build(61, 100)).hasSize(4);
-        assertThat(build(60, 100)).hasSize(2);
+        assertThat(build(cost + 3, 100)).hasSize(4);
+        assertThat(build(cost + 2, 100)).hasSize(2);
         var size = new TurnSize(49, 210, false, cost, "v");
-        assertThat(ChatContextUsage.estimate(List.of(size), 100, 58, null, "v").estimated()).isEqualTo(58);
-        assertThat(ChatContextUsage.estimate(List.of(size), 100, 58, null, "other").coverage())
+        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, null, "v").estimated()).isEqualTo(cost);
+        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, null, "other").coverage())
                 .isEqualTo("TURN_TOO_LARGE");
+    }
+
+    @Test
+    void longQuestionKeepsItsBudgetWhenEarlierHistoryDropsOut() {
+        var history = List.of(new Input("user", "x".repeat(2983)), new Input("assistant", "y"));
+        var input = new ChatPrompt(history, "问".repeat(2000), List.of(), "", 0, null);
+        var end = new ChatModel.End(ChatRunStatus.COMPLETED, null, new Usage(3001, 20, 3021), null);
+        var cost = ChatContextService.historyTokens(input, end, 60);
+        assertThat(cost).isEqualTo(3001 + 16 + 20);
+        var largePrompt = new ChatModel.End(ChatRunStatus.COMPLETED, null, new Usage(6001, 20, 6021), null);
+        assertThat(ChatContextService.historyTokens(input, largePrompt, 60)).isEqualTo(6000 + 16 + 20);
+        var latest = new Turn(49, input.question(), "答".repeat(20), false, cost, "v");
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(latest));
+        assertThat(build(315, 100)).containsExactly(new Input("system", "system"), new Input("user", "now"));
     }
 
     @Test

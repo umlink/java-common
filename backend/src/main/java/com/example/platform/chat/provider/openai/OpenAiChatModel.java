@@ -17,10 +17,14 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -198,7 +202,7 @@ public class OpenAiChatModel implements ChatModel {
                         failed(ChatError.UNKNOWN_FINISH, providerId);
                     }
                 }
-            } catch (java.net.http.HttpTimeoutException ex) {
+            } catch (HttpTimeoutException ex) {
                 offerEnd(ChatError.MODEL_TIMEOUT, providerId);
             } catch (IOException | RuntimeException ex) {
                 offerEnd(ChatError.STREAM_BROKEN, providerId);
@@ -228,8 +232,18 @@ public class OpenAiChatModel implements ChatModel {
         private void parse(String providerId) throws IOException, InterruptedException {
             String finish = null;
             try (var input = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8.newDecoder()))) {
-                String data;
-                while (!closed && (data = readFrame(input)) != null && !"[DONE]".equals(data)) {
+                while (!closed) {
+                    String data;
+                    try {
+                        data = readFrame(input);
+                    } catch (IOException ex) {
+                        // Only a lost connection while waiting for trailing usage can stand in for EOF.
+                        if (finish == null || ex instanceof CharacterCodingException || ex instanceof ProtocolException
+                                || ex instanceof HttpTimeoutException || ex instanceof InterruptedIOException
+                                || Thread.currentThread().isInterrupted()) throw ex;
+                        break;
+                    }
+                    if (data == null || "[DONE]".equals(data)) break;
                     JsonNode frame = json.readTree(data);
                     if (frame.hasNonNull("usage")) {
                         var usage = frame.path("usage");
@@ -263,10 +277,7 @@ public class OpenAiChatModel implements ChatModel {
                     }
                 }
             }
-            if (!closed) {
-                var end = result(finish, usage(), providerId);
-                finish(new End(end.status(), end.error(), end.usage(), providerId, reasoningTokens));
-            }
+            if (!closed) finish(result(finish, usage(), providerId, reasoningTokens));
         }
 
         private void finish(End end) throws InterruptedException {
@@ -307,14 +318,14 @@ public class OpenAiChatModel implements ChatModel {
         return previous;
     }
 
-    static End result(String signal, Usage usage, String providerId) {
+    static End result(String signal, Usage usage, String providerId, Integer reasoningTokens) {
         return switch (signal == null ? "" : signal) {
-            case "stop", "end_turn" -> new End(ChatRunStatus.COMPLETED, null, usage, providerId);
-            case "length", "max_tokens" -> new End(ChatRunStatus.INTERRUPTED, ChatError.OUTPUT_LIMIT, usage, providerId);
-            case "context_length_exceeded" -> new End(ChatRunStatus.INTERRUPTED, ChatError.CONTEXT_LIMIT, usage, providerId);
-            case "content_filter", "refusal" -> new End(ChatRunStatus.FAILED, ChatError.MODEL_REFUSED, usage, providerId);
-            case "" -> new End(ChatRunStatus.INTERRUPTED, ChatError.STREAM_BROKEN, usage, providerId);
-            default -> new End(ChatRunStatus.INTERRUPTED, ChatError.UNKNOWN_FINISH, usage, providerId);
+            case "stop", "end_turn" -> new End(ChatRunStatus.COMPLETED, null, usage, providerId, reasoningTokens);
+            case "length", "max_tokens" -> new End(ChatRunStatus.INTERRUPTED, ChatError.OUTPUT_LIMIT, usage, providerId, reasoningTokens);
+            case "context_length_exceeded" -> new End(ChatRunStatus.INTERRUPTED, ChatError.CONTEXT_LIMIT, usage, providerId, reasoningTokens);
+            case "content_filter", "refusal" -> new End(ChatRunStatus.FAILED, ChatError.MODEL_REFUSED, usage, providerId, reasoningTokens);
+            case "" -> new End(ChatRunStatus.INTERRUPTED, ChatError.STREAM_BROKEN, usage, providerId, reasoningTokens);
+            default -> new End(ChatRunStatus.INTERRUPTED, ChatError.UNKNOWN_FINISH, usage, providerId, reasoningTokens);
         };
     }
 
@@ -342,7 +353,7 @@ public class OpenAiChatModel implements ChatModel {
                 line.append((char) ch);
             }
             if (line.length() + data.length() > MAX_FRAME_CHARS) {
-                throw new IOException("Model frame exceeded the configured safety bound");
+                throw new ProtocolException("Model frame exceeded the configured safety bound");
             }
         }
         return null;

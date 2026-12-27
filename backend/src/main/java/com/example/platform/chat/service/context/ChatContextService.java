@@ -73,7 +73,7 @@ public class ChatContextService {
         if (!settings.systemPrompt().isBlank()) {
             result.addFirst(new Input("system", settings.systemPrompt()));
         }
-        return new ChatPrompt(List.copyOf(result), question, List.copyOf(attachments), prefix, window.used(), checkAfterBytes, files::read);
+        return new ChatPrompt(List.copyOf(result), question, List.copyOf(attachments), prefix, checkAfterBytes, files::read);
     }
 
     private record Window(int used, boolean checkEarlier) {}
@@ -122,21 +122,16 @@ public class ChatContextService {
         return new Input("user", turn.withFiles() ? turn.question() + HISTORY_ATTACHMENT : turn.question());
     }
 
-    // Only the new pair will be replayed. The provider prompt already includes the window we sent.
-    public Integer historyTokens(ChatPrompt input, ChatModel.End end, int answerBytes) {
+    public static Integer historyTokens(ChatPrompt input, ChatModel.End end, int answerBytes) {
         var usage = end.usage();
         if (usage == null || !input.attachments().isEmpty() || !input.prefix().isEmpty()
                 || usage.promptTokens() == null || usage.completionTokens() == null) return null;
         int reasoning = end.reasoningTokens() == null ? 0 : end.reasoningTokens();
         int visible = usage.completionTokens() - reasoning;
         if (visible <= 0 || usage.promptTokens() <= 0) return null;
-        int system = settings.systemPrompt().isBlank() ? 0 : PromptBudget.weight(settings.systemPrompt());
-        long added = (long) usage.promptTokens() - input.historyCost() - system;
-        // Bound errors from estimated history and provider-specific framing by the byte fallback.
-        int question = PromptBudget.bytes(input.question());
-        int framing = PromptBudget.MESSAGE_OVERHEAD;
-        long user = added <= 0 ? question + framing : Math.clamp(added, framing, question + framing);
-        return (int) user + framing + Math.min(visible, answerBytes);
+        // The full prompt bounds the question. Subtracting estimated history can erase it.
+        int question = Math.min(PromptBudget.bytes(input.question()), usage.promptTokens());
+        return turnCost(question + Math.min(visible, answerBytes), false);
     }
 
     static int historyCost(TurnSize turn, String version) {

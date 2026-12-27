@@ -150,7 +150,7 @@ class ChatImageGenerationTest {
                 .thenReturn(new OpenAiImageModel.Result(bytes, "provider", null));
         when(files.stageGenerated("owner", bytes, active)).thenThrow(new ChatFailure(ChatError.UNSUPPORTED_FILE));
         assertThat(images.generate("id", "owner", selected, "prompt", 10, active))
-                .isEqualTo(new ChatImageGeneration.Result(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, "provider", null));
+                .isEqualTo(RunOutcome.image(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, "provider", null));
         assertThat(metrics.get("chat.image.requests").tag("model", "studio").counter().count()).isOne();
     }
 }

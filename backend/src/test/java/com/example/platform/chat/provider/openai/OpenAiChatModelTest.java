@@ -7,8 +7,10 @@ import static org.mockito.Mockito.when;
 
 import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.config.ChatSettings;
+import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatInputs.Stored;
+import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import com.example.platform.chat.provider.ChatModel;
@@ -29,6 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class OpenAiChatModelTest {
@@ -105,7 +109,7 @@ class OpenAiChatModelTest {
                 exchange.getResponseBody().write(body);
             }
         });
-        var input = new ChatPrompt(List.of(), "private-question", List.of(), "", 0, Long.MAX_VALUE, files::read);
+        var input = new ChatPrompt(List.of(), "private-question", List.of(), "", Long.MAX_VALUE, files::read);
         try (var call = model.open("private-run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
                 () -> {}, () -> {})) {
             assertThat(call.next(Duration.ofSeconds(5))).isEqualTo(new ChatModel.Delta("ok"));
@@ -124,6 +128,76 @@ class OpenAiChatModelTest {
         assertThat(metrics.getMeters()).allSatisfy(m -> assertThat(m.getId().toString()).doesNotContain("private-", "test-only"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"stop", "end_turn", "length", "max_tokens"})
+    void lostTransportAfterFinishKeepsTheLastCompleteFrame(String reason) throws Exception {
+        var end = responseWithTail(reason, "data: {\"usage\":", true);
+        boolean limited = reason.equals("length") || reason.equals("max_tokens");
+        assertThat(end.status()).isEqualTo(limited ? ChatRunStatus.INTERRUPTED : ChatRunStatus.COMPLETED);
+        assertThat(end.error()).isEqualTo(limited ? ChatError.OUTPUT_LIMIT : null);
+        assertThat(end.usage()).isEqualTo(new Usage(null, 3, null));
+        assertThat(end.reasoningTokens()).isEqualTo(1);
+    }
+
+    @Test
+    void lostTransportNeedsACompleteFinishFrame() throws Exception {
+        assertThat(responseWithTail(null, "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n", true).error())
+                .isEqualTo(ChatError.STREAM_BROKEN);
+    }
+
+    @Test
+    void explicitErrorAfterFinishStillWins() throws Exception {
+        var end = responseWithTail("stop", "data: {\"error\":{\"code\":\"bad\"}}\n\n", false);
+        assertThat(end.error()).isEqualTo(ChatError.MODEL_ERROR);
+    }
+
+    @Test
+    void refusalAfterFinishStillWins() throws Exception {
+        var tail = "data: {\"choices\":[{\"delta\":{\"refusal\":\"refused\"}}]}\n\n";
+        assertThat(responseWithTail("stop", tail, false).error()).isEqualTo(ChatError.MODEL_REFUSED);
+    }
+
+    @Test
+    void invalidJsonAfterFinishIsNotALostConnection() throws Exception {
+        assertThat(responseWithTail("stop", "data: {\n\n", false).error()).isEqualTo(ChatError.STREAM_BROKEN);
+    }
+
+    @Test
+    void oversizedFrameAfterFinishIsNotALostConnection() throws Exception {
+        String oversized = "data: {\"padding\":\"" + "a".repeat(65_536) + "\"}\n\n";
+        assertThat(responseWithTail("stop", oversized, false).error()).isEqualTo(ChatError.STREAM_BROKEN);
+    }
+
+    private ChatModel.End responseWithTail(String reason, String tail, boolean disconnect) throws Exception {
+        var received = new CountDownLatch(1);
+        http.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                byte[] body = ("""
+                        data: {"choices":[{"delta":{"content":"ok"},"finish_reason":%s}],"usage":{"completion_tokens":3,"completion_tokens_details":{"reasoning_tokens":1}}}
+
+                        """.formatted(json.writeValueAsString(reason)) + tail).getBytes(StandardCharsets.UTF_8);
+                // Close one byte short after the client has received the first event.
+                exchange.sendResponseHeaders(200, disconnect ? body.length + 1 : body.length);
+                exchange.getResponseBody().write(body);
+                exchange.getResponseBody().flush();
+                if (disconnect) received.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        var input = new ChatPrompt(List.of(), "question", List.of(), "", Long.MAX_VALUE, files::read);
+        try (var call = model.open("run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
+                () -> {}, () -> {})) {
+            assertThat(call.next(Duration.ofSeconds(5))).isEqualTo(new ChatModel.Delta("ok"));
+            received.countDown();
+            var result = call.next(Duration.ofSeconds(5));
+            assertThat(result).isInstanceOf(ChatModel.End.class);
+            return (ChatModel.End) result;
+        }
+    }
+
     @Test
     void errorFramesKeepReportedUsageWithoutInferringMissingCounts() throws Exception {
         http.createContext("/v1/chat/completions", exchange -> {
@@ -138,7 +212,7 @@ class OpenAiChatModelTest {
                 exchange.getResponseBody().write(body);
             }
         });
-        var input = new ChatPrompt(List.of(), "question", List.of(), "", 0, Long.MAX_VALUE, files::read);
+        var input = new ChatPrompt(List.of(), "question", List.of(), "", Long.MAX_VALUE, files::read);
         try (var call = model.open("run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
                 () -> {}, () -> {})) {
             assertThat(call.next(Duration.ofSeconds(5))).isInstanceOfSatisfying(ChatModel.End.class,
@@ -169,7 +243,7 @@ class OpenAiChatModelTest {
         });
         var pdf = new Stored("id", "owner", "session", "key", "one.pdf", "application/pdf", 1, "READY", null);
         when(files.read(pdf)).thenReturn(new byte[] {1});
-        var input = new ChatPrompt(List.of(), "question", List.of(pdf), "", 0, Long.MAX_VALUE, files::read);
+        var input = new ChatPrompt(List.of(), "question", List.of(pdf), "", Long.MAX_VALUE, files::read);
         assertThatThrownBy(() -> model.open("r", input, selected, System.nanoTime() + Duration.ofSeconds(15).toNanos(),
                 () -> {}, () -> {})).isInstanceOf(ChatFailure.class).hasMessage("DOCUMENT_TIMEOUT");
         assertThat(attempts.get()).isZero();

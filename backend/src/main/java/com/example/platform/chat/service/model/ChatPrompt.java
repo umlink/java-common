@@ -8,7 +8,7 @@ import java.util.function.Function;
 
 /** Load file bytes only when an authorized generation is about to submit its model request. */
 public record ChatPrompt(List<Input> history, String question, List<Stored> attachments, String prefix,
-                         int historyCost, long checkAfterBytes, Function<Stored, byte[]> attachmentReader) {
+                         long checkAfterBytes, Function<Stored, byte[]> attachmentReader) {
     public byte[] read(Stored attachment) {
         return attachmentReader.apply(attachment);
     }
