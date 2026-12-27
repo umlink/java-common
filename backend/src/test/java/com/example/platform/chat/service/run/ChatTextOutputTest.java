@@ -14,6 +14,7 @@ import com.example.platform.chat.domain.ChatError;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Snapshot;
+import com.example.platform.chat.domain.ChatState.Usage;
 import com.example.platform.chat.domain.ChatState.View;
 import com.example.platform.chat.provider.ChatModel;
 import com.example.platform.chat.redis.RedisChatEventStore;
@@ -28,18 +29,39 @@ class ChatTextOutputTest {
     private final ChatSettings settings = mock(ChatSettings.class);
     private final ChatModel.Call call = mock(ChatModel.Call.class);
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
-    private final ChatTextOutput output = new ChatTextOutput(tx, events, settings, metrics);
+    private final ChatTextOutput output = new ChatTextOutput(tx, events, settings, metrics, mock(ChatModel.class));
 
     @Test
     void continuationMetersOnlyNewUtf8BytesAndNeverSplitsASupplementaryCharacter() throws Exception {
         when(settings.maxOutputBytes()).thenReturn(1024);
+        when(call.interrupted(ChatError.OUTPUT_LIMIT)).thenReturn(new ChatModel.End(
+                ChatRunStatus.INTERRUPTED, ChatError.OUTPUT_LIMIT, new Usage(7, 350, 357), "provider-id"));
         String text = "界".repeat(340) + "a";
         when(call.next(any())).thenReturn(new ChatModel.Delta(text + "🌙"));
         var result = output.read("run", "node", "前文", call, System.nanoTime(), () -> {});
         assertThat(result.end().error()).isEqualTo(ChatError.OUTPUT_LIMIT);
+        assertThat(result.end().providerId()).isEqualTo("provider-id");
+        assertThat(result.end().usage()).isEqualTo(new Usage(7, 350, 357));
         assertThat(result.generatedBytes()).isEqualTo(1021);
         assertThat(result.snapshot()).isEqualTo(new Snapshot(1, "前文" + text));
+        verify(call).next(any());
         verify(events).delta("run", 1, text);
+        verifyNoMoreInteractions(events);
+    }
+
+    @Test
+    void idleTimeoutKeepsThePublishedPrefixAndPartialUsageWithoutWaitingForAnEnd() throws Exception {
+        when(settings.maxOutputBytes()).thenReturn(1024);
+        when(settings.modelIdle()).thenReturn(Duration.ZERO);
+        when(call.next(any())).thenReturn(new ChatModel.Delta("已收到"));
+        var timeout = new ChatModel.End(ChatRunStatus.INTERRUPTED, ChatError.MODEL_TIMEOUT,
+                new Usage(7, null, null), "provider-id");
+        when(call.interrupted(ChatError.MODEL_TIMEOUT)).thenReturn(timeout);
+        var result = output.read("run", "node", "", call, System.nanoTime(), () -> {});
+        assertThat(result.end()).isEqualTo(timeout);
+        assertThat(result.snapshot()).isEqualTo(new Snapshot(1, "已收到"));
+        verify(call).next(any());
+        verify(events).delta("run", 1, "已收到");
         verifyNoMoreInteractions(events);
     }
 

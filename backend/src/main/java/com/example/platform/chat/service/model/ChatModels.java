@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 @Service
 @Profile(ChatSettings.PROFILE)
 public class ChatModels {
+    private static final String DEFAULT_MODEL = "default";
     private final ChatInputMapper mapper;
     private final ChatCatalog catalog;
     private final Target fallback;
@@ -84,7 +85,7 @@ public class ChatModels {
     }
 
     private Model legacy() {
-        return new Model("default", fallback.model().substring(0, Math.min(80, fallback.model().length())),
+        return new Model(DEFAULT_MODEL, fallback.model().substring(0, Math.min(80, fallback.model().length())),
                 fallback.images(), fallback.textFiles(), "", true, ChatOutputType.TEXT);
     }
 
@@ -120,27 +121,37 @@ public class ChatModels {
     }
 
     public Resolved currentText(String id) {
-        var selected = resolve(id, null, null, false);
+        var selected = current(id, null);
         if (selected.selection().outputType() != ChatOutputType.TEXT) throw new ChatFailure(ChatError.INVALID_INPUT);
         return selected;
     }
 
-    public Resolved resolve(String id, String version, String effort) {
-        return resolve(id, version, effort, true);
-    }
-
-    private Resolved resolve(String id, String version, String effort, boolean checkVersion) {
-        boolean legacy = id == null || "default".equals(id);
+    private Resolved current(String id, String effort) {
+        boolean legacy = id == null || DEFAULT_MODEL.equals(id);
         Target target = legacy ? fallback : catalog.targets().get(id);
         Model row = legacy ? legacy() : mapper.model(id);
         if (!available(row, target)) throw new ChatFailure(ChatError.MODEL_CHANGED);
         Choice choice = choice(row, target);
-        if (checkVersion && (!legacy || version != null) && !choice.modelVersion().equals(version)
-                || effort != null && !choice.reasoningEfforts().contains(effort)) {
+        if (effort != null && !choice.reasoningEfforts().contains(effort)) {
             throw new ChatFailure(ChatError.MODEL_CHANGED);
         }
         return new Resolved(new Selection(choice.modelId(), row.displayName(), target.provider(),
                 choice.modelVersion(), effort, row.outputType()), target, choice);
+    }
+
+    public Resolved resolve(String id, String version, String effort) {
+        var selected = current(id, effort);
+        // Only legacy requests for the built-in model may omit the version.
+        if (version == null && DEFAULT_MODEL.equals(selected.selection().modelId())) return selected;
+        if (!selected.selection().modelVersion().equals(version)) throw new ChatFailure(ChatError.MODEL_CHANGED);
+        return selected;
+    }
+
+    public void recheck(Selection selection) {
+        // Only registered models can change while a request is being prepared.
+        if (!DEFAULT_MODEL.equals(selection.modelId())) {
+            resolve(selection.modelId(), selection.modelVersion(), selection.effort());
+        }
     }
 
     public Resolved forRun(String run) {

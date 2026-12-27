@@ -113,9 +113,11 @@ class OpenAiChatModelTest {
         try (var call = model.open("private-run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
                 () -> {}, () -> {})) {
             assertThat(call.next(Duration.ofSeconds(5))).isEqualTo(new ChatModel.Delta("ok"));
+            assertThat(call.interrupted(ChatError.OUTPUT_LIMIT).providerId()).isEqualTo("private-request-id");
             assertThat(call.next(Duration.ofSeconds(5))).isInstanceOfSatisfying(ChatModel.End.class,
                     end -> {
                         assertThat(end.usage()).isEqualTo(new Usage(5, 3, 8));
+                        assertThat(call.interrupted(ChatError.OUTPUT_LIMIT).usage()).isEqualTo(end.usage());
                         assertThat(end.reasoningTokens()).isEqualTo(2);
                     });
         }
@@ -191,6 +193,10 @@ class OpenAiChatModelTest {
         try (var call = model.open("run", input, selected, System.nanoTime() + Duration.ofSeconds(60).toNanos(),
                 () -> {}, () -> {})) {
             assertThat(call.next(Duration.ofSeconds(5))).isEqualTo(new ChatModel.Delta("ok"));
+            if (disconnect) {
+                assertThat(call.interrupted(ChatError.MODEL_TIMEOUT)).isEqualTo(new ChatModel.End(
+                        ChatRunStatus.INTERRUPTED, ChatError.MODEL_TIMEOUT, new Usage(null, 3, null), null));
+            }
             received.countDown();
             var result = call.next(Duration.ofSeconds(5));
             assertThat(result).isInstanceOf(ChatModel.End.class);

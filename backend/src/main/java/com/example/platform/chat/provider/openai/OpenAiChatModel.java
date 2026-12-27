@@ -148,9 +148,8 @@ public class OpenAiChatModel implements ChatModel {
         private volatile InputStream stream;
         private volatile boolean closed;
         private String outcome = "CLOSED";
-        private Integer totalTokens;
-        private Integer promptTokens;
-        private Integer completionTokens;
+        private volatile String providerId;
+        private volatile Usage usage = new Usage(null, null, null);
         private Integer reasoningTokens;
 
         Upstream(HttpRequest request, DeepSeekProtocol.Batch uploads, String modelId) {
@@ -167,6 +166,11 @@ public class OpenAiChatModel implements ChatModel {
         }
 
         @Override
+        public End interrupted(ChatError reason) {
+            return new End(ChatRunStatus.INTERRUPTED, reason, usage, providerId);
+        }
+
+        @Override
         public void close() {
             closed = true;
             reader.interrupt();
@@ -176,36 +180,34 @@ public class OpenAiChatModel implements ChatModel {
 
         private void fetch(HttpRequest request) {
             long started = System.nanoTime();
-            String providerId = null;
             try {
                 var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 stream = response.body();
                 providerId = response.headers().firstValue("x-request-id").filter(s -> s.length() <= 200).orElse(null);
-                if (!closed) {
-                    int status = response.statusCode();
-                    if (status >= 200 && status < 300) {
-                        var type = response.headers().firstValue("Content-Type").orElse("");
-                        if (type.toLowerCase(java.util.Locale.ROOT).startsWith("text/event-stream")) {
-                            parse(providerId);
-                        } else {
-                            failed(ChatError.STREAM_BROKEN, providerId);
-                        }
-                    } else if (status == 400 && contextLimit(readError(stream))) {
-                        failed(ChatError.CONTEXT_LIMIT, providerId);
-                    } else if (status == 429) {
-                        failed(ChatError.TOO_MANY_REQUESTS, providerId);
-                    } else if (status == 408 || status == 504) {
-                        failed(ChatError.MODEL_TIMEOUT, providerId);
-                    } else if (status >= 400 && status < 500) {
-                        finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, usage(), providerId));
+                if (closed) return;
+                int status = response.statusCode();
+                if (status >= 200 && status < 300) {
+                    var type = response.headers().firstValue("Content-Type").orElse("");
+                    if (type.toLowerCase(java.util.Locale.ROOT).startsWith("text/event-stream")) {
+                        parse();
                     } else {
-                        failed(ChatError.UNKNOWN_FINISH, providerId);
+                        finish(interrupted(ChatError.STREAM_BROKEN));
                     }
+                } else if (status == 400 && contextLimit(readError(stream))) {
+                    finish(interrupted(ChatError.CONTEXT_LIMIT));
+                } else if (status == 429) {
+                    finish(interrupted(ChatError.TOO_MANY_REQUESTS));
+                } else if (status == 408 || status == 504) {
+                    finish(interrupted(ChatError.MODEL_TIMEOUT));
+                } else if (status >= 400 && status < 500) {
+                    finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, usage, providerId));
+                } else {
+                    finish(interrupted(ChatError.UNKNOWN_FINISH));
                 }
             } catch (HttpTimeoutException ex) {
-                offerEnd(ChatError.MODEL_TIMEOUT, providerId);
+                finish(interrupted(ChatError.MODEL_TIMEOUT));
             } catch (IOException | RuntimeException ex) {
-                offerEnd(ChatError.STREAM_BROKEN, providerId);
+                finish(interrupted(ChatError.STREAM_BROKEN));
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -213,11 +215,11 @@ public class OpenAiChatModel implements ChatModel {
                 metrics.timer("chat.model.duration", "model", modelId, "operation", operation, "outcome", outcome)
                         .record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
                 // Usage frames can be cumulative. Record only the last reported counts per call.
-                metrics.counter("chat.model.requests", "model", modelId, "operation", operation, "usage", totalTokens == null ? "missing" : "known",
+                metrics.counter("chat.model.requests", "model", modelId, "operation", operation, "usage", usage.totalTokens() == null ? "missing" : "known",
                         "request.id", providerId == null ? "missing" : "known").increment();
-                recordTokens("input", promptTokens);
-                recordTokens("output", completionTokens);
-                recordTokens("total", totalTokens);
+                recordTokens("input", usage.promptTokens());
+                recordTokens("output", usage.completionTokens());
+                recordTokens("total", usage.totalTokens());
             }
         }
 
@@ -225,11 +227,7 @@ public class OpenAiChatModel implements ChatModel {
             if (value != null) metrics.counter("chat.model.tokens", "model", modelId, "operation", operation, "kind", kind).increment(value);
         }
 
-        private Usage usage() {
-            return new Usage(promptTokens, completionTokens, totalTokens);
-        }
-
-        private void parse(String providerId) throws IOException, InterruptedException {
+        private void parse() throws IOException, InterruptedException {
             String finish = null;
             try (var input = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8.newDecoder()))) {
                 while (!closed) {
@@ -246,24 +244,24 @@ public class OpenAiChatModel implements ChatModel {
                     if (data == null || "[DONE]".equals(data)) break;
                     JsonNode frame = json.readTree(data);
                     if (frame.hasNonNull("usage")) {
-                        var usage = frame.path("usage");
-                        totalTokens = tokens(usage.path("total_tokens"), totalTokens);
-                        promptTokens = tokens(usage.path("prompt_tokens"), promptTokens);
-                        completionTokens = tokens(usage.path("completion_tokens"), completionTokens);
-                        reasoningTokens = tokens(usage.path("completion_tokens_details").path("reasoning_tokens"),
+                        var counts = frame.path("usage");
+                        usage = new Usage(tokens(counts.path("prompt_tokens"), usage.promptTokens()),
+                                tokens(counts.path("completion_tokens"), usage.completionTokens()),
+                                tokens(counts.path("total_tokens"), usage.totalTokens()));
+                        reasoningTokens = tokens(counts.path("completion_tokens_details").path("reasoning_tokens"),
                                 reasoningTokens);
                     }
                     if (frame.hasNonNull("error")) {
                         if (contextLimit(frame)) {
-                            failed(ChatError.CONTEXT_LIMIT, providerId);
+                            finish(interrupted(ChatError.CONTEXT_LIMIT));
                         } else {
-                            finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, usage(), providerId));
+                            finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, usage, providerId));
                         }
                         return;
                     }
                     JsonNode choice = frame.path("choices").path(0);
                     if (!choice.path("delta").path("refusal").asString("").isBlank()) {
-                        finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_REFUSED, usage(), providerId));
+                        finish(new End(ChatRunStatus.FAILED, ChatError.MODEL_REFUSED, usage, providerId));
                         return;
                     }
                     String text = choice.path("delta").path("content").asString("");
@@ -277,26 +275,17 @@ public class OpenAiChatModel implements ChatModel {
                     }
                 }
             }
-            if (!closed) finish(result(finish, usage(), providerId, reasoningTokens));
+            finish(result(finish, usage, providerId, reasoningTokens));
         }
 
-        private void finish(End end) throws InterruptedException {
-            events.put(end);
-            outcome = end.status().code();
-        }
-
-        private void offerEnd(ChatError error, String providerId) {
-            if (!closed) {
-                try {
-                    failed(error, providerId);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                }
+        private void finish(End end) {
+            if (closed) return;
+            try {
+                events.put(end);
+                outcome = end.status().code();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
             }
-        }
-
-        private void failed(ChatError error, String providerId) throws InterruptedException {
-            finish(new End(ChatRunStatus.INTERRUPTED, error, usage(), providerId));
         }
     }
 

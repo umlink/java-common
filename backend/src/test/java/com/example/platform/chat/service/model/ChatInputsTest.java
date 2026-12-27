@@ -9,22 +9,54 @@ import com.example.platform.chat.config.ChatCatalog;
 import com.example.platform.chat.config.ChatSettings;
 import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatIdentity;
+import com.example.platform.chat.domain.ChatInputs.Model;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatInputs.Selection;
 import com.example.platform.chat.domain.ChatInputs.Stored;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.mapper.ChatInputMapper;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class ChatInputsTest {
-    @Test
-    void legacyRetryUsesTheOriginalRecipientEvenWithoutAModelId() {
+    private static ChatSettings modelSettings() {
         var settings = mock(ChatSettings.class);
         when(settings.modelUrl()).thenReturn("https://example.com/chat/completions");
         when(settings.model()).thenReturn("flash");
+        when(settings.systemPrompt()).thenReturn("");
         when(settings.contextTokens()).thenReturn(16384);
         when(settings.maxOutputTokens()).thenReturn(2048);
+        return settings;
+    }
+
+    @Test
+    void previewUsesCurrentModelButSendingRequiresItsVersionAndAnAvailableEffort() {
+        var settings = modelSettings();
+        var target = new ChatCatalog.Target(settings.modelUrl(), null, "custom", "A", List.of("low", "high"),
+                false, false, false, false, 0, null, null, ChatOutputType.TEXT);
+        var mapper = mock(ChatInputMapper.class);
+        when(mapper.model("custom")).thenReturn(
+                new Model("custom", "Custom", false, false, "low", true, ChatOutputType.TEXT));
+        var models = new ChatModels(mapper, new ChatCatalog(Map.of("custom", target), "A", false, null), settings);
+
+        var version = models.currentText("custom").selection().modelVersion();
+        assertThatThrownBy(() -> models.resolve("custom", null, null)).hasMessage("MODEL_CHANGED");
+        assertThatThrownBy(() -> models.resolve("custom", "outdated", "low")).hasMessage("MODEL_CHANGED");
+        assertThatThrownBy(() -> models.resolve("custom", version, "high")).hasMessage("MODEL_CHANGED");
+        var selected = models.resolve("custom", version, "low").selection();
+        assertThat(selected.effort()).isEqualTo("low");
+        when(mapper.model("custom")).thenReturn(
+                new Model("custom", "Custom", false, false, "low", false, ChatOutputType.TEXT));
+        assertThatThrownBy(() -> models.recheck(selected)).hasMessage("MODEL_CHANGED");
+
+        assertThat(models.resolve("default", null, null)).isEqualTo(models.currentText(null));
+        assertThatThrownBy(() -> models.resolve("default", null, "high")).hasMessage("MODEL_CHANGED");
+    }
+
+    @Test
+    void legacyRetryUsesTheOriginalRecipientEvenWithoutAModelId() {
+        var settings = modelSettings();
         var mapper = mock(ChatInputMapper.class);
         var models = new ChatModels(mapper, new ChatCatalog(null, "B", false, null), settings);
         var request = new Options(null, null, null, null, false);
@@ -41,12 +73,7 @@ class ChatInputsTest {
 
     @Test
     void defaultModelRequiresBothConfiguredInputsAndPrivateStorage() {
-        var settings = mock(ChatSettings.class);
-        when(settings.modelUrl()).thenReturn("https://example.com/chat/completions");
-        when(settings.model()).thenReturn("flash");
-        when(settings.systemPrompt()).thenReturn("");
-        when(settings.contextTokens()).thenReturn(16384);
-        when(settings.maxOutputTokens()).thenReturn(2048);
+        var settings = modelSettings();
         var mapper = mock(ChatInputMapper.class);
         var catalog = new ChatCatalog(null, null, false, mock(ChatCatalog.Storage.class));
         var original = new ChatModels(mapper, catalog, settings).list(false).getFirst();

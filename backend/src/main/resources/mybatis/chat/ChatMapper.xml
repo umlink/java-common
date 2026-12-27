@@ -75,14 +75,16 @@
         WHERE r.id=#{id} AND s.deleted_at IS NULL <if test="owner != null">AND s.owner_id=#{owner}</if>
     </select>
     <insert id="insertMessage">
-        INSERT INTO chat_message(id, session_id, message_seq, `role`, body, created_at)
-        VALUES(#{id}, #{session}, #{seq}, #{role}, #{text}, UTC_TIMESTAMP(3))
+        INSERT INTO chat_message(id, session_id, message_seq, `role`, body, attachment_ids, created_at)
+        VALUES(#{id}, #{session}, #{seq}, #{role}, #{text}, #{files}, UTC_TIMESTAMP(3))
     </insert>
     <insert id="insertRun">
         INSERT INTO chat_run(id, session_id, user_message_id, assistant_message_id, client_request_id,
-                             request_hash, status, pending_deadline_at, snapshot_seq, delivery_mode, created_at, continued_from)
+                             request_hash, status, pending_deadline_at, snapshot_seq, delivery_mode, created_at, continued_from,
+                             model_id, model_name, provider, model_version, effort, output_type)
         VALUES(#{id}, #{session}, #{user}, #{assistant}, #{key}, #{hash}, 'PENDING',
-               TIMESTAMPADD(SECOND, #{queueSeconds}, UTC_TIMESTAMP(3)), 0, 'STREAM', UTC_TIMESTAMP(3), #{continuedFrom})
+               TIMESTAMPADD(SECOND, #{queueSeconds}, UTC_TIMESTAMP(3)), 0, 'STREAM', UTC_TIMESTAMP(3), #{continuedFrom},
+               #{model.modelId}, #{model.modelName}, #{model.provider}, #{model.modelVersion}, #{model.effort}, #{model.outputType})
     </insert>
     <update id="occupy">
         UPDATE chat_session SET active_run_id=#{run}, next_message_seq=#{nextSeq}, updated_at=UTC_TIMESTAMP(3)

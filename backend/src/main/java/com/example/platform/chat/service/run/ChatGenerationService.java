@@ -9,7 +9,6 @@ import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Finalized;
 import com.example.platform.chat.domain.ChatState.Lease;
-import com.example.platform.chat.provider.ChatModel;
 import com.example.platform.chat.redis.RedisChatEventStore;
 import com.example.platform.chat.redis.RedisChatQuota;
 import com.example.platform.chat.service.context.ChatCompactionService;
@@ -18,17 +17,14 @@ import com.example.platform.chat.service.model.ChatModels;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -41,28 +37,25 @@ import org.springframework.transaction.TransactionException;
 @Profile(ChatSettings.PROFILE)
 public class ChatGenerationService {
     private static final Logger LOG = LoggerFactory.getLogger(ChatGenerationService.class);
-    private static final long SAFE_MARGIN = Duration.ofMillis(250).toNanos();
     private final ChatRunTransactions tx;
     private final ChatContextService context;
     private final RedisChatQuota quota;
     private final RedisChatEventStore events;
     private final ChatModels models;
-    private final ChatModel model;
     private final ChatCompactionService compaction;
     private final ChatImageGeneration images;
     private final ChatTextOutput text;
     private final MeterRegistry metrics;
     private final ContextPropagatingTaskDecorator traces = new ContextPropagatingTaskDecorator();
     private final ThreadPoolExecutor generators;
-    private final Semaphore attachments;
     private final ThreadPoolExecutor renewals;
     private final ScheduledExecutorService maintenance = Executors.newScheduledThreadPool(
             2, Thread.ofPlatform().daemon().name("chat-maintenance-", 0).factory());
     private final String instance = ChatIdentity.id();
-    private final ConcurrentHashMap<String, Live> active = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, GenerationLease> active = new ConcurrentHashMap<>();
 
     public ChatGenerationService(ChatRunTransactions tx, ChatContextService context, RedisChatQuota quota,
-                                 ChatModel model, ChatSettings settings, ChatModels models,
+                                 ChatSettings settings, ChatModels models,
                                  ChatImageGeneration images, ChatTextOutput text, MeterRegistry metrics,
                                  ChatCompactionService compaction, RedisChatEventStore events) {
         this.events = events;
@@ -74,8 +67,6 @@ public class ChatGenerationService {
         this.tx = tx;
         this.context = context;
         this.quota = quota;
-        this.model = model;
-        attachments = new Semaphore(settings.attachmentSlots());
         generators = pool(settings.generationSlots(), settings.pendingSlots(), "chat-generate-");
         renewals = pool(Math.min(4, settings.generationSlots()), settings.generationSlots(), "chat-renew-");
     }
@@ -89,7 +80,7 @@ public class ChatGenerationService {
 
     @PreDestroy
     void shutdown() {
-        active.values().forEach(live -> live.stop = true);
+        active.values().forEach(GenerationLease::stop);
         maintenance.shutdownNow();
         renewals.shutdownNow();
         generators.shutdownNow();
@@ -118,26 +109,32 @@ public class ChatGenerationService {
         }), release));
     }
 
-    private void removeQueued(String id) {
+    private boolean removeQueued(String id) {
         for (var task : generators.getQueue()) {
             if (task instanceof Queued queued && queued.id().equals(id) && generators.remove(task)) {
                 queued.release().run();
-                return;
+                return true;
             }
         }
+        return false;
     }
 
-    public void stopLocal(String id) {
-        Live live = active.get(id);
-        if (live != null) {
-            live.stop = true;
-        }
+    private void stopLocal(String id) {
+        GenerationLease live = active.get(id);
+        if (live != null) live.stop();
     }
 
-    void notifyTerminal(Finalized result) {
-        if (result == null || !result.changed()) return;
-        // A queued task can no longer be claimed. Rejection releases directly in the submitter.
-        if (result.queuedOwner() != null && !ChatError.EXECUTOR_REJECTED.code().equals(result.errorCode())) {
+    void reconcileCancellation(String id, String owner) {
+        stopLocal(id);
+        // A terminal view alone cannot prove the task was still queued at cancellation.
+        if (removeQueued(id)) quota.releaseRun(owner, id, false);
+    }
+
+    void onTerminal(Finalized result) {
+        if (result == null) return;
+        stopLocal(result.runId());
+        if (!result.changed()) return;
+        if (result.queuedOwner() != null) {
             removeQueued(result.runId());
             quota.releaseRun(result.queuedOwner(), result.runId(), false);
         }
@@ -152,49 +149,28 @@ public class ChatGenerationService {
     }
 
     private void generate(String id, String owner, Instant expiry) {
-        Live live = new Live();
         Runnable afterAnswer = null;
         long began = System.nanoTime();
         try {
-            Lease lease = tx.claim(id, instance);
-            if (lease == null) {
-                return;
-            }
-            live.confirm(began, lease);
+            var claim = tx.claim(id, instance);
+            if (claim == null) return;
+            var live = new GenerationLease(began, claim.lease());
             active.put(id, live);
-            var run = tx.run(id);
-            if (run == null || !valid(live)) {
-                return;
-            }
+            live.check();
+            var run = claim.pending();
             var selected = models.forRun(id);
             if (run.outputType() != selected.selection().outputType()) throw new ChatFailure(ChatError.MODEL_CHANGED);
-            long deadline = began + Duration.between(lease.now(), lease.deadlineAt()).toNanos();
             Runnable beforeSend = () -> checkProviderCall(owner, id, expiry, live, selected);
             if (run.outputType() == ChatOutputType.IMAGE) {
                 String prompt = tx.prompt(run.userMessageId());
                 beforeSend.run();
-                finish(id, images.generate(id, owner, selected, prompt, deadline, live::check));
+                finish(id, images.generate(id, owner, selected, prompt, live.deadline, live::check));
                 return;
             }
             String prefix = run.continuedFrom() == null ? "" : tx.prompt(run.assistantMessageId());
             var input = context.build(run, owner, selected, prefix);
-            // Document uploads and encoded images can remain in memory throughout the call.
-            boolean withFiles = !input.attachments().isEmpty();
-            if (withFiles && !attachments.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
-            ChatTextOutput.Result output = null;
-            try (ChatModel.Call call = model.open(id, input, selected, deadline, beforeSend, live::check)) {
-                output = text.read(id, instance, prefix, call, began, live::check);
-            } catch (RuntimeException ex) {
-                // Once read returned, only close can fail. Preserve the result across cleanup failures.
-                if (output == null) throw ex;
-                LOG.warn("chat_model_close_failed runId={} error={}", id, ex.getClass().getSimpleName());
-            } finally {
-                if (withFiles) attachments.release();
-            }
-            var end = output.end();
-            var result = finish(id, RunOutcome.text(end.status(), end.error(), output.snapshot(),
-                    end.usage(), end.providerId(), end.status() == ChatRunStatus.COMPLETED
-                            ? ChatContextService.historyTokens(input, end, output.generatedBytes()) : null));
+            var output = text.generate(id, instance, input, selected, live, beforeSend);
+            var result = finish(id, output.outcome(input));
             if (result != null && result.changed() && result.status() == ChatRunStatus.COMPLETED
                     && output.generatedBytes() >= input.checkAfterBytes()) {
                 var selection = selected.selection();
@@ -227,18 +203,15 @@ public class ChatGenerationService {
         if (afterAnswer != null) afterAnswer.run();
     }
 
-    private void checkProviderCall(String owner, String id, Instant expiry, Live live, ChatModels.Resolved selected) {
-        var selection = selected.selection();
-        if (!"default".equals(selection.modelId())) {
-            models.resolve(selection.modelId(), selection.modelVersion(), selection.effort());
-        }
-        if (!valid(live) || !expiry.isAfter(Instant.now()) || !quota.mayStartRun(owner, id)) {
+    private void checkProviderCall(String owner, String id, Instant expiry, GenerationLease live, ChatModels.Resolved selected) {
+        models.recheck(selected.selection());
+        if (!live.valid() || !expiry.isAfter(Instant.now()) || !quota.mayStartRun(owner, id)) {
             throw new ChatFailure(ChatError.GENERATION_PAUSED);
         }
         // Another instance may have cancelled the run while we waited for Redis admission.
         var run = tx.run(id);
         if (run == null || run.status() != ChatRunStatus.RUNNING || !instance.equals(run.ownerInstanceId())
-                || !valid(live) || !expiry.isAfter(Instant.now())) {
+                || !live.valid() || !expiry.isAfter(Instant.now())) {
             throw new ChatFailure(ChatError.GENERATION_PAUSED);
         }
     }
@@ -257,39 +230,39 @@ public class ChatGenerationService {
                 return null;
             }
         }
-        notifyTerminal(result);
+        onTerminal(result);
         return result;
     }
 
     private void renewActive() {
         long now = System.nanoTime();
         active.forEach((id, live) -> {
-            if (valid(live) && now >= live.nextRenew && live.renewing.compareAndSet(false, true)) {
+            if (live.beginRenewal(now)) {
                 try {
                     renewals.execute(() -> renew(id, live));
                 } catch (java.util.concurrent.RejectedExecutionException ex) {
-                    live.renewing.set(false);
+                    live.endRenewal();
                 }
             }
         });
     }
 
-    private void renew(String id, Live live) {
+    private void renew(String id, GenerationLease live) {
         long sent = System.nanoTime();
         try {
-            if (valid(live)) {
+            if (live.valid()) {
                 Lease lease = tx.renew(id, instance);
                 if (lease == null) {
-                    live.stop = true;
+                    live.stop();
                 } else {
                     live.confirm(sent, lease);
                 }
             }
         } catch (DataAccessException | TransactionException ex) {
-            live.nextRenew = sent + Duration.ofSeconds(1).toNanos();
+            live.deferRenewal(sent);
             LOG.warn("chat_lease_unconfirmed runId={}", id);
         } finally {
-            live.renewing.set(false);
+            live.endRenewal();
         }
     }
 
@@ -304,36 +277,14 @@ public class ChatGenerationService {
 
     private void reapOne(String id) {
         try {
-            notifyTerminal(tx.reap(id));
+            onTerminal(tx.reap(id));
         } catch (RuntimeException ex) {
             LOG.warn("chat_reap_deferred runId={}", id);
         }
     }
 
-    private static boolean valid(Live live) {
-        return !live.stop && System.nanoTime() < live.validUntil;
-    }
-
     private static ThreadPoolExecutor pool(int workers, int queue, String name) {
         return new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queue),
                 Thread.ofPlatform().daemon().name(name, 0).factory(), new ThreadPoolExecutor.AbortPolicy());
-    }
-
-    private static final class Live {
-        final AtomicBoolean renewing = new AtomicBoolean();
-        volatile boolean stop;
-        volatile long validUntil;
-        volatile long nextRenew;
-
-        void check() {
-            if (!valid(this)) {
-                throw new CancellationException();
-            }
-        }
-
-        void confirm(long sent, Lease lease) {
-            validUntil = sent + ChatRunTransactions.remaining(lease).toNanos() - SAFE_MARGIN;
-            nextRenew = sent + Duration.ofSeconds(ChatSettings.RENEW_SECONDS).toNanos();
-        }
     }
 }

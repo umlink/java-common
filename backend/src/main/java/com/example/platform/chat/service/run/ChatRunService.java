@@ -114,17 +114,21 @@ public class ChatRunService {
                 dispatched = true;
                 return result;
             } catch (RejectedExecutionException ex) {
-                try {
-                    generation.notifyTerminal(tx.reject(result.runId()));
-                } finally {
-                    quota.releaseRun(owner, result.runId(), false);
-                }
-                return new Accepted(result.runId(), tx.view(result.runId(), owner).status(),
-                        result.userMessageId(), result.assistantMessageId(), false);
+                return reject(owner, result);
             }
         } finally {
             if (image && !dispatched) imageSlot.release();
         }
+    }
+
+    private Accepted reject(String owner, Accepted run) {
+        try {
+            generation.onTerminal(tx.reject(run.runId()));
+        } finally {
+            quota.releaseRun(owner, run.runId(), false);
+        }
+        return new Accepted(run.runId(), tx.view(run.runId(), owner).status(),
+                run.userMessageId(), run.assistantMessageId(), false);
     }
 
     private Accepted accept(RunSubmission request) {
@@ -197,15 +201,12 @@ public class ChatRunService {
         } catch (DataAccessException | TransactionException ex) {
             var current = tx.view(id, owner);
             if (current.status().terminal()) {
-                generation.stopLocal(id);
+                generation.reconcileCancellation(id, owner);
                 return current;
             }
             result = tx.cancel(id, owner);
         }
-        if (result != null) {
-            generation.stopLocal(id);
-            generation.notifyTerminal(result);
-        }
+        generation.onTerminal(result);
         return tx.view(id, owner);
     }
 }

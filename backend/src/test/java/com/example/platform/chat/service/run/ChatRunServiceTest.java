@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -75,8 +76,13 @@ class ChatRunServiceTest {
         assertThat(service.cancel("owner", "run")).isSameAs(terminal);
         verify(tx).cancel("run", "owner");
         verify(tx).view("run", "owner");
-        verify(generation).stopLocal("run");
-        if (!acknowledgementLost) verify(generation).notifyTerminal(cancelled);
+        verifyNoInteractions(quota);
+        if (acknowledgementLost) {
+            verify(generation).reconcileCancellation("run", "owner");
+        } else {
+            verify(generation).onTerminal(cancelled);
+        }
+        verifyNoMoreInteractions(generation);
     }
 
     @Test

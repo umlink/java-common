@@ -14,7 +14,7 @@
 | --- | --- |
 | [会话与历史](../backend/src/main/java/com/example/platform/chat/service/session/ChatSessionService.java) | 校验归属，分页返回会话或消息，管理标题与逻辑删除。 |
 | [受理](../backend/src/main/java/com/example/platform/chat/service/run/ChatRunService.java)与[事务](../backend/src/main/java/com/example/platform/chat/service/run/ChatRunTransactions.java) | 原键查重、预留额度、占用会话、提交后投递。认领、续租、快照、取消与终态均由短事务裁决。 |
-| [任务执行](../backend/src/main/java/com/example/platform/chat/service/run/ChatGenerationService.java) | 维护本实例的租约，调用[文字流处理](../backend/src/main/java/com/example/platform/chat/service/run/ChatTextOutput.java)或[图片生成](chat-image-generation-plan.md)，回收过期任务。 |
+| [任务执行](../backend/src/main/java/com/example/platform/chat/service/run/ChatGenerationService.java) | 维护本实例的[租约](../backend/src/main/java/com/example/platform/chat/service/run/GenerationLease.java)，调用[文字流处理](../backend/src/main/java/com/example/platform/chat/service/run/ChatTextOutput.java)或[图片生成](chat-image-generation-plan.md)，回收过期任务。 |
 | [事件流](../backend/src/main/java/com/example/platform/chat/redis/RedisChatEventStore.java)与[订阅](../backend/src/main/java/com/example/platform/h5/stream/ChatStream.java) | Redis Streams 保存有限增量，SSE 按连接独立回放。正文、投递模式和终态以主库为准。 |
 
 ### 数据与可见性
@@ -118,7 +118,7 @@
 
 [上游结束原因](../backend/src/main/java/com/example/platform/chat/provider/openai/OpenAiChatModel.java)中，`length`、`max_tokens` 和本地新增字节超限对应 `OUTPUT_LIMIT`。上下文耗尽、无结束信号、未知结束信号分别对应 `CONTEXT_LIMIT`、`STREAM_BROKEN`、`UNKNOWN_FINISH`。文档处理超时为 `DOCUMENT_TIMEOUT`。文字或生图模型返回 HTTP 408、504 或响应超时为 `MODEL_TIMEOUT`，上游 HTTP 429 为 `TOO_MANY_REQUESTS`。这些任务以 `INTERRUPTED` 结束，区别于受理前直接返回的 HTTP 429。不自动续写或重发生成请求。
 
-收到完整结束帧后继续读取用量。若此后连接意外断开，保留已确认的结束原因和已收到的用量。正常结束和输出截断仍会保存最后一批正文。显式错误、拒绝、SSE 帧超限、JSON 解析失败、超时、取消和失租仍按各自规则处理。
+收到完整结束帧后继续读取用量。若此后连接意外断开，保留已确认的结束原因和已收到的用量。本地正文达到上限或模型空闲超时时，保留当时已解析的用量和上游请求 ID，无需等待尾帧。正常结束和输出截断仍会保存最后一批正文。显式错误、拒绝、SSE 帧超限、JSON 解析失败、超时、取消和失租仍按各自规则处理。
 
 ### 租约、收尾和提交结果未知
 
@@ -133,7 +133,7 @@
 | 受理 | 明确回滚释放预留。提交不明用新事务锁定会话，按原键核实。未能确认时不重复投递，不盲目释放。 |
 | 认领与续租 | 认领不明禁止调用。续租不明不延长本地有效期，超过已确认的期限即停。 |
 | 快照与降级 | 核对主库的状态、模式、正文与序号。仍合法且未覆盖时补写，旧快照不能覆盖新版本。 |
-| 完成与取消 | 重新读取主库。已有终态采用现有结果，仍活跃时按原条件收尾。不得因响应丢失改写已提交结果。 |
+| 完成与取消 | 重新读取主库。已有终态采用现有结果，仍活跃时按原条件收尾。取消回执丢失且已确认终态时，只有成功从本机队列移除任务才立即归还并发名额。 |
 
 ## 快照和 SSE
 

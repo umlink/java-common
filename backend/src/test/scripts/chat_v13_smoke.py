@@ -233,7 +233,7 @@ class Model(BaseHTTPRequestHandler):
                 self.emit({"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}]})
                 return
             if prompt in ("fault-idle", "fault-eof"):
-                self.emit({"choices": [{"delta": {"content": "已收到"}}]})
+                self.emit({"choices": [{"delta": {"content": "已收到"}}], "usage": {"prompt_tokens": 7}})
                 if prompt == "fault-idle":
                     time.sleep(5)
                 return
@@ -270,7 +270,8 @@ class Model(BaseHTTPRequestHandler):
                     self.emit({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 9, "total_tokens": 51}})
                     self.emit({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 17408, "total_tokens": 17450}})
                 if prompt == "over-limit-answer":
-                    self.emit({"choices": [{"delta": {"content": "超"}}]})
+                    self.emit({"choices": [{"delta": {"content": "超"}}],
+                               "usage": {"prompt_tokens": 7, "completion_tokens": 65537, "total_tokens": 65544}})
                 self.emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
                 self.wfile.write(b"data: [DONE]\n\n")
                 return
@@ -562,6 +563,7 @@ def exercise_automatic_context(a, b, owner, stranger):
     capped = api(a, path + "/runs", owner, 202, {"text": "over-limit-answer", "clientRequestId": "cap"})
     state = until(lambda: api(b, PREFIX + "/runs/" + capped["runId"], owner, 200), lambda r: r["status"] == "INTERRUPTED")
     assert state["errorCode"] == "OUTPUT_LIMIT" and state["text"] == "x" * 262144
+    assert state["usage"] == {"promptTokens": 7, "completionTokens": 65537, "totalTokens": 65544}, state["usage"]
     assert [m["content"] for m in Model.requests[-1]["messages"]] == ["over-limit-answer"]
     assert len(Model.requests) == before + 3
     measured = api(a, PREFIX + "/sessions/start", owner, 202,
@@ -730,6 +732,7 @@ def exercise_model_faults(a, b, owner):
         assert (state["status"], state["errorCode"]) == ("INTERRUPTED", reason), state
         if case in ("idle", "eof"):
             assert (state["snapshotSeq"], state["text"]) == (1, "已收到"), state
+            assert state["usage"] == {"promptTokens": 7, "completionTokens": None, "totalTokens": None}, state["usage"]
         assert api(b, endpoint, owner, 200, data)["runId"] == run["runId"]
     assert len(Model.requests) == before + 5
     print("Model faults: 429, 408, 504, idle timeout and premature EOF classified without replay.")

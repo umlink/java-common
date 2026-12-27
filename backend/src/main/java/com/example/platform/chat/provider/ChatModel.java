@@ -20,6 +20,9 @@ public interface ChatModel {
     interface Call extends AutoCloseable {
         Event next(Duration wait) throws InterruptedException;
 
+        /** Snapshot the last reported counts and request ID without waiting for a final event. */
+        End interrupted(ChatError reason);
+
         @Override
         void close();
     }

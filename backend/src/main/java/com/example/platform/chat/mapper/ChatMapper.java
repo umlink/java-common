@@ -1,5 +1,6 @@
 package com.example.platform.chat.mapper;
 
+import com.example.platform.chat.domain.ChatInputs.Selection;
 import com.example.platform.chat.domain.ChatState.ActiveRun;
 import com.example.platform.chat.domain.ChatState.Message;
 import com.example.platform.chat.domain.ChatState.Run;
@@ -33,10 +34,11 @@ public interface ChatMapper {
     StreamState streamState(@Param("id") String id, @Param("owner") String owner);
     View view(@Param("id") String id, @Param("owner") String owner);
     int insertMessage(@Param("id") String id, @Param("session") String session, @Param("seq") long seq,
-                      @Param("role") String role, @Param("text") String text);
+                      @Param("role") String role, @Param("text") String text, @Param("files") String files);
     int insertRun(@Param("id") String id, @Param("session") String session, @Param("user") String user,
                   @Param("assistant") String assistant, @Param("key") String key, @Param("hash") String hash,
-                  @Param("queueSeconds") int queueSeconds, @Param("continuedFrom") String continuedFrom);
+                  @Param("queueSeconds") int queueSeconds, @Param("continuedFrom") String continuedFrom,
+                  @Param("model") Selection model);
     int occupy(@Param("id") String id, @Param("run") String run, @Param("nextSeq") long nextSeq);
     int claim(@Param("id") String id, @Param("instance") String instance, @Param("lease") LocalDateTime lease,
               @Param("deadline") LocalDateTime deadline, @Param("now") LocalDateTime now);

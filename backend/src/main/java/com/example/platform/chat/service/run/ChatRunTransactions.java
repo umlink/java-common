@@ -21,7 +21,6 @@ import com.example.platform.chat.mapper.ChatMapper;
 import com.example.platform.chat.service.file.ChatFiles;
 import com.example.platform.chat.service.model.ChatModels;
 import com.example.platform.chat.service.model.PromptBudget;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -122,7 +121,6 @@ public class ChatRunTransactions {
         var ids = options.attachmentIds();
         if (retryId == null) {
             userId = ChatIdentity.id();
-            mapper.insertMessage(userId, sessionId, seq++, "user", request.text);
         } else {
             var target = mapper.lockRun(retryId);
             if (target == null || !sessionId.equals(target.sessionId()) || !target.status().retryable()) {
@@ -146,21 +144,25 @@ public class ChatRunTransactions {
         if (options.outputType() == ChatOutputType.TEXT) {
             var attachments = files.resolve(owner, sessionId, ids, resolved.choice(), retryId == null);
             PromptBudget.remaining(resolved.inputBudget(settings), question, attachments, prefix);
-            if (retryId == null && !ids.isEmpty()) inputs.setFiles(userId, String.join(",", ids));
+        }
+        if (retryId == null) {
+            mapper.insertMessage(userId, sessionId, seq++, "user", question, ids.isEmpty() ? null : String.join(",", ids));
         }
         String assistant = ChatIdentity.id();
-        mapper.insertMessage(assistant, sessionId, seq, "assistant", prefix);
+        mapper.insertMessage(assistant, sessionId, seq, "assistant", prefix, null);
         mapper.insertRun(id, sessionId, userId, assistant, request.key, request.hash, settings.queueSeconds(),
-                options.continuation() ? retryId : null);
-        inputs.selectModel(id, resolved.selection());
+                options.continuation() ? retryId : null, resolved.selection());
         if (mapper.occupy(sessionId, id, seq + 1) != 1) {
             throw new IncorrectUpdateSemanticsDataAccessException("Locked chat session could not be occupied");
         }
         return new Accepted(id, ChatRunStatus.PENDING, userId, assistant, false);
     }
 
+    // Only the immutable inputs of the locked row can be reused. Recheck ownership before sending.
+    record Claim(Run pending, Lease lease) {}
+
     @Transactional(timeout = 3)
-    public Lease claim(String id, String instance) {
+    Claim claim(String id, String instance) {
         Run run = mapper.lockRun(id);
         LocalDateTime now = mapper.databaseNow();
         if (run == null || run.status() != ChatRunStatus.PENDING || run.expired(now)) {
@@ -168,7 +170,8 @@ public class ChatRunTransactions {
         }
         LocalDateTime deadline = now.plus(settings.generationTimeout());
         LocalDateTime lease = limit(now.plusSeconds(ChatSettings.LEASE_SECONDS), deadline);
-        return mapper.claim(id, instance, lease, deadline, now) == 1 ? new Lease(now, lease, deadline) : null;
+        if (mapper.claim(id, instance, lease, deadline, now) != 1) return null;
+        return new Claim(run, new Lease(now, lease, deadline));
     }
 
     @Transactional(timeout = 3)
@@ -278,7 +281,9 @@ public class ChatRunTransactions {
         String code = outcome.error() == null ? null : outcome.error().code();
         mapper.finish(id, status.code(), code, seq, outcome.usage(), outcome.providerId(), outcome.historyTokens());
         mapper.release(run.sessionId(), id);
-        String queuedOwner = run.status() == ChatRunStatus.PENDING ? session.ownerId() : null;
+        // Rejected submissions never entered the queue. The submitter releases them even on rollback.
+        String queuedOwner = transition != Transition.REJECT && run.status() == ChatRunStatus.PENDING
+                ? session.ownerId() : null;
         return new Finalized(id, status, run.deliveryMode(), code, true, queuedOwner);
     }
 
@@ -336,9 +341,5 @@ public class ChatRunTransactions {
 
     private static LocalDateTime limit(LocalDateTime requested, LocalDateTime deadline) {
         return requested.isBefore(deadline) ? requested : deadline;
-    }
-
-    public static Duration remaining(Lease lease) {
-        return Duration.between(lease.now(), lease.leaseUntil());
     }
 }

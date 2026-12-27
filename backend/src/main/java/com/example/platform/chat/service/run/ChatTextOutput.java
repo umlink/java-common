@@ -8,9 +8,13 @@ import com.example.platform.chat.domain.ChatRunStatus;
 import com.example.platform.chat.domain.ChatState.Snapshot;
 import com.example.platform.chat.provider.ChatModel;
 import com.example.platform.chat.redis.RedisChatEventStore;
+import com.example.platform.chat.service.context.ChatContextService;
+import com.example.platform.chat.service.model.ChatModels;
+import com.example.platform.chat.service.model.ChatPrompt;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,15 +32,44 @@ final class ChatTextOutput {
     private final RedisChatEventStore events;
     private final ChatSettings settings;
     private final MeterRegistry metrics;
+    private final ChatModel model;
+    private final Semaphore attachments;
 
-    ChatTextOutput(ChatRunTransactions tx, RedisChatEventStore events, ChatSettings settings, MeterRegistry metrics) {
+    ChatTextOutput(ChatRunTransactions tx, RedisChatEventStore events, ChatSettings settings, MeterRegistry metrics,
+                   ChatModel model) {
         this.tx = tx;
         this.events = events;
         this.settings = settings;
         this.metrics = metrics;
+        this.model = model;
+        attachments = new Semaphore(settings.attachmentSlots());
     }
 
-    record Result(ChatModel.End end, Snapshot snapshot, int generatedBytes) {}
+    record Result(ChatModel.End end, Snapshot snapshot, int generatedBytes) {
+        RunOutcome outcome(ChatPrompt input) {
+            Integer history = end.status() == ChatRunStatus.COMPLETED
+                    ? ChatContextService.historyTokens(input, end, generatedBytes) : null;
+            return RunOutcome.text(end.status(), end.error(), snapshot, end.usage(), end.providerId(), history);
+        }
+    }
+
+    Result generate(String id, String instance, ChatPrompt input, ChatModels.Resolved selected,
+                    GenerationLease live, Runnable beforeSend) throws InterruptedException {
+        // Document uploads and encoded images can remain in memory throughout the call.
+        boolean withFiles = !input.attachments().isEmpty();
+        if (withFiles && !attachments.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
+        Result output = null;
+        try (ChatModel.Call call = model.open(id, input, selected, live.deadline, beforeSend, live::check)) {
+            output = read(id, instance, input.prefix(), call, live.began, live::check);
+        } catch (RuntimeException ex) {
+            // Once read returned, only close can fail. Preserve the result across cleanup failures.
+            if (output == null) throw ex;
+            LOG.warn("chat_model_close_failed runId={} error={}", id, ex.getClass().getSimpleName());
+        } finally {
+            if (withFiles) attachments.release();
+        }
+        return output;
+    }
 
     Result read(String id, String instance, String prefix, ChatModel.Call call, long began, Runnable checkActive)
             throws InterruptedException {
@@ -53,25 +86,14 @@ final class ChatTextOutput {
                 if (output.seq == 0) {
                     metrics.timer("chat.generation.first.text").record(lastEvent - began, TimeUnit.NANOSECONDS);
                 }
-                if (!output.append(delta.text())) {
-                    output.flush();
-                    var limit = new ChatModel.End(ChatRunStatus.INTERRUPTED, ChatError.OUTPUT_LIMIT, null, null);
-                    return new Result(limit, output.snapshot(), output.bytes);
-                }
+                if (!output.append(delta.text())) return output.finish(call.interrupted(ChatError.OUTPUT_LIMIT));
             } else if (event instanceof ChatModel.End end) {
-                if (end.status() == ChatRunStatus.COMPLETED && !output.hasContent) {
-                    end = new ChatModel.End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, end.usage(), end.providerId());
-                }
-                boolean flushTail = end.status() == ChatRunStatus.COMPLETED || end.error() == ChatError.OUTPUT_LIMIT;
-                if (flushTail) output.flush();
-                boolean interrupted = end.error() == ChatError.STREAM_BROKEN || end.error() == ChatError.MODEL_TIMEOUT;
-                return new Result(end, flushTail || interrupted ? output.snapshot() : null, output.bytes);
+                return output.finish(end);
             }
             long now = System.nanoTime();
             output.periodic(now);
             if (now - lastEvent >= settings.modelIdle().toNanos()) {
-                var timeout = new ChatModel.End(ChatRunStatus.INTERRUPTED, ChatError.MODEL_TIMEOUT, null, null);
-                return new Result(timeout, output.snapshot(), output.bytes);
+                return output.finish(call.interrupted(ChatError.MODEL_TIMEOUT));
             }
         }
     }
@@ -131,7 +153,18 @@ final class ChatTextOutput {
             }
         }
 
-        void flush() {
+        Result finish(ChatModel.End end) {
+            if (end.status() == ChatRunStatus.COMPLETED && !hasContent) {
+                end = new ChatModel.End(ChatRunStatus.FAILED, ChatError.MODEL_ERROR, end.usage(), end.providerId());
+            }
+            // Timeouts and broken streams retain only batches that already have a sequence number.
+            boolean flushTail = end.status() == ChatRunStatus.COMPLETED || end.error() == ChatError.OUTPUT_LIMIT;
+            if (flushTail) flush();
+            boolean keep = flushTail || end.error() == ChatError.STREAM_BROKEN || end.error() == ChatError.MODEL_TIMEOUT;
+            return new Result(end, keep ? snapshot() : null, bytes);
+        }
+
+        private void flush() {
             if (pending.isEmpty()) {
                 return;
             }
@@ -154,7 +187,7 @@ final class ChatTextOutput {
             }
         }
 
-        Snapshot snapshot() {
+        private Snapshot snapshot() {
             return new Snapshot(seq, body.toString());
         }
 

@@ -16,6 +16,7 @@ import com.example.platform.chat.domain.ChatFailure;
 import com.example.platform.chat.domain.ChatInputs.Options;
 import com.example.platform.chat.domain.ChatOutputType;
 import com.example.platform.chat.domain.ChatRunStatus;
+import com.example.platform.chat.domain.ChatState.Lease;
 import com.example.platform.chat.domain.ChatState.Run;
 import com.example.platform.chat.domain.ChatState.Session;
 import com.example.platform.chat.domain.ChatState.Snapshot;
@@ -48,6 +49,17 @@ class ChatRunTransactionsTest {
         when(mapper.lockRun("r")).thenReturn(run(ChatRunStatus.PENDING, 0, NOW));
         assertThat(tx.claim("r", "a")).isNull();
         verify(mapper, never()).claim(anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void claimReturnsLockedInputsAndLeaseOnlyAfterTheConditionalUpdateSucceeds() {
+        var pending = run(ChatRunStatus.PENDING, 0, NOW.plusSeconds(10));
+        var lease = new Lease(NOW, NOW.plusSeconds(ChatSettings.LEASE_SECONDS), NOW.plusSeconds(120));
+        when(mapper.lockRun("r")).thenReturn(pending);
+        when(mapper.claim("r", "a", lease.leaseUntil(), lease.deadlineAt(), NOW)).thenReturn(0, 1);
+
+        assertThat(tx.claim("r", "a")).isNull();
+        assertThat(tx.claim("r", "a")).isEqualTo(new ChatRunTransactions.Claim(pending, lease));
     }
 
     @Test
@@ -92,7 +104,7 @@ class ChatRunTransactionsTest {
         assertThatThrownBy(() -> tx.accept(RunSubmission.send("owner", "s", "key", "changed", options), "new"))
                 .isInstanceOfSatisfying(ChatFailure.class, f -> assertThat(f.error()).isEqualTo(ChatError.KEY_CONFLICT));
         verify(mapper, never()).insertRun(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyInt(), any());
+                anyString(), anyString(), anyInt(), any(), any());
     }
 
     @Test

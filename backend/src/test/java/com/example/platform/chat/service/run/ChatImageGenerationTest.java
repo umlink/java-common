@@ -59,7 +59,9 @@ class ChatImageGenerationTest {
         var now = LocalDateTime.now();
         when(tx.claim(eq("r"), anyString())).thenAnswer(invocation -> {
             worker = invocation.getArgument(1);
-            return new Lease(now, now.plusSeconds(30), now.plusSeconds(60));
+            var pending = new Run("r", "s", "question", "answer", "key", "hash", ChatRunStatus.PENDING, null,
+                    now.plusSeconds(30), null, null, 0, ChatDeliveryMode.STREAM, null, ChatOutputType.IMAGE, null);
+            return new ChatRunTransactions.Claim(pending, new Lease(now, now.plusSeconds(30), now.plusSeconds(60)));
         });
         when(tx.run("r")).thenAnswer(invocation -> new Run("r", "s", "question", "answer", "key", "hash",
                 status, worker, null, now.plusSeconds(30), now.plusSeconds(60), 0,
@@ -73,7 +75,8 @@ class ChatImageGenerationTest {
         when(settings.generationSlots()).thenReturn(1);
         when(settings.pendingSlots()).thenReturn(1);
         when(models.forRun("r")).thenReturn(selected);
-        var generation = new ChatGenerationService(tx, null, quota, null, settings, models, images, null, metrics, null, mock(RedisChatEventStore.class));
+        var generation = new ChatGenerationService(tx, null, quota, settings, models, images, null,
+                metrics, null, mock(RedisChatEventStore.class));
         try {
             var done = new CountDownLatch(1);
             generation.enqueue("r", "owner", Instant.now().plusSeconds(60), done::countDown);

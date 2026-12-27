@@ -20,10 +20,6 @@
     <select id="selection" resultType="com.example.platform.chat.domain.ChatInputs$Selection">
         SELECT model_id, model_name, provider, model_version, effort, output_type FROM chat_run WHERE id=#{run}
     </select>
-    <update id="selectModel">
-        UPDATE chat_run SET model_id=#{m.modelId}, model_name=#{m.modelName}, provider=#{m.provider},
-            model_version=#{m.modelVersion}, effort=#{m.effort}, output_type=#{m.outputType} WHERE id=#{run}
-    </update>
     <update id="setFiles">UPDATE chat_message SET attachment_ids=#{ids} WHERE id=#{message}</update>
     <insert id="stage">
         INSERT INTO chat_attachment(id,owner_id,object_key,file_name,mime_type,byte_size,state,expires_at)
