@@ -38,7 +38,7 @@ public class ChatContextUsage {
         this.settings = settings;
     }
 
-    public record Report(int available, int estimated, int includedTurns, String coverage, Usage lastUsage) {}
+    record Report(int estimated, int includedTurns, String coverage) {}
 
     public record Compaction(boolean automatic, boolean summarized, boolean canCompact, Status active) {}
 
@@ -72,23 +72,23 @@ public class ChatContextUsage {
             }
             compaction = new Compaction(config.automatic(), cost > 0, canCompact, active);
         }
-        var report = estimate(sizes, limit, available - cost, mapper.lastUsage(sessionId), version);
+        var report = estimate(sizes, limit, available - cost, version);
         return new Details(available, report.estimated() + cost, report.includedTurns(), report.coverage(),
-                report.lastUsage(), compaction);
+                mapper.lastUsage(sessionId), compaction);
     }
 
-    static Report estimate(List<TurnSize> sizes, int limit, int available, Usage usage, String version) {
+    static Report estimate(List<TurnSize> sizes, int limit, int available, String version) {
         int used = 0;
         int count = 0;
         for (var turn : sizes) {
-            if (count == limit) return new Report(available, used, count, "SCAN_LIMIT", usage);
+            if (count == limit) return new Report(used, count, "SCAN_LIMIT");
             int cost = ChatContextService.historyCost(turn, version);
             if (cost > available - used) {
-                return new Report(available, used, count, count == 0 ? "TURN_TOO_LARGE" : "CAPACITY", usage);
+                return new Report(used, count, count == 0 ? "TURN_TOO_LARGE" : "CAPACITY");
             }
             used += cost;
             count++;
         }
-        return new Report(available, used, count, "COMPLETE", usage);
+        return new Report(used, count, "COMPLETE");
     }
 }

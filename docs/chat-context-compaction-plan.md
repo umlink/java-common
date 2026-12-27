@@ -28,7 +28,7 @@
 [区间选择](../backend/src/main/java/com/example/platform/chat/service/context/CompactionPlanner.java)以用户问题的 `message_seq` 为边界。只计已完成的文字问答。重新生成和续写按原问题计一次。排除失败、中断、取消、生图及推理过程。历史附件只保留已有文字结论和未重发标记。
 
 1. **保留近期原文。** 锁内最多读 `max-history-scan + 1` 轮的长度信息，先保留最新一轮。自动压缩或占用高于目标时，从近到远尽量多留完整问答。按每输出 Token 约 4 字节估算摘要空间，最多预留目标的一半。
-2. **从旧边界向前推进。** 在旧摘要末尾与保留的最早一轮之间，按问题序号升序选择完整问答，首份从头开始。扣除指令、旧摘要、封装和输出预留后，遇到第一轮放不下即停。允许失败轮次造成的序号空洞，不能跳过合格问答。每次最多选择 `chat.max-history-scan` 轮。
+2. **从旧边界向前推进。** 在旧摘要末尾与保留的最早一轮之间，按问题序号升序选择完整问答，首份从头开始。近期查询覆盖全部候选时，逆序复用这批长度信息。超出扫描窗口时，从旧边界另查最早的候选。每加入一轮，按该区间实际请求的摘要输出上限预留空间，连同指令、旧摘要和封装核对模型窗口。遇到第一轮放不下即停，不能跳过合格问答。每次最多选择 `chat.max-history-scan` 轮。
 3. **核算收益。** 新增候选不足 1,024 个估算单位或可用输出少于 64 Token 时跳过。门槛只计新增问答，不计旧摘要和保留原文。摘要请求仍按 UTF-8 字节保守限制输入，发送前核对正文总量与末尾序号。收益按同一模型版本下的历史占用估算核算。单任务最多调用一次，空白、截断、拒绝、超预算或无净节省的结果均不发布。
 4. **发布实际覆盖范围。** 边界只推进到成功总结的最后一个问题。例如已有前 100 轮摘要，最近的窗口只看到第 401～500 轮。若这次只能容纳第 101～160 轮，下一批就从第 161 轮开始。
 
@@ -41,7 +41,7 @@
 [V9 迁移](../backend/src/main/resources/db/migration/chat/V9__chat_context_compaction.sql)创建两张表。`chat_session_summary` 以 `session_id` 为主键，保存当前正文、覆盖边界、版本和接收方。`chat_compaction_job` 按 **`(session_id, automatic, request_key)` 唯一**，保存请求指纹、模型版本、接收方、基准版本、目标序号、期限、状态和用量。压缩不占 `active_run_id`，不改变消息和会话排序。[删除会话](chat-v1.3.md#数据与可见性)时保留两表数据。
 
 - **受理。** [压缩服务](../backend/src/main/java/com/example/platform/chat/service/context/ChatCompactionService.java)每实例最多执行 1 个、等待 1 个。同一账号最多占 2 个压缩名额，频率按 `chat.requests-per-minute` 独立计数。容量不足时手动请求返回 429，自动任务跳过。等待 Redis 和会话锁也消耗 `chat.compaction.timeout` 预算。
-- **去重。** [受理事务](../backend/src/main/java/com/example/platform/chat/service/context/ChatCompactionTransactions.java)使用 `READ COMMITTED`，锁定本人会话后复查原键，清理过期状态，排除其他活动压缩，冻结区间和模型。手动跳过也保存回执。自动使用来源生成任务 ID，同一会话已尝试过的基准版本和目标序号组合不再自动调用。
+- **去重。** [受理事务](../backend/src/main/java/com/example/platform/chat/service/context/ChatCompactionTransactions.java)使用 `READ COMMITTED`，锁定本人会话后复查原键，清理过期状态，排除其他活动压缩，冻结区间和模型。手动压缩被跳过时保存回执并计一次频率。同键重放和受理时跳过的自动压缩不增加频率计数。自动压缩使用来源生成任务 ID，同一会话已尝试过的基准版本和目标序号组合不再自动调用。
 - **外发。** 提交后条件认领 `PENDING → RUNNING`。事务外读取正文，调用前复核模型版本、Redis 准入和本任务的压缩名额。查完会话与任务状态后再检查凭证有效期和剩余时间。已完成的文字历史或旧摘要涉及其他接收方时，自动压缩跳过，手动需同时满足[部署策略与本次确认](chat-enhancements-implementation.md)。不自动切换模型。
 - **收尾。** [条件更新](../backend/src/main/resources/mybatis/chat/CompactionMapper.xml)要求任务未过期、会话有效，首次插入依靠主键，后续按版本和递增边界更新。摘要与 `COMPLETED` 同事务提交。期间新增消息不影响已冻结区间。无收益记 `SKIPPED`，输出超限后停止累积正文，在原时限内继续读取用量。投递或调用失败记 `FAILED`。过期任务查询显示失败，下次受理时落库，不接管或自动重发。
 

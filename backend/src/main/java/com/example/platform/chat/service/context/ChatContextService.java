@@ -82,7 +82,6 @@ public class ChatContextService {
     private Window addHistory(List<Input> result, String session, long before, int remaining, Summary summary,
                               String version) {
         int initial = remaining;
-        boolean more = before > 1;
         long after = summary == null ? 0 : summary.coveredQuestionSeq();
         int left = settings.maxHistoryScan();
         int batch = FIRST_HISTORY_BATCH;
@@ -106,16 +105,13 @@ public class ChatContextService {
                 result.add(new Input("assistant", turn.answer()));
                 result.add(historyQuestion(turn));
             }
-            if (turns.size() < limit) {
-                more = false;
-                break;
-            }
-            before = turns.getLast().questionSeq();
-            left -= limit;
+            before = turns.size() == limit ? turns.getLast().questionSeq() : 0;
+            left -= turns.size();
             batch *= 2;
         }
         if (summary != null && !result.isEmpty()) result.add(CompactionPlanner.history(summary));
-        return new Window(initial - remaining, more);
+        // A new answer pushes a full scan past its limit even if it reached question one.
+        return new Window(initial - remaining, before > 1 || left == 0);
     }
 
     static Input historyQuestion(Turn turn) {

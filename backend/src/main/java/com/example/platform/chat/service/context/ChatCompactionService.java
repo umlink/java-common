@@ -14,6 +14,9 @@ import com.example.platform.chat.mapper.CompactionMapper;
 import com.example.platform.chat.provider.ChatModel;
 import com.example.platform.chat.redis.RedisChatQuota;
 import com.example.platform.chat.service.context.ChatCompactionTransactions.Accepted;
+import com.example.platform.chat.service.context.ChatCompactionTransactions.Admission;
+import com.example.platform.chat.service.context.ChatCompactionTransactions.NotScheduled;
+import com.example.platform.chat.service.context.ChatCompactionTransactions.Reason;
 import com.example.platform.chat.service.model.PromptBudget;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
@@ -77,8 +80,8 @@ public class ChatCompactionService {
         if (!slots.tryAcquire()) throw new ChatFailure(ChatError.SYSTEM_BUSY);
         boolean queued = false;
         try {
-            var accepted = accept(owner, request, options);
-            if (accepted.job() == null) return accepted.id();
+            var admission = accept(owner, request, options);
+            if (!(admission instanceof Accepted accepted)) return admission.id();
             try {
                 worker.execute(traces.decorate(() -> run(owner, expiry, accepted, options)));
                 queued = true;
@@ -99,8 +102,7 @@ public class ChatCompactionService {
                 try {
                     var options = new Options(modelId, version, null, List.of(), false);
                     var request = new Request(session, true, run, options.digest(session, "", null));
-                    var accepted = accept(owner, request, options);
-                    if (accepted != null && accepted.job() != null) {
+                    if (accept(owner, request, options) instanceof Accepted accepted) {
                         execute(owner, expiry, accepted, options);
                     }
                 } catch (ChatFailure skipped) {
@@ -116,21 +118,23 @@ public class ChatCompactionService {
         }
     }
 
-    private Accepted accept(String owner, Request request, Options options) {
+    private Admission accept(String owner, Request request, Options options) {
         String id = ChatIdentity.id();
         // Waiting for the session lock must consume the same budget as the account reservation.
         long ttl = config.timeout().toMillis();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ttl);
         quota.reserveCompaction(owner, id, ttl);
-        Accepted accepted = null;
+        Admission admission;
         try {
-            accepted = tx.accept(owner, id, request, options, deadline);
-            return accepted;
-        } finally {
-            if (accepted == null || accepted.job() == null) {
-                quota.releaseCompaction(owner, id, accepted == null || !id.equals(accepted.id()));
-            }
+            admission = tx.accept(owner, id, request, options, deadline);
+        } catch (RuntimeException | Error failure) {
+            quota.releaseCompaction(owner, id, true);
+            throw failure;
         }
+        if (admission instanceof NotScheduled skipped) {
+            quota.releaseCompaction(owner, id, skipped.reason() != Reason.MANUAL_SKIP);
+        }
+        return admission;
     }
 
     private void run(String owner, Instant expiry, Accepted accepted, Options options) {

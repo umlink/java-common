@@ -136,14 +136,24 @@ def exercise(a, b, disabled, owner, other, api, until, model, prefix, gate, node
     assert len(model.summaries) == before + 2
     assert not inspect(below)["compaction"]["summarized"]
     print("Automatic trigger: below 85% stays raw, reaching 85% starts a job, above 85% publishes.")
-    # One oversized oldest turn must block the whole interval, even if later turns fit.
-    stuck = start()
-    send(stuck, "x" * 14000)
-    send(stuck, "shorter" * 200)
-    send(stuck, "recent")
-    skipped = api(a, stuck + "/compact", owner, 202, data)
-    assert wait(skipped["statusUrl"], "SKIPPED")["reason"] == "NO_FITTING_HISTORY"
-    assert len(model.summaries) == before + 2
+    # A 14k question fits with the actual output cap. A 68 KiB reply still blocks the whole prefix.
+    for first in ("x" * 14000, "long-answer"):
+        window = start()
+        send(window, first)
+        send(window, "shorter" * 200)
+        send(window, "recent")
+        calls = len(model.summaries)
+        fits = first != "long-answer"
+        assert inspect(window)["compaction"]["canCompact"] == fits
+        receipt = api(a, window + "/compact", owner, 202, data)
+        if fits:
+            wait(receipt["statusUrl"], "COMPLETED")
+            assert len(model.summaries) == calls + 1
+            batch = model.summaries[-1][1]["messages"]
+            assert [m["content"] for m in batch[1:-1]] == [first, "总价不是100元"]
+        else:
+            assert wait(receipt["statusUrl"], "SKIPPED")["reason"] == "NO_FITTING_HISTORY"
+            assert len(model.summaries) == calls
 
     # The last 100 cannot reveal where the first summary should start.
     history = start()

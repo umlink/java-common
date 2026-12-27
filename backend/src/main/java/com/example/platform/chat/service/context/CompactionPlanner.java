@@ -64,15 +64,18 @@ final class CompactionPlanner {
         String version = model.selection().modelVersion();
         int newest = ChatContextService.historyCost(recent.getFirst(), version);
         int room = available - newest;
-        if (room <= PromptBudget.weight(LABEL)) return Plan.skip("TURN_TOO_LARGE");
+        int labelCost = PromptBudget.weight(LABEL);
+        if (room <= labelCost) return Plan.skip("TURN_TOO_LARGE");
         int previous = summaryCost(old);
         int scan = settings.maxHistoryScan();
         long occupied = previous;
+        int uncovered = 0;
         for (var turn : recent) {
             if (turn.questionSeq() <= after) break;
             occupied += ChatContextService.historyCost(turn, version);
+            uncovered++;
         }
-        boolean clipped = recent.size() > scan && recent.get(scan).questionSeq() > after;
+        boolean clipped = uncovered > scan;
         if (automatic && !clipped && occupied * 100 < (long) available * config.triggerPercent()) {
             return Plan.skip("BELOW_THRESHOLD");
         }
@@ -83,37 +86,44 @@ final class CompactionPlanner {
         // Summary generation and storage still enforce conservative byte limits.
         long reserve = Math.min(target / 2, (long) maxTokens * ESTIMATED_BYTES_PER_TOKEN);
         long retain = target - reserve - newest;
-        long before = recent.getFirst().questionSeq();
+        int kept = 1;
         if (automatic || occupied > target) {
-            for (int i = 1; i < Math.min(scan, recent.size()); i++) {
-                var next = recent.get(i);
-                if (next.questionSeq() <= after || ChatContextService.historyCost(next, version) > retain) break;
-                retain -= ChatContextService.historyCost(next, version);
-                before = next.questionSeq();
+            while (kept < Math.min(scan, uncovered)) {
+                int cost = ChatContextService.historyCost(recent.get(kept), version);
+                if (cost > retain) break;
+                retain -= cost;
+                kept++;
             }
         }
-        if (before == recent.getLast().questionSeq()) return Plan.skip("NO_HISTORY");
-        int remaining = limits.contextTokens() - maxTokens - PromptBudget.weight(INSTRUCTION)
-                - PromptBudget.weight(PROMPT) - previous;
+        if (kept == recent.size()) return Plan.skip("NO_HISTORY");
+        // The extra row tells us whether the newest-first page reaches the previous summary.
+        var candidates = clipped
+                ? mapper.turnSizes(session, after, recent.get(kept - 1).questionSeq(), scan, true)
+                : recent.subList(kept, uncovered).reversed();
+        int capacity = limits.contextTokens() - PromptBudget.weight(INSTRUCTION) - PromptBudget.weight(PROMPT);
+        int maxCost = Math.min(room, settings.maxOutputBytes());
+        long outputBudget = Math.min(maxCost, reserve);
         long through = after;
         int inputUnits = previous;
         int replaced = previous;
-        for (var turn : mapper.turnSizes(session, after, before, scan, true)) {
+        int output = 0;
+        for (var turn : candidates) {
             int units = cost(turn);
-            if (units > remaining) break;
-            remaining -= units;
+            int saved = ChatContextService.historyCost(turn, version);
+            // Reserve only the output we would actually request for this prefix.
+            long budget = Math.min(outputBudget, (long) replaced + saved - 1);
+            int tokens = (int) Math.max(0, budget - labelCost) / ESTIMATED_BYTES_PER_TOKEN;
+            if ((long) inputUnits + units + tokens > capacity) break;
             inputUnits += units;
-            replaced += ChatContextService.historyCost(turn, version);
+            replaced += saved;
+            output = tokens;
             through = turn.questionSeq();
         }
         if (through == after) return Plan.skip("NO_FITTING_HISTORY");
         // The previous summary is already compact. Only fresh history justifies another paid call.
         if (replaced - previous < MIN_NEW_HISTORY_UNITS) return Plan.skip("NO_SAVINGS");
-        int maxCost = Math.min(room, Math.min(settings.maxOutputBytes(), replaced - 1));
-        int output = (int) Math.min(maxTokens,
-                (Math.min(maxCost, reserve) - PromptBudget.weight(LABEL)) / ESTIMATED_BYTES_PER_TOKEN);
         if (output < MIN_SUMMARY_TOKENS) return Plan.skip("NO_SAVINGS");
-        return new Plan(through, inputUnits, replaced, maxCost, output, null);
+        return new Plan(through, inputUnits, replaced, Math.min(maxCost, replaced - 1), output, null);
     }
 
     List<Input> messages(String session, Summary old, Plan plan) {

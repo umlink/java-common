@@ -38,7 +38,15 @@ class ChatCompactionTransactions {
         this.config = config;
     }
 
-    record Accepted(String id, Job job, Summary old, CompactionPlanner.Plan plan, long deadline) {}
+    sealed interface Admission { String id(); }
+
+    record Accepted(Job job, Summary old, CompactionPlanner.Plan plan, long deadline) implements Admission {
+        @Override public String id() { return job.id(); }
+    }
+
+    enum Reason { REPLAY, AUTOMATIC_SKIP, MANUAL_SKIP }
+
+    record NotScheduled(String id, Reason reason) implements Admission {}
 
     String existing(String owner, Request request) {
         if (chat.session(request.session(), owner) == null) throw new ChatFailure(ChatError.NOT_FOUND);
@@ -54,12 +62,12 @@ class ChatCompactionTransactions {
 
     // The session lock protects admission. Expiring old jobs must not lock other sessions' insert gaps.
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 3)
-    public Accepted accept(String owner, String id, Request request, Options options, long deadline) {
+    public Admission accept(String owner, String id, Request request, Options options, long deadline) {
         String session = request.session();
         var row = chat.lockSession(session, owner);
         if (row == null) throw new ChatFailure(ChatError.NOT_FOUND);
         String prior = replay(request);
-        if (prior != null) return new Accepted(prior, null, null, null, 0);
+        if (prior != null) return new NotScheduled(prior, Reason.REPLAY);
         jobs.expire(session);
         if (jobs.status(session, owner, null) != null) throw new ChatFailure(ChatError.SESSION_BUSY);
         Summary old = jobs.summary(session);
@@ -67,10 +75,13 @@ class ChatCompactionTransactions {
         var recent = chat.turnSizes(session, 0, row.nextMessageSeq(), settings.maxHistoryScan() + 1, false);
         var plan = planner.plan(session, old, recent, selected, request.automatic());
         var job = new Job(id, request, selected.selection(), old == null ? 0 : old.version(), plan.through());
-        if (request.automatic() && (plan.skip() != null || jobs.attempted(job))) return null;
+        if (request.automatic() && (plan.skip() != null || jobs.attempted(job))) {
+            return new NotScheduled(id, Reason.AUTOMATIC_SKIP);
+        }
         long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         jobs.insert(job, plan.skip(), Math.max(0, remaining));
-        return new Accepted(id, plan.skip() == null ? job : null, old, plan, deadline);
+        if (plan.skip() != null) return new NotScheduled(id, Reason.MANUAL_SKIP);
+        return new Accepted(job, old, plan, deadline);
     }
 
     ChatModels.Resolved authorize(String session, Options options, Summary old) {

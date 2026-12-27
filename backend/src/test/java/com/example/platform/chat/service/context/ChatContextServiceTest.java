@@ -38,6 +38,11 @@ class ChatContextServiceTest {
     private final Run run = mock(Run.class);
 
     private List<Input> build(int budget, int maxTurns) {
+        var input = prompt(budget, maxTurns);
+        return input.messages(input.question());
+    }
+
+    private ChatPrompt prompt(int budget, int maxTurns) {
         when(selected.selection()).thenReturn(new Selection("m", "name", "a", "v", null, ChatOutputType.TEXT));
         var current = mock(Message.class);
         when(current.messageSeq()).thenReturn(51L);
@@ -48,9 +53,8 @@ class ChatContextServiceTest {
         when(settings.maxHistoryScan()).thenReturn(maxTurns);
         when(settings.systemPrompt()).thenReturn("system");
         when(selected.inputBudget(settings)).thenReturn(new PromptBudget.InputBudget(budget, 0, 64, 0));
-        var context = new ChatContextService(mapper, settings, mock(ChatFiles.class),
+        return new ChatContextService(mapper, settings, mock(ChatFiles.class),
                 config, summaries).build(run, "owner", selected, "");
-        return context.messages(context.question());
     }
 
     @Test
@@ -69,8 +73,8 @@ class ChatContextServiceTest {
         assertThat(build(cost + 3, 100)).hasSize(4);
         assertThat(build(cost + 2, 100)).hasSize(2);
         var size = new TurnSize(49, 210, false, cost, "v");
-        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, null, "v").estimated()).isEqualTo(cost);
-        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, null, "other").coverage())
+        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, "v").estimated()).isEqualTo(cost);
+        assertThat(ChatContextUsage.estimate(List.of(size), 100, cost, "other").coverage())
                 .isEqualTo("TURN_TOO_LARGE");
     }
 
@@ -86,6 +90,23 @@ class ChatContextServiceTest {
         var latest = new Turn(49, input.question(), "答".repeat(20), false, cost, "v");
         when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(List.of(latest));
         assertThat(build(315, 100)).containsExactly(new Input("system", "system"), new Input("user", "now"));
+    }
+
+    @Test
+    void fullHistoryPageOnlyTriggersARecheckWhenClippedOrAtScanLimit() {
+        when(config.enabled()).thenReturn(true);
+        when(config.automatic()).thenReturn(true);
+        when(config.triggerPercent()).thenReturn(85);
+        var page = IntStream.range(0, 8)
+                .mapToObj(i -> new Turn(15 - i * 2, "q", "a", false, null, null)).toList();
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(page);
+
+        assertThat(prompt(1000, 100).checkAfterBytes()).isEqualTo(850 - 8 * 18 - 19);
+        assertThat(prompt(1000, 8).checkAfterBytes()).isZero();
+        var clipped = new java.util.ArrayList<>(page);
+        clipped.set(7, new Turn(1, "q".repeat(900), "a", false, null, null));
+        when(mapper.completedTurns("s", 0, 51, 8)).thenReturn(clipped);
+        assertThat(prompt(1000, 100).checkAfterBytes()).isZero();
     }
 
     @Test
