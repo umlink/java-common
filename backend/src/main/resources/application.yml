@@ -5,7 +5,9 @@ spring:
     import: classpath:platform-web.yml
   profiles:
     group:
+      # Explicit opt-in keeps the base application independent of a database and issuer.
       persistence: mysql
+      procurement: persistence,admin
       agent: persistence,admin
       product-demo: persistence,admin
       transaction-demo: persistence,admin
@@ -14,6 +16,13 @@ spring:
 
 springdoc:
   packages-to-scan: com.example.platform.modules
+
+---
+spring:
+  config:
+    activate:
+      on-profile: procurement
+    import: classpath:procurement.yml
 
 ---
 spring:

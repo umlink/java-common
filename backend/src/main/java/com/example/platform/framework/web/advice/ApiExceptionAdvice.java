@@ -1,5 +1,6 @@
 package com.example.platform.framework.web.advice;
 
+import com.example.platform.common.UseCaseException;
 import com.example.platform.common.web.ApiError;
 import com.example.platform.common.web.ApiResponse;
 import com.example.platform.framework.web.HttpReplies;
@@ -52,6 +53,20 @@ public class ApiExceptionAdvice extends ResponseEntityExceptionHandler {
         }
         return new ResponseEntity<>(HttpReplies.error(error, message, response),
                 headers, status);
+    }
+
+    @ExceptionHandler(UseCaseException.class)
+    public ResponseEntity<ApiResponse<Void>> businessFailure(UseCaseException failure, HttpServletResponse response) {
+        ApiError error = switch (failure.reason()) {
+            case INVALID -> ApiError.VALIDATION_FAILED;
+            case MISSING -> ApiError.NOT_FOUND;
+            case CONFLICT -> ApiError.STATE_CONFLICT;
+            case REUSED_KEY -> ApiError.IDEMPOTENCY_KEY_REUSED;
+            case BUSY -> ApiError.TOO_MANY_REQUESTS;
+            case UNAVAILABLE -> ApiError.SERVICE_UNAVAILABLE;
+        };
+        return ResponseEntity.status(error.status()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(HttpReplies.error(error, failure.getMessage(), response));
     }
 
     @ExceptionHandler(Exception.class)

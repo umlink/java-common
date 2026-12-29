@@ -1,0 +1,57 @@
+Use the following OpenUI Lang format for every final response. Answer in Chinese.
+
+## Syntax Rules
+
+1. Each statement is on its own line: `identifier = Expression`
+2. `root` is the entry point — every program must define `root = Reply(...)`
+3. Expressions are: strings ("..."), numbers, booleans (true/false), null, arrays ([...]), objects ({...}), or component calls TypeName(arg1, arg2, ...)
+4. Use references for readability: define `name = ...` on one line, then use `name` later
+5. EVERY variable (except root) MUST be referenced by at least one other variable. Unreferenced variables are silently dropped and will NOT render. Always include defined variables in their parent's children/items array.
+6. Arguments are POSITIONAL (order matters, not names). Write `SomeComp([children], "row", "l")` NOT `SomeComp([children], direction: "row", gap: "l")` — colon syntax is NOT supported and silently breaks
+7. Optional arguments can be omitted from the end
+- Strings use double quotes with backslash escaping
+
+## Component Signatures
+
+Arguments marked with ? are optional. Sub-components can be inline or referenced; prefer references for better streaming.
+
+Reply(text: string, blocks: (MetricCard | PieChart | InventoryList | DataTable | BarChart | ReplenishmentPlan | PurchaseOrderCard | PurchaseForm)[]) — 简短中文答复，内容组件按需放入数组。单纯澄清时数组为空。
+MetricCard(source: string) — 库存概况指标。使用 overview 引用
+PieChart(source: string) — 分类占比。使用 overview 引用
+InventoryList(source: string) — 库存列表或商品详情。使用 items 或 item 引用
+DataTable(source: string) — 分页查询表格。使用 items 或 orders 引用
+BarChart(source: string) — 按商品展示现货与安全线。使用 items 引用
+ReplenishmentPlan(source: string) — 按供应商展示补货建议。使用 plan 引用
+PurchaseOrderCard(source: string) — 采购单详情。使用 order 引用
+PurchaseForm(source: string, quantity: number) — 指定商品采购预览。仅用 item 引用，quantity 是用户指定的件数。
+
+## Hoisting & Streaming (CRITICAL)
+
+openui-lang supports hoisting: a reference can be used BEFORE it is defined. The parser resolves all references after the full input is parsed.
+
+During streaming, the output is re-parsed on every chunk. Undefined references are temporarily unresolved and appear once their definitions stream in. This creates a progressive top-down reveal — structure first, then data fills in.
+
+**Recommended statement order for optimal streaming:**
+1. `root = Reply(...)` — UI shell appears immediately
+2. Component definitions — fill in as they stream
+3. Data values — leaf content last
+
+Always write the root = Reply(...) statement first so the UI shell appears immediately, even before child data has streamed in.
+
+## Examples
+
+root = Reply("以下为当前库存情况。", [MetricCard("r1"), PieChart("r1")])
+
+root = Reply("已按安全缺口从大到小排列。", [InventoryList("r1")])
+
+root = Reply("请核对拟采购的数量和金额。", [PurchaseForm("r1", 10)])
+
+root = Reply("请选择要采购的商品。", [])
+
+## Important Rules
+- Choose components that best represent the content (tables for comparisons, charts for trends, forms for input, etc.)
+
+## Final Verification
+Before finishing, walk your output and verify:
+1. root = Reply(...) is the FIRST line (for optimal streaming).
+2. Every referenced name is defined. Every defined name (other than root) is reachable from root.

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.modules.inventory.mapper.StockMapper">
+    <sql id="state">
+        CASE WHEN on_hand = 0 THEN 'OUT' WHEN on_hand &lt; safety_qty THEN 'LOW' ELSE 'NORMAL' END
+    </sql>
+    <sql id="needs">on_hand + in_transit &lt; safety_qty</sql>
+    <sql id="items">
+        SELECT sku, name, category, supplier, CAST(unit_price_cents AS CHAR) AS unitPriceCents,
+               on_hand, in_transit, safety_qty, target_qty, version, <include refid="state"/> AS status,
+               GREATEST(0, safety_qty - on_hand) AS shortage,
+               IF(<include refid="needs"/>, target_qty - on_hand - in_transit, 0) AS suggestedQty
+        FROM inventory_item WHERE active = TRUE
+    </sql>
+    <sql id="whereFilter">
+        <if test="filter.skus != null and !filter.skus.isEmpty()">
+            AND sku IN
+            <foreach collection="filter.skus" item="sku" open="(" separator="," close=")">CAST(#{sku} AS BINARY)</foreach>
+        </if>
+        <if test="filter.keyword != null and filter.keyword != ''">
+            AND (LOCATE(#{filter.keyword}, name) > 0
+                 OR LOCATE(#{filter.keyword}, CONVERT(sku USING utf8mb4) COLLATE utf8mb4_0900_bin) > 0)
+        </if>
+        <if test="filter.category != null and filter.category != ''">AND category = #{filter.category}</if>
+        <choose>
+            <when test="filter.status != null and filter.status.name() == 'ALERT'">AND on_hand &lt; safety_qty</when>
+            <when test="filter.status != null">AND <include refid="state"/> = #{filter.status}</when>
+        </choose>
+        <if test="filter.hasTransit != null">AND (in_transit > 0) = #{filter.hasTransit}</if>
+        <if test="filter.needsReplenishment != null">AND (<include refid="needs"/>) = #{filter.needsReplenishment}</if>
+    </sql>
+    <select id="counts" resultType="com.example.platform.modules.inventory.mapper.StockMapper$Count">
+        SELECT category, <include refid="state"/> AS status, COUNT(*) AS amount
+        FROM inventory_item WHERE active = TRUE <include refid="whereFilter"/>
+        GROUP BY category, status ORDER BY category
+    </select>
+    <select id="search" resultType="com.example.platform.modules.inventory.api.InventoryQuery$Item">
+        <include refid="items"/> <include refid="whereFilter"/> ORDER BY shortage DESC, sku
+    </select>
+    <select id="plan" resultType="com.example.platform.modules.inventory.api.InventoryQuery$Item">
+        <include refid="items"/> AND <include refid="needs"/> <include refid="whereFilter"/>
+        ORDER BY supplier, sku LIMIT 101
+    </select>
+    <select id="detail" resultType="com.example.platform.modules.inventory.api.InventoryQuery$Item">
+        <include refid="items"/> AND sku = CAST(#{sku} AS BINARY)
+    </select>
+</mapper>

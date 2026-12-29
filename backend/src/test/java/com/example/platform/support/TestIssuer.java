@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
-/** Local signing keys and a loopback JWKS endpoint, owned by the test application context. */
+/** Loopback-only issuer shared by the application and example integration tests. */
 public final class TestIssuer implements DynamicPropertyRegistrar, AutoCloseable {
     public static final String ISSUER = "https://issuer.example.test";
     public static final String AUDIENCE = "agent-api";

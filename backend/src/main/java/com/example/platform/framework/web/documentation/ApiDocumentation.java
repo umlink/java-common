@@ -37,7 +37,7 @@ class ApiDocumentation {
     @Bean
     OperationCustomizer jsonResponses() {
         return (operation, handler) -> {
-            if (!hasJsonEnvelope(handler)) {
+            if (!hasJsonEnvelope(handler) && !handler.hasMethodAnnotation(ApiErrors.class)) {
                 return operation;
             }
 
@@ -45,7 +45,7 @@ class ApiDocumentation {
             boolean bearer = operation.getSecurity() != null && operation.getSecurity().stream()
                     .anyMatch(requirement -> requirement.containsKey(ApiSecurityConfig.BEARER_AUTH));
             var errors = jsonErrors(operation, handler, bearer);
-            responses.putIfAbsent("406", new ApiResponse().description("Accept 不允许 JSON，正文为空"));
+            responses.putIfAbsent("406", new ApiResponse().description("Accept 不允许该接口的响应类型，正文为空"));
             errors.forEach(error -> addFailure(operation, error));
             if (bearer) {
                 responses.get("401").addHeaderObject(HttpHeaders.WWW_AUTHENTICATE, requiredHeader());

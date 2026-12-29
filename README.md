@@ -4,13 +4,16 @@ Java 21 和 Spring Boot 4 模块化单体模板。一个后端 POM、一个启�
 
 [开发约定](AGENTS.md) · [模块接入清单](docs/rule/modules.md#模块接入清单) · [验证矩阵](docs/verification.md)
 
+[AI 智能采购与库存管理助手 · 一期需求、设计与启动](docs/procurement/README.md)
+
 ## 项目架构
 
-[backend/](backend/) 是完整的 Java 单体工程，[deploy/](deploy/) 存放部署编排。后续前端使用平级 `frontend/`，独立构建与部署。下表的 Java 包位于 `backend/src/main/java/com/example/platform/`。
+[backend/](backend/) 是完整的 Java 单体工程，[frontend/web/](frontend/web/) 是独立构建部署的采购工作台，[deploy/](deploy/) 存放部署编排。下表的 Java 包位于 `backend/src/main/java/com/example/platform/`。
 
 | 路径 | 用途 |
 | --- | --- |
 | `modules/<业务>/` | 新业务在这里开始，按需增加 `web/admin`、`web/h5`、`service`、`domain`、`mapper` |
+| [assistant、inventory、purchase](backend/src/main/java/com/example/platform/modules/) | Spring AI 只读工具与 OpenUI 对话、库存补货、采购确认与入库 |
 | [common](backend/src/main/java/com/example/platform/common/) | 响应、错误码和路径契约 |
 | [framework](backend/src/main/java/com/example/platform/framework/) | Web、认证、OpenAPI、异常与追踪 |
 | [infrastructure](backend/src/main/java/com/example/platform/infrastructure/) | 数据库、分页、[对象存储与 S3 适配器](backend/src/main/java/com/example/platform/infrastructure/storage/)、中间件装配及配置校验 |
@@ -42,6 +45,8 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 
 ## 从旧单体升级
 
+- 本分支的 `persistence` 会加载库存和采购的 V1、V2 迁移。升级前先核对数据库和 Flyway 历史，备份后再启动。工作台路由和模型另按[采购助手配置](docs/procurement/README.md)启用。演示数据只手动导入专用库。
+
 - Maven、启动和示例命令改在 `backend/` 执行。原仓库根目录的 `config/application.yml` 不会自动合并到 `backend/config/application.yml`。切换前核对目标数据库、认证和已启用的功能。Compose 改在 `deploy/` 执行。
 
 - 旧版 `target/java-common-*.jar` 路径已变更。更新部署脚本并保留旧包和配置供回滚。新正式包不含示例类、Mapper XML 或示例迁移。误启用 `agent`、`product-demo` 或 `transaction-demo` 会因缺少对应资源而启动失败。
@@ -61,6 +66,7 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 | --- | --- |
 | `mysql` | 根据 `spring.datasource.*` 创建数据源，不自动执行迁移 |
 | `persistence` | 包含 `mysql`，启用分页及 `db/migration` 正式迁移 |
+| `procurement` | 包含 `persistence,admin`，开放采购工作台受控路由。模型按 `procurement.ai.enabled` 独立启用 |
 | `admin` | 启用共享管理端 JWT 校验，需要 `admin.security.*`。权限由业务入口声明 |
 | `redis` / `elasticsearch` | 分别配置 `spring.data.redis.*`、`spring.elasticsearch.uris` |
 | `platform.storage.enabled=true` | 配置 [S3 兼容存储](docs/rule/infrastructure.md#对象存储) |
@@ -76,6 +82,8 @@ java -jar target/build/java-common-0.1.0-SNAPSHOT.jar
 业务 JSON 包含 `code`、`message`、`data`、`traceId`。客户端按 HTTP 状态和业务码处理，响应头 `X-Trace-Id` 关联请求日志。详见 [HTTP 契约](docs/rule/http-api.md)。
 
 ## MySQL 集成测试
+
+采购业务使用[独立测试库与验证命令](docs/procurement/run.md#验证)，设置 `PROCUREMENT_TEST_DB_*`。采购库与下方旧示例库的 Flyway 版本独立，不能混用。
 
 在 `backend/` 下使用专用 MySQL 8.4 测试库，库名以 `_test` 结尾。仅为测试账号授予该库迁移和读写权限。设置 `AGENT_TEST_DB_URL`、`AGENT_TEST_DB_USERNAME`、`AGENT_TEST_DB_PASSWORD` 后执行：
 

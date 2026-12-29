@@ -6,6 +6,7 @@
 spring:
   profiles:
     active: []
+  # 采购工作台使用 [procurement]，同时配置 mysql 和 admin。演示库需独立于 examples。
   # 停机时给在途请求留出时间，容器退出宽限期还需覆盖其他关闭阶段。
   lifecycle:
     timeout-per-shutdown-phase: 20s
@@ -48,6 +49,27 @@ admin:
     # jwk-set-uri: https://issuer.example.test/keys
     connect-timeout: 2s
     read-timeout: 3s
+
+---
+spring:
+  config:
+    activate:
+      on-profile: procurement
+procurement:
+  ai:
+    # 关闭时仍能独立查库存、确认采购、取消和入库。
+    enabled: false
+    base-url: ${PROCUREMENT_AI_BASE_URL:} # 兼容 Chat Completions 的 API 根地址，含版本路径
+    model: ${PROCUREMENT_AI_MODEL:}
+    api-key: ${PROCUREMENT_AI_API_KEY:}
+    disable-thinking: false # 仅在模型支持 thinking.type=disabled 时开启
+    timeout: 90s
+    concurrency: 4
+    max-tools: 6
+    memory:
+      sessions: 128
+      idle: 30m
+      messages: 20
 
 ---
 spring:

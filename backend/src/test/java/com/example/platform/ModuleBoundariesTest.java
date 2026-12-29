@@ -1,6 +1,7 @@
 package com.example.platform;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class ModuleBoundariesTest {
     void businessModulesOnlyUseOtherModulesThroughPublicContracts() {
         slices().matching(MODULES + ".(*)..").should().beFreeOfCycles()
                 .allowEmptyShould(true).check(PRODUCTION);
-        // The base template has no business modules. The examples exercise these rules in CI.
+        // Apply the same rule to production modules and any examples included in this build.
         PRODUCTION.stream().map(type -> type.getPackageName())
                 .filter(name -> name.startsWith(MODULES + "."))
                 .map(name -> name.substring(MODULES.length() + 1).split("\\.")[0])
@@ -122,6 +123,21 @@ class ModuleBoundariesTest {
     @Test
     void businessDomainsAreIndependent() {
         slices().matching(MODULES + ".(*).domain..").should().notDependOnEachOther().allowEmptyShould(true).check(PRODUCTION);
+    }
+
+    @Test
+    void procurementAssistantCanOnlyQueryBusinessModules() {
+        noClasses().that().resideInAPackage(MODULES + ".assistant..")
+                .should().dependOnClassesThat(resideInAPackage(MODULES + ".*.api..")
+                        .and(DescribedPredicate.describe("not on a read contract",
+                                type -> !type.getName().matches(".+\\.(InventoryQuery|PurchaseQuery)(\\$.*)?"))))
+                .check(PRODUCTION);
+        noClasses().that().resideOutsideOfPackages(MODULES + ".purchase..", MODULES + ".inventory..")
+                .should().dependOnClassesThat().haveFullyQualifiedName(MODULES + ".inventory.api.InventoryChange")
+                .check(PRODUCTION);
+        noClasses().that().resideOutsideOfPackage(MODULES + ".assistant..")
+                .should().dependOnClassesThat().resideInAnyPackage("org.springframework.ai..", "com.openai..")
+                .check(PRODUCTION);
     }
 
     @Test

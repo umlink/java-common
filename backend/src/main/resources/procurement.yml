@@ -1,0 +1,14 @@
+procurement:
+  ai:
+    enabled: false
+    base-url: ${PROCUREMENT_AI_BASE_URL:}
+    model: ${PROCUREMENT_AI_MODEL:}
+    api-key: ${PROCUREMENT_AI_API_KEY:}
+    disable-thinking: false
+    timeout: 90s
+    concurrency: 4
+    max-tools: 6
+    memory:
+      sessions: 128
+      idle: 30m
+      messages: 20

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.platform.modules.purchase.mapper.PurchaseMapper">
+    <sql id="owned">
+        SELECT order_no, supplier, status, remark, created_at, finished_at
+        FROM purchase_order WHERE owner_issuer = #{actor.issuer} AND owner_subject = #{actor.subject}
+    </sql>
+    <select id="search" resultType="com.example.platform.modules.purchase.domain.PurchaseOrder">
+        <include refid="owned"/>
+        <if test="filter.orderNo != null and filter.orderNo != ''">AND order_no = CAST(#{filter.orderNo} AS BINARY)</if>
+        <if test="filter.supplier != null and filter.supplier != ''">AND supplier = #{filter.supplier}</if>
+        <if test="filter.status != null">AND status = #{filter.status}</if>
+        <if test="filter.sku != null and filter.sku != ''">
+            AND EXISTS (SELECT 1 FROM purchase_order_item i
+                        WHERE i.order_no = purchase_order.order_no AND i.sku = CAST(#{filter.sku} AS BINARY))
+        </if>
+        ORDER BY created_at DESC, order_no DESC
+    </select>
+    <select id="find" resultType="com.example.platform.modules.purchase.domain.PurchaseOrder">
+        <include refid="owned"/> AND order_no = CAST(#{orderNo} AS BINARY)
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <select id="items" resultType="com.example.platform.modules.purchase.domain.PurchaseLine">
+        SELECT order_no, sku, name, quantity, unit_price_cents, confirmed_version
+        FROM purchase_order_item WHERE order_no IN
+        <foreach collection="orders" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY order_no, sku
+    </select>
+    <insert id="claim">
+        INSERT INTO purchase_order(order_no, owner_issuer, owner_subject, creation_key, supplier, status, remark, created_at)
+        VALUES (#{orderNo}, #{actor.issuer}, #{actor.subject}, #{key}, #{supplier}, 'PENDING', #{remark}, UTC_TIMESTAMP(3))
+        ON DUPLICATE KEY UPDATE order_no = order_no
+    </insert>
+    <select id="lockedCreation" resultType="com.example.platform.modules.purchase.domain.PurchaseOrder">
+        <include refid="owned"/> AND creation_key = #{key} FOR UPDATE
+    </select>
+    <insert id="insertItems">
+        INSERT INTO purchase_order_item(order_no, sku, name, quantity, unit_price_cents, confirmed_version)
+        VALUES
+        <foreach collection="lines" item="line" separator=",">
+            (#{line.orderNo}, #{line.sku}, #{line.name}, #{line.quantity}, #{line.unitPriceCents}, #{line.confirmedVersion})
+        </foreach>
+    </insert>
+    <update id="finish">
+        UPDATE purchase_order SET status = #{status}, finished_at = UTC_TIMESTAMP(3)
+        WHERE order_no = #{orderNo} AND status = 'PENDING'
+    </update>
+</mapper>

@@ -74,6 +74,10 @@ public class TraceResponseFilter extends OncePerRequestFilter {
             event.log("HTTP request aborted");
             throw failure;
         }
+        // The stream owns its final outcome and elapsed time after async dispatch starts.
+        if (request.isAsyncStarted()) {
+            return;
+        }
         requestEvent(log.atInfo(), request, start)
                 .addKeyValue("outcome", "completed")
                 .addKeyValue("status", response.getStatus())
