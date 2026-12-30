@@ -89,8 +89,11 @@ export function api(token: string) {
               throw Error(data.message)
           }
         }
-      } finally {
+      } catch (error) {
         await reader.cancel()
+        throw error
+      } finally {
+        reader.releaseLock()
       }
     },
   }

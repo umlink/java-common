@@ -1,59 +1,69 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
-import { createLibrary, defineComponent } from '@openuidev/react-lang'
+import { defineComponent } from '@openuidev/react-lang'
+import { openuiChatLibrary, openuiLibrary } from '@openuidev/react-ui/genui-lib'
 import { z } from 'zod'
-import type { Result } from '../domain'
+import { chartNames, chartTypes, type ChartName } from './chartData'
 
-export const components = {
+const widgets = {
   MetricCard: '库存概况指标。使用 overview 引用',
-  PieChart: '分类占比。使用 overview 引用',
-  InventoryList: '库存列表或商品详情。使用 items 或 item 引用',
-  DataTable: '分页查询表格。使用 items 或 orders 引用',
-  BarChart: '按商品展示现货与安全线。使用 items 引用',
-  ReplenishmentPlan: '按供应商展示补货建议。使用 plan 引用',
+  InventoryList: '可选品的库存列表或商品详情。使用 items 或 item 引用',
+  DataTable: '可翻页、下钻的商品或采购单表格。使用 items 或 orders 引用',
+  ReplenishmentPlan: '按供应商分组、可调整的补货建议。使用 plan 引用',
   PurchaseOrderCard: '采购单详情。使用 order 引用',
 } as const
-export type Widget = keyof typeof components | 'PurchaseForm'
+export type Widget = keyof typeof widgets | ChartName | 'PurchaseForm'
+export type WidgetOptions = { quantity?: number; fields?: string[] }
 type View = {
-  results: Result[]
-  render: (name: Widget, data: Result, qty?: number) => ReactNode
+  render: (name: Widget, source: string, options: WidgetOptions) => ReactNode
   missing?: () => void
 }
 export const ViewContext = createContext<View | null>(null)
 
-function Bound({ name, source, qty }: { name: Widget; source: string; qty?: number }) {
+function Bound({ name, source, ...options }: WidgetOptions & { name: Widget; source: string }) {
   const view = useContext(ViewContext)!
-  const data = view.results.find((item) => item.ref === source)
-  const component = data ? view.render(name, data, qty) : null
-  const missing = component == null ? view.missing : undefined
+  const content = view.render(name, source, options)
+  const missing = content == null ? view.missing : undefined
   useEffect(() => {
     missing?.()
   }, [missing])
-  return component
+  return content
 }
 
-const widgets = (Object.keys(components) as (keyof typeof components)[]).map((name) =>
+// OpenUI uses the schema object identity to resolve each component reference.
+const source = { source: z.string() }
+const business = (Object.keys(widgets) as (keyof typeof widgets)[]).map((name) =>
   defineComponent({
     name,
-    description: components[name],
-    props: z.object({ source: z.string() }),
-    component: ({ props }) => <Bound name={name} source={props.source} />,
+    description: widgets[name],
+    props: z.object(source),
+    component: ({ props }) => <Bound name={name} {...props} />,
   }),
 )
 const form = defineComponent({
   name: 'PurchaseForm',
   description: '指定商品采购预览。仅用 item 引用，quantity 是用户指定的件数。',
-  props: z.object({ source: z.string(), quantity: z.number().int().positive() }),
-  component: ({ props }) => <Bound name="PurchaseForm" source={props.source} qty={props.quantity} />,
+  props: z.object({ ...source, quantity: z.number().int().positive() }),
+  component: ({ props }) => <Bound name="PurchaseForm" {...props} />,
 })
-const reply = defineComponent({
-  name: 'Reply',
-  description: '简短中文答复，内容组件按需放入数组。单纯澄清时数组为空。',
-  props: z.object({ text: z.string(), blocks: z.array(z.union([...widgets.map((w) => w.ref), form.ref])) }),
-  component: ({ props, renderNode }) => (
-    <div className="reply">
-      <p>{props.text}</p>
-      {renderNode(props.blocks)}
-    </div>
-  ),
+
+// The official chart renderers receive trusted rows instead of model-transcribed numbers.
+const charts = chartNames.map((name) =>
+  defineComponent({
+    name,
+    description: chartTypes[name] + '。传本轮数据引用和可选的中文指标名数组',
+    props: z.object({ ...source, fields: z.array(z.string()).optional() }),
+    component: ({ props }) => <Bound name={name} {...props} />,
+  }),
+)
+
+const slots = ['Card', 'TabItem', 'AccordionItem', 'SectionItem']
+export const library = openuiChatLibrary.extend({
+  components: {
+    add: [
+      { component: openuiLibrary.components.Stack, slots },
+      { component: openuiLibrary.components.Modal, slots: ['Card'] },
+      ...[...business, form].map((component) => ({ component, slots })),
+    ],
+    override: charts,
+  },
 })
-export const library = createLibrary({ components: [reply, ...widgets, form], root: 'Reply' })

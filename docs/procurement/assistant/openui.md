@@ -4,7 +4,9 @@
 
 ## 渲染方式
 
-固定 React 页面管理导航、对话、确认和接口调用。[OpenUI React](https://www.openui.com/docs/surfaces/react) 组件库维护组件名称、属性 Schema 和提示描述，后端使用同一份导出描述。模型生成 OpenUI Lang 组织文字和布局，前端使用 [Renderer](https://www.openui.com/docs/openui-lang/renderer) 增量渲染。库存和采购固定页复用业务组件。无需自建另一套 UI 语言。
+固定 React 页面管理导航、对话、确认和接口调用。模型用 OpenUI Lang 生成以 `Card` 为根的回复，[@openuidev/react-lang](https://www.openui.com/docs/surfaces/react) 的 Renderer 增量渲染。只在打开对话回复时加载生成式组件库。固定库存和采购页面可独立访问。
+
+[工作台组件注册](../../../frontend/web/src/assistant/library.tsx)基于 [@openuidev/react-ui](https://www.openui.com/docs/api-reference/react-ui) 的 `openuiChatLibrary`，从 `openuiLibrary` 补入 `Stack` 和 `Modal`。当前版本共 86 个官方名称，含容器、子组件和数据结构。六个业务组件与图表可以嵌入卡片、标签页、折叠项或分区。前端从实际组件库[导出模型提示](../../../frontend/web/scripts/export-prompt.ts)，后端使用同一份签名。[更新与验证](../run.md#验证)时一起检查前后端版本。
 
 ## 流事件
 
@@ -19,20 +21,26 @@
 
 一次正常流以一个 `done` 结束。发送错误后终止，不再发 `done`。连接中断且未收到终止事件时显示“已中断”。只更新当前消息，停止或清空后旧流事件不参与新回复。
 
+## 图表与数据
+
+九种图表使用官方 React 组件绘制。对话中的图表参数统一为本轮引用和可选指标数组，如 `LineChart("r1", ["现货", "安全库存"])`。[数据适配](../../../frontend/web/src/assistant/chartData.ts)负责按业务口径从查询结果取值，[图表面板](../../../frontend/web/src/assistant/ChartPanel.tsx)负责切换和下钻。模型不用再抄写数值。
+
+- `LineChart`、`AreaChart`、`BarChart`、`HorizontalBarChart`、`RadarChart` 展示单个或多个指标。`ScatterChart` 对比前两个指标，只有一项时用行序号作横轴。`PieChart`、`RadialChart`、`SingleStackedBarChart` 展示首个指标的占比。
+- 商品按本页查询顺序展示，默认比较现货和安全库存，商品连线不代表历史趋势。概览按分类或互斥库存状态统计。补货建议按供应商分组，采购单按单号或明细展示数量或金额。金额图按元展示，确认和结算仍以业务单据的整数分为准。
+- 图表面板原地换图或切回表格时复用本次结果。对话追问换图时使用相同查询条件重新取数。标签页可以共用一个数据引用。
+
 ## 组件与动作
 
 | 组件 | 数据来源 | 可执行的动作 |
 | --- | --- | --- |
 | `MetricCard` | 库存概览 | 按指标下钻 |
 | `DataTable` | 商品或采购单分页 | 翻页、选择、查看详情 |
-| `BarChart` | 库存查询的数量或缺口 | 对比、切回表格 |
-| `PieChart` | 概览的互斥状态或分类 | 查看分组 |
 | `InventoryList` | 库存明细 | 选品、查看补货建议 |
 | `ReplenishmentPlan` | 供应商分组计划 | 选组、勾选行、调整数量 |
-| `PurchaseForm` | 商品详情或计划行 | 改量、删行、备注、预览确认 |
+| `PurchaseForm` | 商品详情与用户指定数量 | 打开采购确认表单，改量、删行、备注、预览确认 |
 | `PurchaseOrderCard` | 本人采购单详情 | 查看，待入库时打开入库或取消确认 |
 
-只接收登记过的组件和动作。模型能指定数据引用、布局和拟购数量，业务组件从对应类型的结果读取 SKU、价格和版本。未知组件、错配引用或解析失败时，展示可用的只读数据或文字及固定页入口，禁止执行生成的脚本或地址。
+官方组件可以更新本地展示状态。追问按钮和通用表单只发起下一轮对话，前端不向 Renderer 注册业务工具，不执行模型指定的跳转。业务组件从对应类型的结果读取 SKU、价格和版本。未知组件、错配引用或解析失败时，展示可用的只读数据或文字及固定页入口。
 
 ## 确认与结果
 

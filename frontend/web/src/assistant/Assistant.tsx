@@ -20,7 +20,7 @@ const Answer = lazy(() => import('./Answer'))
 
 const prompts = [
   { title: '库存概况', text: '查看库存概况和分类占比', icon: ChartPie, color: 'mint' },
-  { title: '缺货预警', text: '查看库存不足的商品，含缺货，按缺口排序', icon: CircleAlert, color: 'sand' },
+  { title: '缺货预警', text: '库存预警（含缺货），分标签看折线图和明细', icon: CircleAlert, color: 'sand' },
   { title: '补货建议', text: '按供应商生成补货计划和金额', icon: PackagePlus, color: 'sky' },
   { title: '待入库单', text: '查看我的待入库采购单', icon: ClipboardList, color: 'iris' },
 ]
@@ -67,14 +67,17 @@ export function Assistant({
   const scroller = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const { latest } = useWorkspace()
-  const { turns, busy, ask, stop } = chat
+  const { turns, busy, stop } = chat
   useEffect(() => {
     if (follow.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   }, [turns, latest])
+  function ask(message: string) {
+    follow.current = true
+    void chat.ask(message)
+  }
   function send() {
     if (!input.trim() || busy) return
-    follow.current = true
-    void ask(input)
+    ask(input)
     setInput('')
   }
   return (
@@ -93,7 +96,7 @@ export function Assistant({
           <div className="thread">
             {turns.map((t, i) => (
               <Suspense key={i} fallback={<p role="status">正在查询…</p>}>
-                <Answer turn={t} />
+                <Answer turn={t} ask={ask} />
               </Suspense>
             ))}
           </div>

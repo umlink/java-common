@@ -1,3 +1,4 @@
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@openuidev/react-ui/Table'
 import { inventory } from '../api'
 import { Button } from '../components/ui/button'
 import { Empty, Modal, Notice } from '../components/shared'
@@ -6,61 +7,74 @@ import { useData, useWorkspace } from '../workspace'
 
 export const labels = { OUT: '已缺货', LOW: '库存不足', NORMAL: '正常' }
 
-export function Items({ rows, compact = false }: { rows?: Item[]; compact?: boolean }) {
+type ItemsProps = {
+  rows?: Item[]
+  compact?: boolean
+  metrics?: { name: string; values: number[] }[]
+}
+
+export function Items({ rows, compact = false, metrics = [] }: ItemsProps) {
   const { inspect, buy } = useWorkspace()
+  const extra = metrics.filter((s) => !['现货', '在途', '安全库存'].includes(s.name))
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>商品 / SKU</th>
+    <>
+      <Table containerClassName="table-wrap">
+        <TableHeader>
+          <TableRow>
+            <TableHead>商品 / SKU</TableHead>
             {!compact && (
               <>
-                <th>分类</th>
-                <th>供应商</th>
-                <th>单价</th>
+                <TableHead>分类</TableHead>
+                <TableHead>供应商</TableHead>
+                <TableHead>单价</TableHead>
               </>
             )}
-            <th>现货</th>
-            <th>在途</th>
-            <th>安全库存</th>
-            <th>状态</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows?.map((i) => (
-            <tr key={i.sku}>
-              <td>
+            <TableHead>现货</TableHead>
+            <TableHead>在途</TableHead>
+            <TableHead>安全库存</TableHead>
+            {extra.map((s) => (
+              <TableHead key={s.name}>{s.name}</TableHead>
+            ))}
+            <TableHead>状态</TableHead>
+            <TableHead>操作</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows?.map((i, index) => (
+            <TableRow key={i.sku}>
+              <TableCell>
                 <button className="name" onClick={() => inspect(i.sku)}>
                   {i.name}
                   <small>{i.sku}</small>
                 </button>
-              </td>
+              </TableCell>
               {!compact && (
                 <>
-                  <td>{i.category}</td>
-                  <td>{i.supplier}</td>
-                  <td>{money(i.unitPriceCents)}</td>
+                  <TableCell>{i.category}</TableCell>
+                  <TableCell>{i.supplier}</TableCell>
+                  <TableCell>{money(i.unitPriceCents)}</TableCell>
                 </>
               )}
-              <td>{i.onHand}</td>
-              <td>{i.inTransit}</td>
-              <td>{i.safetyQty}</td>
-              <td>
+              <TableCell>{i.onHand}</TableCell>
+              <TableCell>{i.inTransit}</TableCell>
+              <TableCell>{i.safetyQty}</TableCell>
+              {extra.map((s) => (
+                <TableCell key={s.name}>{s.values[index]}</TableCell>
+              ))}
+              <TableCell>
                 <span className={'badge ' + i.status}>{labels[i.status]}</span>
-              </td>
-              <td>
+              </TableCell>
+              <TableCell>
                 <Button size="sm" variant="link" onClick={() => buy([draftLine(i)])}>
                   采购
                 </Button>
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       {rows?.length === 0 && <Empty />}
-    </div>
+    </>
   )
 }
 

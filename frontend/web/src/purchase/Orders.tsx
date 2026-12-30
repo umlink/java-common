@@ -1,3 +1,4 @@
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@openuidev/react-ui/Table'
 import { Search } from 'lucide-react'
 import { orders } from '../api'
 import { Button } from '../components/ui/button'
@@ -9,48 +10,48 @@ import { date, states } from './OrderDetail'
 export function OrderList({ rows, snapshot = false }: { rows?: Order[]; snapshot?: boolean }) {
   const { openOrder, latest } = useWorkspace()
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>采购单号 / 时间</th>
-            <th>供应商</th>
-            <th>件数</th>
-            <th>总额</th>
-            <th>状态</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
+    <>
+      <Table containerClassName="table-wrap">
+        <TableHeader>
+          <TableRow>
+            <TableHead>采购单号 / 时间</TableHead>
+            <TableHead>供应商</TableHead>
+            <TableHead>件数</TableHead>
+            <TableHead>总额</TableHead>
+            <TableHead>状态</TableHead>
+            <TableHead>操作</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows?.map((o) => {
             const status =
               snapshot && o.status === 'PENDING' ? (latest[o.orderNo]?.status ?? o.status) : o.status
             return (
-              <tr key={o.orderNo}>
-                <td>
+              <TableRow key={o.orderNo}>
+                <TableCell>
                   <button className="name" onClick={() => openOrder(o.orderNo)}>
                     {o.orderNo}
                     <small>{date(o.createdAt)}</small>
                   </button>
-                </td>
-                <td>{o.supplier}</td>
-                <td>{o.totalQty}</td>
-                <td>{money(o.totalCents)}</td>
-                <td>
+                </TableCell>
+                <TableCell>{o.supplier}</TableCell>
+                <TableCell>{o.totalQty}</TableCell>
+                <TableCell>{money(o.totalCents)}</TableCell>
+                <TableCell>
                   <span className={'badge ' + status}>{states[status]}</span>
-                </td>
-                <td>
+                </TableCell>
+                <TableCell>
                   <Button variant="link" size="sm" onClick={() => openOrder(o.orderNo)}>
                     查看详情
                   </Button>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             )
           })}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       {rows?.length === 0 && <Empty />}
-    </div>
+    </>
   )
 }
 

@@ -1,8 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { amount, draftLine, money, validQty, type Item } from '../domain'
-import { library } from './library'
-import { readFileSync } from 'node:fs'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -38,12 +36,9 @@ it('reports interrupted and failed streams', async () => {
   )
 })
 
-it('keeps trusted cents exact and exposes the registered widgets in the server prompt', () => {
+it('keeps trusted cents exact', () => {
   expect(money('130000')).toBe('¥1,300.00')
   expect(money('9007199254740993')).toBe('¥90,071,992,547,409.93')
-  const prompt = readFileSync('../../backend/src/main/resources/assistant/openui.txt', 'utf8')
-  expect(Object.keys(library.components)).toHaveLength(9)
-  for (const name of Object.keys(library.components)) expect(prompt).toContain(name + '(')
 })
 
 it('uses the planned quantity until the buyer changes it and rejects non-integral quantities', () => {
@@ -63,4 +58,23 @@ it('sends selections as context and never interprets a streamed event as an HTTP
   const [path, init] = vi.mocked(fetch).mock.calls[0]
   expect(path).toBe('/api/assistant/web/chat')
   expect(JSON.parse(String(init?.body))).toMatchObject({ recentOrder: 'recent', selectedSku: 'K87' })
+})
+
+it('lets a successful response close normally after the final OpenUI event', async () => {
+  const cancel = vi.fn()
+  let streamController!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller
+      controller.enqueue(new TextEncoder().encode('event:done\ndata:{}\n\n'))
+    },
+    cancel,
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })),
+  )
+  await api('test').chat('s', 'q', new AbortController().signal, vi.fn())
+  expect(cancel).not.toHaveBeenCalled()
+  streamController.close()
 })

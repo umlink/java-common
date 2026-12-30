@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import '@openuidev/react-ui/styles/index.css';
 
 @theme {
   --color-primary: #0b7965;
@@ -191,9 +192,7 @@ nav a {
   border-radius: 8px;
   color: #495961;
 }
-nav a:hover,
-.legend button:hover,
-.bars button:hover {
+nav a:hover {
   background: #eef2f3;
 }
 nav a[aria-current] {
@@ -397,15 +396,33 @@ dl > div {
 .thinking {
   color: var(--text2);
 }
-.reply {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-.reply > p {
-  line-height: 1.85;
-  font-size: 15px;
+.rendered {
+  min-width: 0;
   overflow-wrap: anywhere;
+  --openui-text-brand: var(--green);
+}
+.rendered .openui-card,
+.rendered .response-page {
+  min-width: 0;
+}
+.rendered .openui-follow-up-block__header {
+  display: none;
+}
+.rendered .openui-follow-up-block {
+  flex-flow: row wrap;
+  gap: 8px;
+}
+.rendered .openui-follow-up-item {
+  width: auto;
+  padding: 7px 13px;
+  font-size: 13px;
+  color: var(--green);
+  background: #f5faf9;
+  border: 1px solid #d8e9e4;
+  border-radius: 18px;
+}
+.rendered .openui-follow-up-item:hover {
+  background: #e5f4ef;
 }
 .rendered[inert] button {
   opacity: 0.6;
@@ -623,95 +640,31 @@ footer {
 .widget > h3 > .badge {
   margin-left: auto;
 }
-.pie {
+.chart-panel {
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 340px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+}
+.chart-toolbar {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 10%;
-  padding: 10px;
   flex-wrap: wrap;
-  row-gap: 24px;
+  gap: 8px;
+  margin-bottom: 16px;
 }
-.donut {
-  border-radius: 50%;
-  width: 156px;
-  aspect-ratio: 1;
-  padding: 24px;
+.chart-toolbar > div:first-child {
+  flex: 1 1 180px;
 }
-.donut > div {
-  background: white;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  height: 100%;
-  color: var(--text2);
-  font-size: 12px;
-}
-.donut strong {
-  color: #21363c;
-  font-size: 24px;
-}
-.legend {
-  flex: 1;
-  min-width: 200px;
-  max-width: 350px;
-}
-.legend button {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 10px 1fr auto 50px;
-  align-items: center;
-  gap: 9px;
-  padding: 6px;
-  text-align: left;
-  border-radius: 6px;
-  font-size: 13px;
-}
-.legend span {
-  text-align: right;
-  color: var(--text2);
-}
-.legend i {
-  width: 8px;
-  height: 8px;
-  border-radius: 3px;
-}
-.bars button {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 25% 1fr 75px;
-  align-items: center;
-  gap: 10px;
-  padding: 8px;
-  font-size: 13px;
-}
-.bars span {
-  text-align: left;
-  color: #243238;
-}
-.bars b {
-  text-align: right;
-}
-.bars button > div {
-  height: 14px;
-  background: #f0f3f4;
-  position: relative;
-  border-radius: 4px;
-}
-.bars i {
+.chart-toolbar small {
   display: block;
-  background: currentColor;
-  height: 100%;
-  border-radius: 4px;
-  opacity: 0.8;
+  margin-top: 2px;
 }
-.bars em {
-  position: absolute;
-  top: -3px;
-  height: 20px;
-  border-left: 2px dashed #5b656e;
+.chart-toolbar [role='combobox'] {
+  width: auto;
+  min-width: 106px;
 }
 .group-block h4,
 dl > div {
@@ -1035,8 +988,7 @@ footer {
   .thread {
     padding-top: 12px;
   }
-  .draft-line,
-  .bars button {
+  .draft-line {
     font-size: 12px;
   }
   .line-right {
